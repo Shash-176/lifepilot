@@ -1,0 +1,88 @@
+"""Settings, read once from environment variables (or a .env file)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from datetime import time
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+
+def _load_dotenv(path: Path) -> None:
+    """Tiny .env loader so we don't need python-dotenv. Existing env wins."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def _parse_time(value: str, default: time) -> time:
+    try:
+        h, m = value.split(":")
+        return time(int(h), int(m))
+    except (ValueError, AttributeError):
+        return default
+
+
+def _bool(value: str | None, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass
+class Settings:
+    db_path: Path = Path("data/lifepilot.db")
+    timezone: ZoneInfo = field(default_factory=lambda: ZoneInfo("Asia/Kolkata"))
+
+    telegram_token: str = ""
+    telegram_user_id: int | None = None  # only this Telegram user may talk to the bot
+
+    # Router: "rules" (free, offline), "claude" (Anthropic API) or "ollama" (local model)
+    router: str = "rules"
+    claude_model: str = "claude-opus-5-5"
+    ollama_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3.1"
+
+    # Voice notes -> text (faster-whisper, runs locally)
+    whisper_model: str = "small"
+
+    # Chief of staff
+    shadow_mode: bool = True  # agents only predict; you grade them
+    debrief_time: time = time(22, 0)
+    quiet_start: time = time(23, 0)
+    quiet_end: time = time(7, 30)
+    interruption_budget: int = 4  # max proactive pings per day
+    check_every_min: int = 15
+
+    @classmethod
+    def from_env(cls, env_file: str | Path = ".env") -> "Settings":
+        _load_dotenv(Path(env_file))
+        e = os.environ.get
+        s = cls()
+        s.db_path = Path(e("LIFEPILOT_DB", str(s.db_path)))
+        s.timezone = ZoneInfo(e("LIFEPILOT_TZ", "Asia/Kolkata"))
+        s.telegram_token = e("TELEGRAM_BOT_TOKEN", "")
+        uid = e("TELEGRAM_USER_ID", "").strip()
+        s.telegram_user_id = int(uid) if uid.isdigit() else None
+        s.router = e("LIFEPILOT_ROUTER", s.router).lower()
+        s.claude_model = e("LIFEPILOT_CLAUDE_MODEL", s.claude_model)
+        s.ollama_url = e("OLLAMA_URL", s.ollama_url)
+        s.ollama_model = e("OLLAMA_MODEL", s.ollama_model)
+        s.whisper_model = e("WHISPER_MODEL", s.whisper_model)
+        s.shadow_mode = _bool(e("SHADOW_MODE"), s.shadow_mode)
+        s.debrief_time = _parse_time(e("DEBRIEF_TIME", ""), s.debrief_time)
+        s.quiet_start = _parse_time(e("QUIET_START", ""), s.quiet_start)
+        s.quiet_end = _parse_time(e("QUIET_END", ""), s.quiet_end)
+        s.interruption_budget = int(e("INTERRUPTION_BUDGET", s.interruption_budget))
+        s.check_every_min = int(e("CHECK_EVERY_MIN", s.check_every_min))
+        return s
+
+    def in_quiet_hours(self, t: time) -> bool:
+        if self.quiet_start <= self.quiet_end:
+            return self.quiet_start <= t < self.quiet_end
+        return t >= self.quiet_start or t < self.quiet_end

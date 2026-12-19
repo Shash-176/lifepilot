@@ -1,0 +1,242 @@
+"""The life ledger: one append-only event log that every agent reads and writes.
+
+Every change is an event first. The other tables (tasks, transactions, ideas, ...)
+are *projections*: a convenient current view built by replaying events. They can be
+dropped and rebuilt at any time with `Ledger.rebuild()`, which is what makes
+explanations, undo and cross-agent insights cheap.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Iterable
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts      TEXT NOT NULL,           -- ISO 8601 with offset
+    type    TEXT NOT NULL,           -- e.g. task.created
+    actor   TEXT NOT NULL,           -- user | router | focus | money | muse | chief | coach
+    payload TEXT NOT NULL,           -- JSON
+    cause   INTEGER REFERENCES events(id)  -- event that led to this one (for "why")
+);
+CREATE INDEX IF NOT EXISTS events_type_ts ON events(type, ts);
+
+CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
+BEGIN SELECT RAISE(ABORT, 'the ledger is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
+BEGIN SELECT RAISE(ABORT, 'the ledger is append-only'); END;
+"""
+
+PROJECTIONS = """
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY,          -- = id of the task.created event
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',   -- open | done | dropped
+    priority TEXT NOT NULL,          -- high | medium | low
+    due TEXT,                        -- ISO or NULL
+    est_min INTEGER NOT NULL,
+    reason TEXT,
+    raw TEXT,
+    created TEXT NOT NULL,
+    started TEXT,
+    finished TEXT,
+    actual_min INTEGER,
+    snoozes INTEGER NOT NULL DEFAULT 0,
+    breadcrumb TEXT
+);
+CREATE TABLE IF NOT EXISTS transactions (
+    id INTEGER PRIMARY KEY,
+    amount_paise INTEGER NOT NULL,
+    merchant TEXT,
+    category TEXT,
+    confidence REAL NOT NULL,
+    needs_label INTEGER NOT NULL,
+    source TEXT NOT NULL,            -- capture | sms | statement:<bank>
+    upi_ref TEXT UNIQUE,
+    account TEXT,
+    ts TEXT NOT NULL,
+    note TEXT,
+    reason TEXT
+);
+CREATE TABLE IF NOT EXISTS merchants (
+    name TEXT PRIMARY KEY,           -- normalised merchant name
+    category TEXT NOT NULL,
+    learned TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ideas (
+    id INTEGER PRIMARY KEY,
+    verbatim TEXT NOT NULL,          -- your words, never rewritten
+    summary TEXT,                    -- optional AI summary, labelled as such
+    tags TEXT,
+    created TEXT NOT NULL,
+    heat INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY,
+    text TEXT NOT NULL,
+    created TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS predictions (
+    id INTEGER PRIMARY KEY,
+    agent TEXT NOT NULL,
+    subject TEXT,                    -- e.g. task:12
+    action TEXT NOT NULL,            -- what the agent would have done
+    reason TEXT NOT NULL,
+    created TEXT NOT NULL,
+    grade INTEGER,                   -- 1 good, 0 bad, NULL ungraded
+    graded TEXT
+);
+"""
+
+PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "predictions")
+
+
+@dataclass
+class Event:
+    id: int
+    ts: str
+    type: str
+    actor: str
+    payload: dict[str, Any]
+    cause: int | None
+
+
+class DuplicateTransaction(Exception):
+    pass
+
+
+class Ledger:
+    def __init__(self, path: str | Path = ":memory:"):
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript(SCHEMA + PROJECTIONS)
+
+    # ------------------------------------------------------------------ write
+    def record(self, type: str, actor: str, payload: dict[str, Any], *,
+               ts: datetime | str, cause: int | None = None) -> int:
+        """Append one event and update the projections. Returns the event id."""
+        ts_s = ts.isoformat(timespec="seconds") if isinstance(ts, datetime) else ts
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO events(ts, type, actor, payload, cause) VALUES (?,?,?,?,?)",
+                (ts_s, type, actor, json.dumps(payload, ensure_ascii=False), cause),
+            )
+            ev = Event(cur.lastrowid, ts_s, type, actor, payload, cause)
+            self._apply(ev)
+        return ev.id
+
+    # ----------------------------------------------------------- projections
+    def _apply(self, ev: Event) -> None:
+        p, x = ev.payload, self.db.execute
+        t = ev.type
+        if t == "task.created":
+            x("INSERT INTO tasks(id,title,priority,due,est_min,reason,raw,created) "
+              "VALUES (?,?,?,?,?,?,?,?)",
+              (ev.id, p["title"], p["priority"], p.get("due"), p["est_min"],
+               p.get("reason"), p.get("raw"), ev.ts))
+        elif t == "task.started":
+            x("UPDATE tasks SET started=? WHERE id=?", (ev.ts, p["task"]))
+        elif t == "task.completed":
+            x("UPDATE tasks SET status='done', finished=?, actual_min=? WHERE id=?",
+              (ev.ts, p.get("actual_min"), p["task"]))
+        elif t == "task.dropped":
+            x("UPDATE tasks SET status='dropped', finished=? WHERE id=?", (ev.ts, p["task"]))
+        elif t == "task.snoozed":
+            x("UPDATE tasks SET snoozes=snoozes+1 WHERE id=?", (p["task"],))
+        elif t == "task.rescheduled":
+            x("UPDATE tasks SET due=? WHERE id=?", (p.get("due"), p["task"]))
+        elif t == "task.breadcrumb":
+            x("UPDATE tasks SET breadcrumb=? WHERE id=?", (p["text"], p["task"]))
+        elif t == "txn.logged":
+            x("INSERT INTO transactions(id,amount_paise,merchant,category,confidence,"
+              "needs_label,source,upi_ref,account,ts,note,reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+              (ev.id, p["amount_paise"], p.get("merchant"), p.get("category"),
+               p["confidence"], int(p["needs_label"]), p["source"], p.get("upi_ref"),
+               p.get("account"), p.get("when", ev.ts), p.get("note"), p.get("reason")))
+        elif t == "txn.labeled":
+            x("UPDATE transactions SET category=?, confidence=1.0, needs_label=0 WHERE id=?",
+              (p["category"], p["txn"]))
+        elif t == "merchant.learned":
+            x("INSERT INTO merchants(name,category,learned) VALUES (?,?,?) "
+              "ON CONFLICT(name) DO UPDATE SET category=excluded.category, learned=excluded.learned",
+              (p["merchant"], p["category"], ev.ts))
+        elif t == "idea.captured":
+            x("INSERT INTO ideas(id,verbatim,summary,tags,created) VALUES (?,?,?,?,?)",
+              (ev.id, p["verbatim"], p.get("summary"), ",".join(p.get("tags", [])), ev.ts))
+        elif t == "idea.revisited":
+            x("UPDATE ideas SET heat=heat+1 WHERE id=?", (p["idea"],))
+        elif t == "note.captured":
+            x("INSERT INTO notes(id,text,created) VALUES (?,?,?)", (ev.id, p["text"], ev.ts))
+        elif t == "prediction.made":
+            x("INSERT INTO predictions(id,agent,subject,action,reason,created) VALUES (?,?,?,?,?,?)",
+              (ev.id, p["agent"], p.get("subject"), p["action"], p["reason"], ev.ts))
+        elif t == "prediction.graded":
+            x("UPDATE predictions SET grade=?, graded=? WHERE id=?",
+              (int(p["grade"]), ev.ts, p["prediction"]))
+        # Unknown types (capture.received, txn.duplicate, ...) are history only.
+
+    def rebuild(self) -> int:
+        """Drop every projection and replay the whole ledger. Returns events replayed."""
+        with self.db:
+            for table in PROJECTION_TABLES:
+                self.db.execute(f"DROP TABLE IF EXISTS {table}")
+            self.db.executescript(PROJECTIONS)
+            n = 0
+            for ev in self.events():
+                self._apply(ev)
+                n += 1
+        return n
+
+    # ------------------------------------------------------------------ read
+    def events(self, type: str | None = None, since: str | None = None) -> Iterable[Event]:
+        q, args = "SELECT * FROM events WHERE 1=1", []
+        if type:
+            q += " AND type=?"
+            args.append(type)
+        if since:
+            q += " AND ts>=?"
+            args.append(since)
+        for r in self.db.execute(q + " ORDER BY id", args):
+            yield Event(r["id"], r["ts"], r["type"], r["actor"], json.loads(r["payload"]), r["cause"])
+
+    def event(self, event_id: int) -> Event | None:
+        r = self.db.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
+        if not r:
+            return None
+        return Event(r["id"], r["ts"], r["type"], r["actor"], json.loads(r["payload"]), r["cause"])
+
+    def query(self, sql: str, *args: Any) -> list[sqlite3.Row]:
+        return self.db.execute(sql, args).fetchall()
+
+    def one(self, sql: str, *args: Any) -> sqlite3.Row | None:
+        return self.db.execute(sql, args).fetchone()
+
+    # ------------------------------------------------------- money helpers
+    def find_duplicate_txn(self, amount_paise: int, upi_ref: str | None,
+                           account: str | None, when: datetime) -> sqlite3.Row | None:
+        """The dedupe rule: same UPI reference = same payment. With no reference,
+        the same amount from the same account within three minutes."""
+        if upi_ref:
+            return self.one("SELECT * FROM transactions WHERE upi_ref=?", upi_ref)
+        if account:
+            lo = (when - timedelta(minutes=3)).isoformat(timespec="seconds")
+            hi = (when + timedelta(minutes=3)).isoformat(timespec="seconds")
+            return self.one(
+                "SELECT * FROM transactions WHERE amount_paise=? AND account=? AND ts BETWEEN ? AND ?",
+                amount_paise, account, lo, hi)
+        return None
+
+    def merchant_category(self, merchant: str) -> str | None:
+        r = self.one("SELECT category FROM merchants WHERE name=?", normalise_merchant(merchant))
+        return r["category"] if r else None
+
+
+def normalise_merchant(name: str) -> str:
+    return " ".join(name.lower().replace(".", " ").split())

@@ -1,0 +1,155 @@
+"""LifePilot: the one front door. Capture -> Route -> Remember -> Act -> Learn."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from .agents.chief import ChiefOfStaff, Coach, Decision
+from .agents.focus import FocusPilot, Suggestion
+from .agents.money import MoneyAgent, rupees
+from .agents.muse import IdeaMuse
+from .config import Settings
+from .ledger import Ledger
+from .router import Item, route
+
+
+@dataclass
+class Captured:
+    item: Item
+    id: int
+    is_new: bool = True
+    related: list = field(default_factory=list)  # related ideas
+
+
+@dataclass
+class CaptureResult:
+    captured: list[Captured]
+    backend: str
+    next_best: Suggestion | None
+
+
+class LifePilot:
+    def __init__(self, settings: Settings | None = None, ledger: Ledger | None = None):
+        self.s = settings or Settings()
+        self.ledger = ledger or Ledger(self.s.db_path)
+        self.focus = FocusPilot(self.ledger)
+        self.money = MoneyAgent(self.ledger)
+        self.muse = IdeaMuse(self.ledger)
+        self.chief = ChiefOfStaff(self.ledger, self.focus, self.s)
+        self.coach = Coach(self.ledger)
+
+    def now(self) -> datetime:
+        return datetime.now(self.s.timezone).replace(microsecond=0)
+
+    # ------------------------------------------------------------ capture
+    def capture(self, text: str, *, source: str = "text", now: datetime | None = None) -> CaptureResult:
+        now = now or self.now()
+        cid = self.ledger.record("capture.received", "user", {"text": text, "source": source}, ts=now)
+        items, backend = route(
+            text, now, backend=self.s.router, memory=self.ledger.merchant_category,
+            claude_model=self.s.claude_model, ollama_url=self.s.ollama_url, ollama_model=self.s.ollama_model)
+        self.ledger.record("capture.routed", "router", {"backend": backend, "items": len(items)}, ts=now, cause=cid)
+
+        out: list[Captured] = []
+        for it in items:
+            if it.kind == "task":
+                eid = self.ledger.record("task.created", "focus", {
+                    "title": it.title or it.text, "priority": it.priority or "medium",
+                    "due": it.due.isoformat(timespec="seconds") if it.due else None,
+                    "due_label": it.due_label, "est_min": it.est_min or 30,
+                    "reason": it.why(), "raw": it.text}, ts=now, cause=cid)
+                out.append(Captured(it, eid))
+            elif it.kind == "money":
+                eid, new = self.money.log(it, now, source="capture", cause=cid)
+                out.append(Captured(it, eid, is_new=new))
+            elif it.kind == "idea":
+                related = self.muse.related(it.text)
+                eid = self.muse.capture(it.text, now, source=source, cause=cid)
+                out.append(Captured(it, eid, related=related))
+            else:
+                eid = self.ledger.record("note.captured", "user", {"text": it.text}, ts=now, cause=cid)
+                out.append(Captured(it, eid))
+        return CaptureResult(out, backend, self.focus.next_best(now))
+
+    # --------------------------------------------------------- proactive
+    def check(self, now: datetime | None = None) -> list[Decision]:
+        return self.chief.check(now or self.now())
+
+    # ----------------------------------------------------------- debrief
+    def debrief(self, now: datetime | None = None) -> str:
+        now = now or self.now()
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        s0 = start.isoformat(timespec="seconds")
+        lines = [f"🌙 Night debrief · {now.strftime('%a %d %b')}"]
+
+        done = self.ledger.query("SELECT * FROM tasks WHERE status='done' AND finished>=?", s0)
+        lines.append(f"\n✅ Done today ({len(done)})")
+        lines += [f"  • {t['title']}" for t in done] or ["  • nothing marked done. That's data too."]
+
+        tomorrow_end = (start + timedelta(days=2)).isoformat(timespec="seconds")
+        overdue = self.ledger.query(
+            "SELECT * FROM tasks WHERE status='open' AND due IS NOT NULL AND due<? ORDER BY due",
+            now.isoformat(timespec="seconds"))
+        upcoming = self.ledger.query(
+            "SELECT * FROM tasks WHERE status='open' AND due>=? AND due<? ORDER BY due",
+            now.isoformat(timespec="seconds"), tomorrow_end)
+        undated = self.ledger.query("SELECT * FROM tasks WHERE status='open' AND due IS NULL")
+        if overdue:
+            lines.append(f"\n⚠️ Overdue ({len(overdue)}), move or drop?")
+            lines += [f"  • #{t['id']} {t['title']}" for t in overdue]
+        if upcoming:
+            lines.append(f"\n📅 Coming up by tomorrow night ({len(upcoming)})")
+            for t in upcoming:
+                due = datetime.fromisoformat(t["due"])
+                lines.append(f"  • #{t['id']} {t['title']} · {due.strftime('%a %I:%M %p').replace(' 0', ' ')}")
+        if undated:
+            lines.append(f"\n🗂 Open, no deadline ({len(undated)})")
+            lines += [f"  • #{t['id']} {t['title']}" for t in undated[:5]]
+            if len(undated) > 5:
+                lines.append(f"  • …and {len(undated) - 5} more (/tasks)")
+
+        summ = self.money.summary(start, now + timedelta(seconds=1))
+        lines.append(f"\n💸 Spent today: {rupees(summ['total_paise'])} across {summ['count']} payments")
+        for cat, amt in summ["by_category"].items():
+            lines.append(f"  • {cat}: {rupees(amt)}")
+        pending = self.money.needs_label()
+        if pending:
+            lines.append(f"\n🧾 Money minute: {len(pending)} payment(s) need a label (/label)")
+
+        ideas = self.ledger.query("SELECT * FROM ideas WHERE created>=?", s0)
+        if ideas:
+            lines.append(f"\n💡 Ideas you caught today ({len(ideas)})")
+            lines += [f"  • {i['verbatim']}" for i in ideas]
+
+        preds = self.ledger.query("SELECT * FROM predictions WHERE created>=? AND grade IS NULL", s0)
+        if preds:
+            lines.append(f"\n🕶 Shadow mode: {len(preds)} prediction(s) to grade (/grade)")
+
+        mult, n = self.focus.estimate_multiplier()
+        if n >= 3:
+            lines.append(f"\n⏱ Your tasks take {mult}× your estimates (from {n} timed tasks).")
+        return "\n".join(lines)
+
+
+def describe(c: Captured, focus: FocusPilot | None = None) -> str:
+    """One line per captured item, with its 'why'."""
+    it = c.item
+    if it.kind == "task":
+        bits = [b for b in (f"due {it.due_label}" if it.due_label else None,
+                            f"{it.priority} priority", f"~{it.est_min} min") if b]
+        return f"📌 {it.title} · " + " · ".join(bits) + f"\n    why: {it.why()}"
+    if it.kind == "money":
+        who = it.merchant or "someone"
+        if not c.is_new:
+            return f"♻️ {rupees(it.amount_paise)} · {who} · already logged, skipped duplicate"
+        if it.category and (it.confidence or 0) >= 0.6:
+            return f"💸 {rupees(it.amount_paise)} · {who} · {it.category} ({round((it.confidence or 0) * 100)}% sure)\n    why: {it.why()}"
+        return (f"❓ {rupees(it.amount_paise)} · {who} · needs a label "
+                f"({round((it.confidence or 0) * 100)}% sure). I'll ask in tonight's money minute.")
+    if it.kind == "idea":
+        line = f"💡 {it.title} · saved word for word"
+        for score, idea in c.related[:1]:
+            when = datetime.fromisoformat(idea["created"]).strftime("%d %b")
+            line += f"\n    connects to your idea from {when}: “{idea['verbatim'][:80]}”"
+        return line
+    return f"📝 Noted: {it.text}"
