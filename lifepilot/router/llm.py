@@ -14,7 +14,7 @@ import logging
 from datetime import datetime
 from typing import Any, Callable
 
-from .rules import categorise
+from .rules import categorise, task_kind
 from .schema import CATEGORIES, Item
 
 log = logging.getLogger(__name__)
@@ -81,6 +81,7 @@ def _to_items(data: dict[str, Any], memory: Callable[[str], str | None] | None) 
         if item.kind == "task":
             item.priority = item.priority or "medium"
             item.est_min = item.est_min or 30
+            item.task_kind = task_kind(item.text)
         if item.kind == "money":
             if item.amount_paise is None:
                 item.kind = "note"

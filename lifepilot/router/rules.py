@@ -50,13 +50,14 @@ LOW_STAKES = re.compile(r"\b(?:maybe|someday|sometime|if (?:i get|there'?s) time
 # Rough first-guess minutes by kind of task. The Focus Pilot later corrects these
 # with your personal estimate multiplier.
 ESTIMATES = [
-    (("assignment", "project", "report", "study", "revise", "prepare", "presentation", "exam"), 90),
-    (("write", "code", "build", "fix", "deploy", "draft", "practice", "practise"), 60),
-    (("meet", "meeting", "attend", "visit", "class", "lecture"), 60),
-    (("read", "review", "watch", "learn", "plan"), 30),
-    (("buy", "shop", "groceries", "clean", "cook", "laundry", "wash"), 30),
-    (("call", "email", "mail", "text", "message", "reply", "renew", "book", "pay", "order",
-      "recharge", "cancel", "send", "ask", "tell", "sign", "print", "upload"), 10),
+    ("study", ("assignment", "project", "report", "study", "revise", "prepare", "presentation", "exam"), 90),
+    ("coding", ("code", "build", "fix", "deploy", "debug", "commit", "push", "website", "app", "bug"), 60),
+    ("writing", ("write", "draft", "edit", "blog", "essay", "post"), 60),
+    ("meeting", ("meet", "meeting", "attend", "visit", "class", "lecture"), 60),
+    ("reading", ("read", "review", "watch", "learn", "plan", "practice", "practise"), 30),
+    ("chores", ("buy", "shop", "groceries", "clean", "cook", "laundry", "wash"), 30),
+    ("quick", ("call", "email", "mail", "text", "message", "reply", "renew", "book", "pay", "order",
+               "recharge", "cancel", "send", "ask", "tell", "sign", "print", "upload"), 10),
 ]
 DEFAULT_ESTIMATE = 30
 
@@ -371,11 +372,20 @@ def _estimate(text: str) -> tuple[int, str, str]:
         n, u = float(m.group("n")), m.group("u").lower()
         mins = int(n * 60) if u.startswith("h") else int(n)
         return mins, "you said so", (text[:m.start()] + text[m.end():])
-    low = text.lower()
-    for words, mins in ESTIMATES:
-        if any(re.search(rf"\b{w}", low) for w in words):
+    kind = task_kind(text)
+    for k, _words, mins in ESTIMATES:
+        if k == kind:
             return mins, "from similar tasks", text
     return DEFAULT_ESTIMATE, "default guess", text
+
+
+def task_kind(text: str) -> str:
+    """Which kind of task this is, so estimates can be learned per kind."""
+    low = text.lower()
+    for kind, words, _mins in ESTIMATES:
+        if any(re.search(rf"\b{w}", low) for w in words):
+            return kind
+    return "other"
 
 
 def _priority(text: str, due: datetime | None, due_label: str | None, now: datetime) -> tuple[str, list[str]]:
@@ -432,7 +442,7 @@ def classify(part: str, now: datetime, memory: Callable[[str], str | None] | Non
         prio, why = _priority(p, due, label, now)
         why.append(f"about {est} min {est_why}")
         return Item("task", p, title=_title(rest), due=due, due_label=label,
-                    priority=prio, est_min=est, reasons=why)
+                    priority=prio, est_min=est, task_kind=task_kind(p), reasons=why)
 
     # A date with no verb ("dentist friday 4pm") is still probably something to do.
     due, label, rest = parse_due(p, now)
@@ -441,7 +451,7 @@ def classify(part: str, now: datetime, memory: Callable[[str], str | None] | Non
         prio, why = _priority(p, due, label, now)
         why.append(f"about {est} min {est_why}")
         return Item("task", p, title=_title(rest), due=due, due_label=label,
-                    priority=prio, est_min=est, reasons=why)
+                    priority=prio, est_min=est, task_kind=task_kind(p), reasons=why)
 
     return Item("note", p, reasons=["no task, payment or idea found; kept as a note"])
 

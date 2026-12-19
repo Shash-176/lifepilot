@@ -58,6 +58,13 @@ class Settings:
     quiet_end: time = time(7, 30)
     interruption_budget: int = 4  # max proactive pings per day
     check_every_min: int = 15
+    day_end: time = time(22, 0)        # the planner doesn't schedule work past this
+    deep_work_min: int = 40            # this long in one app = deep work; low-stakes pings wait
+
+    # Senses and voice
+    activitywatch_url: str = "http://localhost:5600"
+    use_activitywatch: bool = True
+    piper_model: str = ""              # path to a Piper voice for the voice-note rung
 
     @classmethod
     def from_env(cls, env_file: str | Path = ".env") -> "Settings":
@@ -80,6 +87,11 @@ class Settings:
         s.quiet_end = _parse_time(e("QUIET_END", ""), s.quiet_end)
         s.interruption_budget = int(e("INTERRUPTION_BUDGET", s.interruption_budget))
         s.check_every_min = int(e("CHECK_EVERY_MIN", s.check_every_min))
+        s.day_end = _parse_time(e("DAY_END", ""), s.day_end)
+        s.deep_work_min = int(e("DEEP_WORK_MIN", s.deep_work_min))
+        s.activitywatch_url = e("ACTIVITYWATCH_URL", s.activitywatch_url)
+        s.use_activitywatch = _bool(e("USE_ACTIVITYWATCH"), s.use_activitywatch)
+        s.piper_model = e("PIPER_MODEL", s.piper_model)
         return s
 
     def in_quiet_hours(self, t: time) -> bool:

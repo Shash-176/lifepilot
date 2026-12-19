@@ -25,19 +25,37 @@ class FocusPilot:
         self.ledger = ledger
 
     # ---------------------------------------------------------- learning
-    def estimate_multiplier(self) -> tuple[float, int]:
-        """Median of actual/planned across finished tasks that were timed.
-        Returns (multiplier, how many tasks it's based on). 1.0 until we have 3."""
-        rows = self.ledger.query(
-            "SELECT est_min, actual_min FROM tasks WHERE status='done' AND actual_min > 0 AND est_min > 0")
+    def estimate_multiplier(self, kind: str | None = None) -> tuple[float, int]:
+        """Median of actual/planned over finished, timed tasks: for this kind of task
+        when there are 3+ of them, otherwise across everything. 1.0 until 3 exist."""
+        base = "SELECT est_min, actual_min FROM tasks WHERE status='done' AND actual_min > 0 AND est_min > 0"
+        if kind:
+            mult, n = self._median(self.ledger.query(base + " AND kind=?", kind))
+            if n >= 3:
+                return mult, n
+        return self._median(self.ledger.query(base))
+
+    @staticmethod
+    def _median(rows) -> tuple[float, int]:
         ratios = [r["actual_min"] / r["est_min"] for r in rows]
         if len(ratios) < 3:
             return 1.0, len(ratios)
         return round(min(max(statistics.median(ratios), 0.5), 3.0), 2), len(ratios)
 
-    def realistic_minutes(self, est_min: int) -> int:
-        mult, _ = self.estimate_multiplier()
+    def multipliers(self) -> dict[str, tuple[float, int]]:
+        kinds = [r["kind"] for r in self.ledger.query(
+            "SELECT DISTINCT kind FROM tasks WHERE status='done' AND actual_min > 0 AND kind IS NOT NULL")]
+        out = {k: self.estimate_multiplier(k) for k in kinds}
+        return {k: v for k, v in out.items() if v[1] >= 3}
+
+    def realistic_minutes(self, est_min: int, kind: str | None = None) -> int:
+        mult, _ = self.estimate_multiplier(kind)
         return max(5, round(est_min * mult))
+
+    def need(self, task) -> int:
+        """Minutes still needed for a task, after time already worked on it."""
+        total = self.realistic_minutes(task["est_min"], task["kind"])
+        return max(5, total - (task["worked_min"] or 0))
 
     # -------------------------------------------------------- prioritising
     def open_tasks(self) -> list:
@@ -45,7 +63,7 @@ class FocusPilot:
 
     def score(self, task, now: datetime) -> tuple[float, str]:
         score = PRIORITY_WEIGHT.get(task["priority"], 10)
-        need = self.realistic_minutes(task["est_min"])
+        need = self.need(task)
         bits: list[str] = []
         if task["due"]:
             due = datetime.fromisoformat(task["due"])
@@ -85,15 +103,46 @@ class FocusPilot:
         return ranked[0] if ranked else None
 
     # ------------------------------------------------------- task actions
-    def start(self, task_id: int, now: datetime) -> int:
-        return self.ledger.record("task.started", "user", {"task": task_id}, ts=now)
+    def active(self):
+        """The task whose timebox is running, if any."""
+        return self.ledger.one("SELECT * FROM tasks WHERE status='open' AND started IS NOT NULL "
+                               "ORDER BY started DESC LIMIT 1")
+
+    def session_minutes(self, task, now: datetime) -> int:
+        if not task or not task["started"]:
+            return 0
+        return max(0, round((now - datetime.fromisoformat(task["started"])).total_seconds() / 60))
+
+    def start(self, task_id: int, now: datetime, timebox_min: int | None = None) -> int:
+        """Start (or resume) a task's timebox. Any other running task is paused first."""
+        t = self.ledger.one("SELECT * FROM tasks WHERE id=? AND status='open'", task_id)
+        if t is None:
+            raise ValueError(f"no open task #{task_id}")
+        cur = self.active()
+        if cur and cur["id"] != task_id:
+            self.pause(cur["id"], now)
+        elif cur:
+            return 0  # already running
+        box = timebox_min or self.need(t)
+        return self.ledger.record("task.started", "user", {"task": task_id, "timebox_min": box}, ts=now)
+
+    def pause(self, task_id: int, now: datetime, breadcrumb: str | None = None) -> int:
+        t = self.ledger.one("SELECT * FROM tasks WHERE id=?", task_id)
+        eid = self.ledger.record("task.paused", "user", {
+            "task": task_id, "session_min": self.session_minutes(t, now)}, ts=now)
+        if breadcrumb:
+            self.breadcrumb(task_id, breadcrumb, now)
+        return eid
+
+    def extend(self, task_id: int, minutes: int, now: datetime) -> int:
+        return self.ledger.record("task.extended", "user", {"task": task_id, "minutes": minutes}, ts=now)
 
     def complete(self, task_id: int, now: datetime) -> int:
         t = self.ledger.one("SELECT * FROM tasks WHERE id=?", task_id)
-        actual = None
-        if t and t["started"]:
-            actual = max(1, round((now - datetime.fromisoformat(t["started"])).total_seconds() / 60))
-        return self.ledger.record("task.completed", "user", {"task": task_id, "actual_min": actual}, ts=now)
+        session = self.session_minutes(t, now)
+        worked = (t["worked_min"] or 0) + session if t else 0
+        return self.ledger.record("task.completed", "user", {
+            "task": task_id, "session_min": session, "actual_min": worked or None}, ts=now)
 
     def snooze(self, task_id: int, minutes: int, now: datetime) -> int:
         return self.ledger.record("task.snoozed", "user", {"task": task_id, "minutes": minutes}, ts=now)
@@ -103,6 +152,11 @@ class FocusPilot:
 
     def breadcrumb(self, task_id: int, text: str, now: datetime) -> int:
         return self.ledger.record("task.breadcrumb", "user", {"task": task_id, "text": text}, ts=now)
+
+    def reschedule(self, task_id: int, due: datetime | None, now: datetime, reason: str = "") -> int:
+        return self.ledger.record("task.rescheduled", "focus", {
+            "task": task_id, "due": due.isoformat(timespec="seconds") if due else None,
+            "reason": reason}, ts=now)
 
 
 def _human(minutes: float) -> str:

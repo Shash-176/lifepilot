@@ -8,6 +8,8 @@ from .agents.chief import ChiefOfStaff, Coach, Decision
 from .agents.focus import FocusPilot, Suggestion
 from .agents.money import MoneyAgent, rupees
 from .agents.muse import IdeaMuse
+from .agents.planner import Planner
+from .agents.tether import Nudge, Tether
 from .config import Settings
 from .ledger import Ledger
 from .router import Item, route
@@ -35,7 +37,14 @@ class LifePilot:
         self.focus = FocusPilot(self.ledger)
         self.money = MoneyAgent(self.ledger)
         self.muse = IdeaMuse(self.ledger)
-        self.chief = ChiefOfStaff(self.ledger, self.focus, self.s)
+        self.aw = None
+        if self.s.use_activitywatch:
+            from .senses.activitywatch import ActivityWatch
+            self.aw = ActivityWatch(self.s.activitywatch_url)
+        self.chief = ChiefOfStaff(self.ledger, self.focus, self.s,
+                                  activity=self.aw.current if self.aw else None)
+        self.tether = Tether(self.ledger, self.focus, self.s)
+        self.planner = Planner(self.focus, self.s)
         self.coach = Coach(self.ledger)
 
     def now(self) -> datetime:
@@ -56,7 +65,7 @@ class LifePilot:
                 eid = self.ledger.record("task.created", "focus", {
                     "title": it.title or it.text, "priority": it.priority or "medium",
                     "due": it.due.isoformat(timespec="seconds") if it.due else None,
-                    "due_label": it.due_label, "est_min": it.est_min or 30,
+                    "due_label": it.due_label, "est_min": it.est_min or 30, "kind": it.task_kind,
                     "reason": it.why(), "raw": it.text}, ts=now, cause=cid)
                 out.append(Captured(it, eid))
             elif it.kind == "money":
@@ -74,6 +83,9 @@ class LifePilot:
     # --------------------------------------------------------- proactive
     def check(self, now: datetime | None = None) -> list[Decision]:
         return self.chief.check(now or self.now())
+
+    def tick(self, now: datetime | None = None) -> Nudge | None:
+        return self.tether.tick(now or self.now())
 
     # ----------------------------------------------------------- debrief
     def debrief(self, now: datetime | None = None) -> str:
@@ -125,9 +137,21 @@ class LifePilot:
         if preds:
             lines.append(f"\n🕶 Shadow mode: {len(preds)} prediction(s) to grade (/grade)")
 
+        worked = self.ledger.query(
+            "SELECT title, worked_min FROM tasks WHERE worked_min > 0 AND id IN "
+            "(SELECT DISTINCT json_extract(payload,'$.task') FROM events "
+            " WHERE type IN ('task.paused','task.completed') AND ts>=?)", s0)
+        if worked:
+            total = sum(w["worked_min"] for w in worked)
+            lines.append(f"\n⏱ Focused time logged: {total} min on {len(worked)} task(s)")
+        median_over, n_over = self.tether.overrun_stats(s0)
+        if n_over:
+            lines.append(f"  • median overrun past a timebox: {median_over:.0f} min")
         mult, n = self.focus.estimate_multiplier()
         if n >= 3:
-            lines.append(f"\n⏱ Your tasks take {mult}× your estimates (from {n} timed tasks).")
+            lines.append(f"\n📏 Your tasks take {mult}× your estimates (from {n} timed tasks).")
+            for kind, (m, k) in self.focus.multipliers().items():
+                lines.append(f"  • {kind}: {m}× ({k} tasks)")
         return "\n".join(lines)
 
 

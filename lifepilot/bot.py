@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, time
 from pathlib import Path
 
-from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb, Update
+from telegram import ForceReply, InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb, Update
 from telegram.constants import ParseMode
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
@@ -15,6 +15,7 @@ from .agents.money import rupees
 from .config import Settings
 from .core import LifePilot, describe
 from .router.schema import CATEGORIES
+from .speech import speak
 
 log = logging.getLogger(__name__)
 
@@ -22,6 +23,10 @@ HELP = """I'm LifePilot. Just tell me things, by text or voice note, the way you
 “submit DBMS assignment by 5pm, paid 240 at Sharma Kirana, idea: a playlist that follows my task”
 
 /now  the one task to do next, and why
+/go 12 [min]  start a timebox (the tether keeps you honest)
+/pause  pause what you're on and leave a breadcrumb
+/plan  today's plan, and what doesn't fit
+/status  what's running, and what ActivityWatch sees
 /tasks  everything open, best first
 /done 12 · /drop 12 · /crumb 12 where I stopped
 /money [today|week|month]  spending summary
@@ -42,6 +47,32 @@ def _task_buttons(task_id: int) -> Kb:
                 Btn("💤 20 min", callback_data=f"snz:{task_id}")]])
 
 
+def _running_buttons(task_id: int, switch_to: int | None = None) -> Kb:
+    row = [Btn("✅ Done", callback_data=f"done:{task_id}"),
+           Btn("➕ 15 min", callback_data=f"ext:{task_id}"),
+           Btn("⏸ Pause", callback_data=f"pause:{task_id}")]
+    rows = [row]
+    if switch_to:
+        rows.insert(0, [Btn("🔀 Switch now (save my place)", callback_data=f"sw:{task_id}:{switch_to}")])
+    return Kb(rows)
+
+
+async def _ask_breadcrumb(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE, task_id: int, title: str) -> None:
+    """Ask for one line about where you stopped. Your reply to this message is saved."""
+    m = await ctx.bot.send_message(
+        chat_id, f"🍞 Where did you stop on “{title}”? Reply with one line (or ignore this).",
+        reply_markup=ForceReply(input_field_placeholder="stopped at… next is…"))
+    ctx.application.bot_data.setdefault("crumbs", {})[m.message_id] = task_id
+
+
+async def _started_text(lp: LifePilot, task_id: int) -> str:
+    t = lp.ledger.one("SELECT * FROM tasks WHERE id=?", task_id)
+    msg = f"▶️ Started “{t['title']}”. Timebox {t['timebox_min']} min. I'll stay quiet until it matters."
+    if t["breadcrumb"]:
+        msg += f"\n🍞 Last time you stopped at: {t['breadcrumb']}"
+    return msg
+
+
 def _label_buttons(txn_id: int) -> Kb:
     cats = [c for c in CATEGORIES]
     rows = [[Btn(c, callback_data=f"lab:{txn_id}:{c}") for c in cats[i:i + 3]] for i in range(0, len(cats), 3)]
@@ -50,6 +81,13 @@ def _label_buttons(txn_id: int) -> Kb:
 
 # ------------------------------------------------------------------ capture
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    reply = update.message.reply_to_message
+    crumbs = ctx.application.bot_data.get("crumbs", {})
+    if reply and reply.message_id in crumbs:
+        lp = _lp(ctx)
+        lp.focus.breadcrumb(crumbs.pop(reply.message_id), update.message.text, lp.now())
+        await update.message.reply_text("🍞 Saved. I'll read it back when you return.")
+        return
     await _capture(update, ctx, update.message.text, source="telegram:text")
 
 
@@ -106,6 +144,28 @@ async def _capture(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: str, so
     if lp.s.shadow_mode and res.backend != "rules":
         lines.append(f"\n(router: {res.backend})")
     await update.message.reply_text("\n".join(lines) or "Got it.", reply_markup=markup)
+    if tasks:
+        await _offer_overflow(update.effective_chat.id, ctx)
+
+
+async def _offer_overflow(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    lp = _lp(ctx)
+    plan = lp.planner.plan(lp.now())
+    if not plan.over_by:
+        return
+    if not plan.proposal:
+        await ctx.bot.send_message(
+            chat_id, f"⚖️ Today is {plan.over_by} min over what's left of your day, and everything due is "
+                     "high priority. Want to drop or shorten something? (/plan)")
+        return
+    names = ", ".join(f"“{s.title}”" for s in plan.proposal)
+    ids = ",".join(str(s.task_id) for s in plan.proposal)
+    await ctx.bot.send_message(
+        chat_id, f"⚖️ That doesn't fit: today is {plan.over_by} min over what's left of your day "
+                 f"({plan.free_min} min until {lp.s.day_end.strftime('%H:%M')}).\n"
+                 f"I'd move {names} to tomorrow. Your call.",
+        reply_markup=Kb([[Btn("➡️ Move to tomorrow", callback_data=f"mv:{ids}"),
+                          Btn("Keep it all", callback_data="keep")]]))
 
 
 # ----------------------------------------------------------------- commands
@@ -115,6 +175,13 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def cmd_now(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     lp = _lp(ctx)
+    running = lp.focus.active()
+    if running:
+        mins = lp.focus.session_minutes(running, lp.now())
+        await update.message.reply_text(
+            f"▶️ You're on “{running['title']}”: {mins} of {running['timebox_min']} min.",
+            reply_markup=_running_buttons(running["id"]))
+        return
     nb = lp.focus.next_best(lp.now())
     if not nb:
         await update.message.reply_text("Nothing open. Enjoy it, or tell me what's on your mind.")
@@ -124,6 +191,79 @@ async def cmd_now(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if t["breadcrumb"]:
         text += f"\n🍞 where you stopped: {t['breadcrumb']}"
     await update.message.reply_text(text, reply_markup=_task_buttons(nb.task_id))
+
+
+async def cmd_go(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    lp, tid = _lp(ctx), _arg_id(ctx)
+    if tid is None:
+        nb = lp.focus.next_best(lp.now())
+        tid = nb.task_id if nb else None
+    t = tid and lp.ledger.one("SELECT * FROM tasks WHERE id=? AND status='open'", tid)
+    if not t:
+        await update.message.reply_text("Which task? /go 12  (or /go alone for the next best one)")
+        return
+    box = int(ctx.args[1]) if len(ctx.args) > 1 and ctx.args[1].isdigit() else None
+    prev = lp.focus.active()
+    lp.focus.start(tid, lp.now(), timebox_min=box)
+    await update.message.reply_text(await _started_text(lp, tid), reply_markup=_running_buttons(tid))
+    if prev and prev["id"] != tid:
+        await _ask_breadcrumb(update.effective_chat.id, ctx, prev["id"], prev["title"])
+
+
+async def cmd_pause(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    lp = _lp(ctx)
+    t = lp.focus.active()
+    if not t:
+        await update.message.reply_text("Nothing is running.")
+        return
+    mins = lp.focus.session_minutes(t, lp.now())
+    lp.focus.pause(t["id"], lp.now())
+    await update.message.reply_text(f"⏸ Paused “{t['title']}” after {mins} min.")
+    await _ask_breadcrumb(update.effective_chat.id, ctx, t["id"], t["title"])
+
+
+async def cmd_plan(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    lp = _lp(ctx)
+    plan = lp.planner.plan(lp.now())
+    if not plan.slots:
+        await update.message.reply_text("Nothing open. Your day is yours.")
+        return
+    lines = [f"🗓 Today: {plan.free_min} min left until {lp.s.day_end.strftime('%H:%M')}, "
+             f"{plan.must_min} min of it due today"]
+    for sl in plan.slots:
+        if sl.fits:
+            lines.append(f"  {sl.start.strftime('%H:%M')} · #{sl.task_id} {sl.title} ({sl.minutes} min)"
+                         + (" · due today" if sl.must else ""))
+    later = [sl for sl in plan.slots if not sl.fits]
+    if later:
+        lines.append("Doesn't fit today:")
+        lines += [f"  · #{sl.task_id} {sl.title} ({sl.minutes} min)" + (" ⚠️ due today" if sl.must else "")
+                  for sl in later]
+    await update.message.reply_text("\n".join(lines))
+    if plan.proposal:
+        await _offer_overflow(update.effective_chat.id, ctx)
+
+
+async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    lp = _lp(ctx)
+    now = lp.now()
+    t = lp.focus.active()
+    lines = []
+    if t:
+        lines.append(f"▶️ On “{t['title']}” for {lp.focus.session_minutes(t, now)} of {t['timebox_min']} min")
+    else:
+        lines.append("Nothing running. /go to start the next best task.")
+    act = lp.aw.current() if lp.aw else None
+    if act:
+        state = "away" if act.afk else f"in {act.app} for {act.streak_min} min"
+        lines.append(f"👀 ActivityWatch: {state}")
+        if not act.afk and act.streak_min >= lp.s.deep_work_min:
+            lines.append("🛡 Deep-work shield is up: low-stakes pings wait for your next break.")
+    elif lp.aw:
+        lines.append("👀 ActivityWatch isn't running (optional, see README).")
+    lines.append(f"Shadow mode: {'on' if lp.s.shadow_mode else 'off'}; "
+                 f"{lp.chief.interruptions_today(now)} of {lp.s.interruption_budget} interruptions used today")
+    await update.message.reply_text("\n".join(lines), reply_markup=_running_buttons(t["id"]) if t else None)
 
 
 async def cmd_tasks(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -264,20 +404,42 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     lp = _lp(ctx)
     now = lp.now()
     kind, *rest = q.data.split(":")
-    if kind in ("start", "done", "snz"):
+    chat_id = q.message.chat.id
+    if kind in ("start", "done", "snz", "ext", "pause"):
         tid = int(rest[0])
         t = lp.ledger.one("SELECT * FROM tasks WHERE id=?", tid)
         if not t or t["status"] != "open":
             await q.answer("That one's already closed.")
             return
+        markup = None
         if kind == "start":
+            prev = lp.focus.active()
             lp.focus.start(tid, now)
-            msg = f"▶️ Started {t['title']}. Timebox about {lp.focus.realistic_minutes(t['est_min'])} min."
-            if t["breadcrumb"]:
-                msg += f"\n🍞 Last time you stopped at: {t['breadcrumb']}"
+            msg, markup = await _started_text(lp, tid), _running_buttons(tid)
+            if prev and prev["id"] != tid:
+                await _ask_breadcrumb(chat_id, ctx, prev["id"], prev["title"])
+        elif kind == "ext":
+            if not t["started"]:
+                await q.answer("It isn't running.")
+                return
+            lp.focus.extend(tid, 15, now)
+            msg, markup = f"➕ OK, 15 more minutes on “{t['title']}”, on purpose.", _running_buttons(tid)
+        elif kind == "pause":
+            mins = lp.focus.session_minutes(t, now)
+            lp.focus.pause(tid, now)
+            await q.answer()
+            await q.edit_message_reply_markup(None)
+            await ctx.bot.send_message(chat_id, f"⏸ Paused “{t['title']}” after {mins} min.")
+            await _ask_breadcrumb(chat_id, ctx, tid, t["title"])
+            return
         elif kind == "done":
+            mins = lp.focus.session_minutes(t, now) + (t["worked_min"] or 0)
             lp.focus.complete(tid, now)
-            msg = f"✅ {t['title']}. Nice."
+            msg = f"✅ {t['title']}. Nice." + (f" ({mins} min)" if mins else "")
+            nb = lp.focus.next_best(now)
+            if nb:
+                msg += f"\n👉 Next: {nb.title} ({nb.reason})"
+                markup = _task_buttons(nb.task_id)
         else:
             lp.focus.snooze(tid, 20, now)
             snoozes = t["snoozes"] + 1
@@ -286,7 +448,27 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 msg += "\nThat's a few snoozes. What's in the way: too big, unclear, or boring? Tell me and I'll help split it."
         await q.answer()
         await q.edit_message_reply_markup(None)
-        await ctx.bot.send_message(q.message.chat.id, msg)
+        await ctx.bot.send_message(chat_id, msg, reply_markup=markup)
+    elif kind == "sw":
+        frm, to = int(rest[0]), int(rest[1])
+        f = lp.ledger.one("SELECT * FROM tasks WHERE id=?", frm)
+        lp.focus.start(to, now)  # pauses the current one
+        await q.answer("Switched")
+        await q.edit_message_reply_markup(None)
+        await ctx.bot.send_message(chat_id, await _started_text(lp, to), reply_markup=_running_buttons(to))
+        if f:
+            await _ask_breadcrumb(chat_id, ctx, frm, f["title"])
+    elif kind == "mv":
+        moved = []
+        for tid in (int(x) for x in rest[0].split(",")):
+            new = lp.planner.move_to_tomorrow(tid, now)
+            t = lp.ledger.one("SELECT title FROM tasks WHERE id=?", tid)
+            moved.append(f"“{t['title']}” → {new.strftime('%a %I:%M %p').replace(' 0', ' ')}")
+        await q.answer("Moved")
+        await q.edit_message_text("➡️ Moved: " + "; ".join(moved))
+    elif kind == "keep":
+        await q.answer("Keeping everything")
+        await q.edit_message_text("OK, keeping it all. I'll tell you early if a deadline slips.")
     elif kind == "lab":
         txn, cat = int(rest[0]), rest[1]
         lp.money.label(txn, cat, now)
@@ -311,6 +493,34 @@ async def job_check(ctx: ContextTypes.DEFAULT_TYPE) -> None:
             chat_id, f"{d.message}\nwhy: {d.reason}",
             reply_markup=_task_buttons(d.task_id),
             disable_notification=(d.rung == "silent note"))
+
+
+async def job_tether(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Runs every minute while a timebox is going."""
+    lp = _lp(ctx)
+    n = lp.tick()
+    if not n:
+        return
+    chat_id = ctx.job.chat_id
+    text = f"{n.message}\nwhy: {n.reason}"
+    markup = _running_buttons(n.task_id, n.waiting_id if n.rung in ("voice note", "call-style ring") else None)
+    if n.rung == "voice note":
+        audio = await asyncio.to_thread(speak, n.message.lstrip("🔊 "), lp.s.piper_model)
+        if audio:
+            path, is_voice = audio
+            with open(path, "rb") as fh:
+                if is_voice:
+                    await ctx.bot.send_voice(chat_id, fh, caption=f"why: {n.reason}", reply_markup=markup)
+                else:
+                    await ctx.bot.send_audio(chat_id, fh, caption=f"why: {n.reason}", reply_markup=markup)
+            return
+    if n.rung == "call-style ring":
+        # Telegram can't show an incoming-call screen; Phase 5's Android app will.
+        # Until then: three loud pings in a row are hard to sleep through.
+        for _ in range(2):
+            await ctx.bot.send_message(chat_id, "📞📞📞")
+            await asyncio.sleep(2)
+    await ctx.bot.send_message(chat_id, text, reply_markup=markup)
 
 
 async def job_debrief(ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -342,6 +552,7 @@ def build_app(settings: Settings) -> Application:
 
     me = filters.User(user_id=settings.telegram_user_id)
     for name, fn in [("start", cmd_start), ("help", cmd_start), ("now", cmd_now), ("tasks", cmd_tasks),
+                     ("go", cmd_go), ("pause", cmd_pause), ("plan", cmd_plan), ("status", cmd_status),
                      ("done", cmd_done), ("drop", cmd_drop), ("crumb", cmd_crumb), ("money", cmd_money),
                      ("label", cmd_label), ("ideas", cmd_ideas), ("debrief", cmd_debrief),
                      ("grade", cmd_grade), ("trust", cmd_trust)]:
@@ -356,6 +567,7 @@ def build_app(settings: Settings) -> Application:
                             chat_id=chat, name="debrief")
     app.job_queue.run_repeating(job_check, interval=settings.check_every_min * 60, first=30,
                                 chat_id=chat, name="chief-check")
+    app.job_queue.run_repeating(job_tether, interval=60, first=15, chat_id=chat, name="tether")
     return app
 
 

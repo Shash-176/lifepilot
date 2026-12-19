@@ -20,7 +20,7 @@ DUMP = ("Need to submit the DBMS assignment by 5pm today, call mom tonight and r
 
 @pytest.fixture
 def lp():
-    return LifePilot(Settings(), Ledger(":memory:"))
+    return LifePilot(Settings(use_activitywatch=False), Ledger(":memory:"))
 
 
 # ------------------------------------------------------------------ router

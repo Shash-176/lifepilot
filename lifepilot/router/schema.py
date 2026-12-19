@@ -23,6 +23,7 @@ class Item:
     due_label: str | None = None      # "today 5:00 pm", "tomorrow"
     priority: str | None = None       # high | medium | low
     est_min: int | None = None
+    task_kind: str | None = None      # coding, study, quick, ... (estimates are learned per kind)
     # money
     amount_paise: int | None = None
     merchant: str | None = None

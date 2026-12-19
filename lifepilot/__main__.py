@@ -3,6 +3,10 @@
   bot                  run the Telegram bot (the normal way to use LifePilot)
   capture "text"       route a brain dump without Telegram
   now | tasks          next best task / ranked list
+  go ID [MIN]          start a timebox      pause [breadcrumb]   pause the running task
+  plan                 today's plan and what doesn't fit
+  tick                 run the focus tether once
+  status               running task and ActivityWatch
   done ID              mark a task done
   money [period]       spending summary (today, week, month)
   label ID CATEGORY    label a payment
@@ -39,6 +43,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     lp = LifePilot(s)
+    try:
+        return _run(lp, s, cmd, args)
+    except ValueError as exc:
+        print(exc)
+        return 1
+
+
+def _run(lp: LifePilot, s: Settings, cmd: str, args: list[str]) -> int:
     if cmd == "capture":
         text = " ".join(args) or sys.stdin.read()
         res = lp.capture(text, source="cli")
@@ -53,6 +65,33 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "tasks":
         for sgn in lp.focus.ranked(lp.now()):
             print(f"#{sgn.task_id} {sgn.title} · {sgn.reason}")
+    elif cmd == "go":
+        lp.focus.start(int(args[0]), lp.now(), timebox_min=int(args[1]) if len(args) > 1 else None)
+        t = lp.focus.active()
+        print(f"▶️ {t['title']} · timebox {t['timebox_min']} min")
+    elif cmd == "pause":
+        t = lp.focus.active()
+        if t:
+            lp.focus.pause(t["id"], lp.now(), breadcrumb=" ".join(args) or None)
+            print(f"⏸ paused {t['title']}")
+        else:
+            print("nothing running")
+    elif cmd == "plan":
+        plan = lp.planner.plan(lp.now())
+        print(f"{plan.free_min} min left today; {plan.must_min} min due today; over by {plan.over_by}")
+        for sl in plan.slots:
+            mark = sl.start.strftime("%H:%M") if sl.fits else "  --- "
+            print(f"  {mark} #{sl.task_id} {sl.title} ({sl.minutes} min){' · due today' if sl.must else ''}")
+        if plan.proposal:
+            print("would move to tomorrow: " + ", ".join(sl.title for sl in plan.proposal))
+    elif cmd == "tick":
+        n = lp.tick()
+        print(f"[{n.rung}] {n.message}\n  why: {n.reason}" if n else "tether: quiet")
+    elif cmd == "status":
+        t = lp.focus.active()
+        print(f"running: {t['title']} {lp.focus.session_minutes(t, lp.now())}/{t['timebox_min']} min" if t else "nothing running")
+        act = lp.aw.current() if lp.aw else None
+        print(f"ActivityWatch: {act}" if act else "ActivityWatch: not reachable")
     elif cmd == "done":
         lp.focus.complete(int(args[0]), lp.now())
         print("✅ done")

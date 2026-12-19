@@ -46,7 +46,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     finished TEXT,
     actual_min INTEGER,
     snoozes INTEGER NOT NULL DEFAULT 0,
-    breadcrumb TEXT
+    breadcrumb TEXT,
+    kind TEXT,                       -- coding | writing | study | errand | call | ... (for estimates)
+    worked_min INTEGER NOT NULL DEFAULT 0,   -- finished sessions only
+    timebox_min INTEGER              -- current session's timebox, NULL when not running
 );
 CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY,
@@ -92,6 +95,8 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 """
 
+PROJECTION_VERSION = 2  # bump when PROJECTIONS change; old views are rebuilt from the ledger
+
 PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "predictions")
 
 
@@ -116,7 +121,13 @@ class Ledger:
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.executescript(SCHEMA + PROJECTIONS)
+        self.db.executescript(SCHEMA)
+        self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        row = self.db.execute("SELECT value FROM meta WHERE key='projection_version'").fetchone()
+        if row is None or int(row[0]) != PROJECTION_VERSION:
+            self.rebuild()
+        else:
+            self.db.executescript(PROJECTIONS)
 
     # ------------------------------------------------------------------ write
     def record(self, type: str, actor: str, payload: dict[str, Any], *,
@@ -137,17 +148,25 @@ class Ledger:
         p, x = ev.payload, self.db.execute
         t = ev.type
         if t == "task.created":
-            x("INSERT INTO tasks(id,title,priority,due,est_min,reason,raw,created) "
-              "VALUES (?,?,?,?,?,?,?,?)",
+            x("INSERT INTO tasks(id,title,priority,due,est_min,reason,raw,created,kind) "
+              "VALUES (?,?,?,?,?,?,?,?,?)",
               (ev.id, p["title"], p["priority"], p.get("due"), p["est_min"],
-               p.get("reason"), p.get("raw"), ev.ts))
+               p.get("reason"), p.get("raw"), ev.ts, p.get("kind")))
         elif t == "task.started":
-            x("UPDATE tasks SET started=? WHERE id=?", (ev.ts, p["task"]))
+            x("UPDATE tasks SET started=?, timebox_min=? WHERE id=?",
+              (ev.ts, p.get("timebox_min"), p["task"]))
+        elif t == "task.paused":
+            x("UPDATE tasks SET started=NULL, timebox_min=NULL, worked_min=worked_min+? WHERE id=?",
+              (p.get("session_min", 0), p["task"]))
+        elif t == "task.extended":
+            x("UPDATE tasks SET timebox_min=timebox_min+? WHERE id=?", (p["minutes"], p["task"]))
         elif t == "task.completed":
-            x("UPDATE tasks SET status='done', finished=?, actual_min=? WHERE id=?",
-              (ev.ts, p.get("actual_min"), p["task"]))
+            x("UPDATE tasks SET status='done', finished=?, actual_min=?, started=NULL, timebox_min=NULL, "
+              "worked_min=worked_min+? WHERE id=?",
+              (ev.ts, p.get("actual_min"), p.get("session_min", 0), p["task"]))
         elif t == "task.dropped":
-            x("UPDATE tasks SET status='dropped', finished=? WHERE id=?", (ev.ts, p["task"]))
+            x("UPDATE tasks SET status='dropped', finished=?, started=NULL, timebox_min=NULL WHERE id=?",
+              (ev.ts, p["task"]))
         elif t == "task.snoozed":
             x("UPDATE tasks SET snoozes=snoozes+1 WHERE id=?", (p["task"],))
         elif t == "task.rescheduled":
@@ -192,6 +211,8 @@ class Ledger:
             for ev in self.events():
                 self._apply(ev)
                 n += 1
+            self.db.execute("INSERT INTO meta(key,value) VALUES ('projection_version',?) "
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(PROJECTION_VERSION),))
         return n
 
     # ------------------------------------------------------------------ read

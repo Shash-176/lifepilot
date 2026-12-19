@@ -41,6 +41,20 @@ and it answers:
 | Shadow mode + Coach | On by default: the chief only *predicts* what it would do. You grade predictions with 👍/👎; `/trust` shows each agent's score | `agents/chief.py` |
 | Night debrief | Every night at `DEBRIEF_TIME`: done, overdue, coming up, money today, the money minute (label buttons), ideas, predictions to grade | `core.py` |
 
+## What's in Phase 2 (Focus Pilot)
+
+| Piece | What it does | Where |
+| --- | --- | --- |
+| Timeboxes | `/go` (or ▶️ Start) runs a timebox sized from your own track record. Pause, resume, extend on purpose (➕ 15 min); time worked is added up across sessions | `agents/focus.py` |
+| Focus tether | Checks every minute. Rungs fire once each: soft chime → banner → voice note → call-style ring. If another deadline is at risk it uses the tight ladder (20 / 25 / 28 / 30 min of a 25 min box) and offers 🔀 Switch; with nothing waiting it's far more patient. If a deadline truly can't wait it goes straight to the ring. Quiet hours cap it at a chime | `agents/tether.py` |
+| Breadcrumbs | Every pause or switch asks for one line on where you stopped; it's read back first when you return | `bot.py` |
+| Replanning | `/plan` lays today's work into the time left before `DAY_END`. When a new task doesn't fit, it proposes what to move to tomorrow and you choose (➡️ Move / Keep it all). High-priority tasks are never proposed | `agents/planner.py` |
+| ActivityWatch feed | Reads which app you're in and for how long, from ActivityWatch's local API (read-only, nothing leaves your PC) | `senses/activitywatch.py` |
+| Deep-work shield | After `DEEP_WORK_MIN` (40) in one app, low-stakes pings are held until your next break; only a deadline at real risk breaks through, and it says why | `agents/chief.py` |
+| Estimate multiplier per kind | Learns that, say, coding takes you 1.3× and quick calls 1.0×, and plans with that. Shown in the debrief | `agents/focus.py` |
+| Voice-note rung | With Piper (and ffmpeg) installed, the voice-note rung arrives as a spoken Telegram voice note; otherwise as text | `speech.py` |
+| Metrics | Debrief shows focused minutes and your median overrun past a timebox | `core.py` |
+
 ## Run it on your PC (Windows)
 
 You need Python 3.10+.
@@ -64,6 +78,9 @@ Leave the window open (or see *Keep it running* below). Send `/help` to the bot 
 ```powershell
 python -m lifepilot capture "submit DBMS assignment by 5pm, paid 240 at Sharma Kirana"
 python -m lifepilot tasks
+python -m lifepilot go 12 25   # start a 25 min timebox on task #12
+python -m lifepilot tick       # what the focus tether would do right now
+python -m lifepilot plan
 python -m lifepilot check      # what the chief of staff would do right now
 python -m lifepilot debrief
 python -m lifepilot events     # the raw ledger
@@ -77,6 +94,16 @@ python -m lifepilot events     # the raw ledger
 
 If the model is unreachable, LifePilot quietly falls back to the rules router.
 
+### ActivityWatch (optional, recommended)
+
+Install it from https://activitywatch.net and leave it running. LifePilot reads `http://localhost:5600`
+on its own; `/status` shows what it sees. Without it everything still works, just without the shield.
+
+### Spoken voice notes (optional)
+
+Install Piper (https://github.com/rhasspy/piper) and ffmpeg, download a voice, and set `PIPER_MODEL`
+to its `.onnx` file.
+
 ### Keep it running
 
 Simplest: a Task Scheduler entry that runs `.venv\Scripts\python.exe -m lifepilot bot` at log-on, with the
@@ -88,6 +115,10 @@ Simplest: a Task Scheduler entry that runs `.venv\Scripts\python.exe -m lifepilo
 | --- | --- |
 | *(any text or voice note)* | capture it |
 | `/now` | the one task to do next, and why (with Start / Done / Snooze buttons) |
+| `/go 12 25` | start task #12 with a 25 min timebox (`/go` alone = next best task) |
+| `/pause` | pause and leave a breadcrumb |
+| `/plan` | today's plan, what doesn't fit, and what to move |
+| `/status` | what's running, what ActivityWatch sees, whether the shield is up |
 | `/tasks` | everything open, best first |
 | `/done 12`, `/drop 12` | close a task |
 | `/crumb 12 stopped at the ER diagram` | leave a breadcrumb; it's read back when you return |
@@ -107,6 +138,10 @@ Simplest: a Task Scheduler entry that runs `.venv\Scripts\python.exe -m lifepilo
 | `INTERRUPTION_BUDGET` | `4` | proactive pings per day |
 | `CHECK_EVERY_MIN` | `15` | how often the chief looks |
 | `LIFEPILOT_ROUTER` | `rules` | `rules`, `claude` or `ollama` |
+| `DAY_END` | `22:00` | the planner doesn't schedule work past this |
+| `DEEP_WORK_MIN` | `40` | minutes in one app before the deep-work shield goes up |
+| `USE_ACTIVITYWATCH` | `true` | read ActivityWatch if it's running |
+| `PIPER_MODEL` | *(empty)* | path to a Piper voice `.onnx` for spoken voice notes |
 
 ## Design notes
 
@@ -120,7 +155,7 @@ Simplest: a Task Scheduler entry that runs `.venv\Scripts\python.exe -m lifepilo
 ## Roadmap
 
 1. **Foundations** (this): capture door, router, ledger, debrief, shadow mode ✅
-2. **Focus Pilot**: timeboxes and overrun nudges, ActivityWatch feed, overflow negotiation, energy map
+2. **Focus Pilot**: timeboxes, focus tether, breadcrumbs, replanning, ActivityWatch, deep-work shield ✅ (energy map still to come)
 3. **Money Agent**: Android SMS parser, Paytm / PhonePe / bank statement import, limits, days-left budgets
 4. **Idea Muse**: embeddings for linking, context resurfacing, weekly idea collisions, idea heat
 5. **Voice and learning**: Android call-style ring, real calls for critical items (Pipecat), trust dial, Sunday newsletter
