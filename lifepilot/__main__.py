@@ -1,4 +1,4 @@
-"""Command line: `python -m lifepilot <command>`.
+"""LifePilot v0.2.0 command line: `python -m lifepilot <command>`.
 
   bot                  run the Telegram bot (the normal way to use LifePilot)
   capture "text"       route a brain dump without Telegram
