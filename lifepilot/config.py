@@ -85,6 +85,7 @@ class Settings:
     voice_model: str = "models/gemini-live-1"
     voice_name: str = "Charon"
     call_max_silence_s: int = 90       # hang up after this long with nobody speaking
+    google_client_file: str = ""       # OAuth client JSON for Calendar and Gmail; default data/google-client.json
     fcm_service_account: str = ""      # path to a Firebase service-account JSON, to ring the phone
     fcm_project_id: str = ""           # defaults to the one in the JSON
     # Empty: over Tailscale or the home network no STUN server is needed, and waiting for one
@@ -131,6 +132,7 @@ class Settings:
         s.voice_model = e("LIFEPILOT_VOICE_MODEL", s.voice_model)
         s.voice_name = e("LIFEPILOT_VOICE", s.voice_name)
         s.call_max_silence_s = int(e("CALL_MAX_SILENCE_S", s.call_max_silence_s))
+        s.google_client_file = e("GOOGLE_CLIENT_FILE", s.google_client_file)
         s.fcm_service_account = e("FCM_SERVICE_ACCOUNT", s.fcm_service_account)
         s.fcm_project_id = e("FCM_PROJECT_ID", s.fcm_project_id)
         if e("ICE_SERVERS"):

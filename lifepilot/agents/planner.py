@@ -25,7 +25,7 @@ class Slot:
 @dataclass
 class DayPlan:
     slots: list[Slot]
-    free_min: int         # minutes between now and the end of your day
+    free_min: int         # minutes between now and the end of your day, less calendar events
     must_min: int         # minutes needed for things due today
     proposal: list[Slot] = field(default_factory=list)  # what to move to tomorrow
 
@@ -39,6 +39,7 @@ class Planner:
 
     def __init__(self, focus: FocusPilot, settings: Settings):
         self.focus, self.s = focus, settings
+        self.busy = None   # (start, end) -> minutes already booked on your calendar; set when Google is connected
 
     def day_end(self, now: datetime) -> datetime:
         end = now.replace(hour=self.s.day_end.hour, minute=self.s.day_end.minute, second=0, microsecond=0)
@@ -46,6 +47,13 @@ class Planner:
 
     def plan(self, now: datetime) -> DayPlan:
         end = self.day_end(now)
+        booked = 0
+        if self.busy is not None and end > now:
+            try:
+                booked = int(self.busy(now, end))
+            except Exception:  # noqa: BLE001 - a calendar hiccup mustn't break planning
+                booked = 0
+        end -= timedelta(minutes=booked)
         free = max(0, int((end - now).total_seconds() // 60))
         tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         ranked = self.focus.ranked(now)

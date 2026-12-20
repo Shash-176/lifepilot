@@ -148,6 +148,13 @@ LifePilot remembers lasting things you tell it (preferences, people, goals) as s
 uses them in every chat and call. See, edit, add or forget them on `/chat` → Memory, or just say so.
 See [docs/memory.md](docs/memory.md).
 
+## Google Calendar and Gmail (v0.6)
+
+Connect your Google account once (`python -m lifepilot google-connect`, after a free 10-minute setup
+in your own Google Cloud project) and LifePilot reads your calendar and inbox, finds free time, plans
+around meetings, adds focus blocks and writes email drafts you send yourself. It never sends mail or
+invites anyone. See [docs/google.md](docs/google.md).
+
 ## Run it on your laptop as the server (recommended from v0.5)
 
 See [docs/laptop-server.md](docs/laptop-server.md): one PowerShell script keeps a plugged-in Windows

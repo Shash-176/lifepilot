@@ -14,6 +14,6 @@ if ($LASTEXITCODE -ne 0) { throw "git pull failed; see the message above" }
 $after = git rev-parse HEAD
 if ($before -eq $after) { Write-Host "Already on the latest code." } else { git log --oneline "$before..$after" }
 
-& $venvPy -m pip install -e ".[server,chat,claude,voice-agent,push]" --quiet
+& $venvPy -m pip install -e ".[server,chat,google,claude,voice-agent,push]" --quiet
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 & (Join-Path $PSScriptRoot "restart-server.ps1") -Port $Port

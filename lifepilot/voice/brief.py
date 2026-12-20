@@ -66,6 +66,8 @@ def situation(lp: "LifePilot", now: datetime) -> list[str]:
         out.append(f"They are working on “{running['title']}”: {mins} of {running['timebox_min']} min.")
         if running["breadcrumb"]:
             out.append(f"Their last note on it: {running['breadcrumb']}")
+    from ..google_api import situation_lines
+    out += situation_lines(lp.google, now)
     ranked = lp.focus.ranked(now)[:5]
     if ranked:
         out.append("Open tasks, most urgent first:")

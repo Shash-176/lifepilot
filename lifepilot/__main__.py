@@ -3,6 +3,8 @@
   serve                run the always-on server: API, heartbeat, and Telegram if configured
   bot                  run only the Telegram bot (the v0.2 way, e.g. on your PC)
   chat "text"          say something in the conversation (the same thread as the chat page)
+  google-connect       sign in to Google Calendar and Gmail in the browser (see docs/google.md)
+  google-disconnect    delete the saved Google token
   pair [--ascii]       show a QR code that opens the chat on your phone with the token filled in
   capture "text"       route a brain dump without Telegram
   now | tasks          next best task / ranked list
@@ -59,6 +61,19 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "compare-router":
         from .router.compare import compare
         print(compare(LifePilot(s), int(args[0]) if args else 30))
+        return 0
+    if cmd in ("google-connect", "google-disconnect"):
+        from .google_api import Google, GoogleError
+        g = Google(s)
+        if cmd == "google-disconnect":
+            g.disconnect()
+            print("Disconnected. Also remove LifePilot at https://myaccount.google.com/permissions if you like.")
+            return 0
+        try:
+            print(f"Connected as {g.connect()}. Restart the server to use it: scripts\\windows\\restart-server.ps1")
+        except GoogleError as exc:
+            print(exc)
+            return 1
         return 0
     if cmd == "pair":
         from .pair import run as pair

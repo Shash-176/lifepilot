@@ -21,6 +21,11 @@ and each ships something usable on its own. Version 1.0 is the first one you'd u
   `delete_routine`, `list_routines`, `morning_brief`, `weekly_review`; `GET /v1/routines`.
 * Memory: `remember`, `update_memory`, `forget`, `list_memories`; memories go into every chat and call;
   `/chat` has Memory and Routines panels; `/v1/memories` API.
+* Google Calendar and Gmail: `calendar_agenda`, `find_free_time`, `add_event`, `delete_event`,
+  `check_inbox`, `read_email`, `draft_email` (drafts only, never sends); calendar in the morning brief,
+  the chat and calls; the planner subtracts meetings from the time you have; `google-connect` CLI.
+  Tools needing Google are offered only once it's connected.
+* Tests run in an empty folder, so a real data/ folder is never touched.
 * Calls start talking as soon as you connect (they were silent), connect 5 seconds faster, and a tool
   call the voice model repeats runs once.
 
