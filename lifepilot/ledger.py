@@ -112,6 +112,27 @@ CREATE TABLE IF NOT EXISTS calls (
     duration_s INTEGER,
     rating INTEGER                   -- 1 worth it, 0 not worth it, NULL not rated
 );
+CREATE TABLE IF NOT EXISTS rules (
+    command TEXT NOT NULL,           -- a command name, or * for every command
+    actor TEXT NOT NULL,             -- who acts: assistant (any agent or the concierge) | you
+    decision TEXT NOT NULL,          -- do | ask | never
+    said TEXT,                       -- the words that set it, if spoken
+    created TEXT NOT NULL,
+    PRIMARY KEY (command, actor)
+);
+CREATE TABLE IF NOT EXISTS approvals (
+    id INTEGER PRIMARY KEY,          -- = id of the approval.requested event
+    command TEXT NOT NULL,
+    args TEXT NOT NULL,              -- JSON
+    actor TEXT NOT NULL,
+    source TEXT,
+    utterance TEXT,
+    summary TEXT NOT NULL,           -- what it would do, in plain words
+    recommendation TEXT,             -- allow | deny, and why
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending | allowed | denied | expired
+    created TEXT NOT NULL,
+    resolved TEXT
+);
 CREATE TABLE IF NOT EXISTS predictions (
     id INTEGER PRIMARY KEY,
     agent TEXT NOT NULL,
@@ -124,9 +145,9 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 """
 
-PROJECTION_VERSION = 4  # bump when PROJECTIONS change; old views are rebuilt from the ledger
+PROJECTION_VERSION = 5  # bump when PROJECTIONS change; old views are rebuilt from the ledger
 
-PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "devices", "calls", "predictions")
+PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "devices", "calls", "rules", "approvals", "predictions")
 
 
 @dataclass
@@ -222,6 +243,19 @@ class Ledger:
             x("UPDATE ideas SET heat=heat+1 WHERE id=?", (p["idea"],))
         elif t == "note.captured":
             x("INSERT INTO notes(id,text,created) VALUES (?,?,?)", (ev.id, p["text"], ev.ts))
+        elif t == "rule.set":
+            x("INSERT INTO rules(command,actor,decision,said,created) VALUES (?,?,?,?,?) "
+              "ON CONFLICT(command,actor) DO UPDATE SET decision=excluded.decision, said=excluded.said, "
+              "created=excluded.created", (p["command"], p["actor"], p["decision"], p.get("said"), ev.ts))
+        elif t == "rule.cleared":
+            x("DELETE FROM rules WHERE command=? AND actor=?", (p["command"], p["actor"]))
+        elif t == "approval.requested":
+            x("INSERT INTO approvals(id,command,args,actor,source,utterance,summary,recommendation,created) "
+              "VALUES (?,?,?,?,?,?,?,?,?)", (ev.id, p["command"], json.dumps(p.get("args", {})), p["actor"],
+                                             p.get("source"), p.get("utterance"), p["summary"],
+                                             p.get("recommendation"), ev.ts))
+        elif t == "approval.resolved":
+            x("UPDATE approvals SET status=?, resolved=? WHERE id=?", (p["status"], ev.ts, p["approval"]))
         elif t == "followup.scheduled":
             x("INSERT INTO followups(id,about,task,due,created) VALUES (?,?,?,?,?)",
               (ev.id, p["about"], p.get("task"), p["due"], ev.ts))

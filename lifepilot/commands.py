@@ -10,8 +10,9 @@ all change the ledger through these commands. Each one:
   event as its `cause`, so "why did my deadline move?" leads back to what you said;
 * returns a short `Result` that a person can hear or read.
 
-Destructive commands (dropping a task) refuse to run until they are called again with
-`confirm: true`, so a misheard word can't throw work away.
+Before anything runs, `policy.Policy` decides whether it may happen now, needs your yes
+first, or never happens. Destructive commands (dropping a task) always need a yes, so a misheard
+word can't throw work away. See policy.py.
 """
 from __future__ import annotations
 
@@ -54,6 +55,7 @@ class Spec:
     fn: Callable[..., Result]
     writes: bool = True
     destructive: bool = False
+    moves_money: bool = False          # never allowed (policy.HARD_NEVER); kept so a plugin can't sneak one in
 
     def schema(self) -> dict[str, Any]:
         """Tool definition in the shape most model APIs accept."""
@@ -63,13 +65,24 @@ class Spec:
 
 
 _TASK_ID = {"type": "integer", "description": "Task number, as shown in the task list"}
+_CONFIRM = {"type": "boolean", "description": "true only after the person has just said yes to this"}
 _PY = {"integer": int, "number": (int, float), "string": str, "boolean": bool}
 
 
 class Commands:
     def __init__(self, lp: "LifePilot"):
         self.lp = lp
-        self.specs: dict[str, Spec] = {s.name: s for s in self._specs()}
+        self.specs: dict[str, Spec] = {}
+        for spec in self._specs():
+            self.register(spec)
+        from .policy import Policy
+        self.policy = Policy(self)
+
+    def register(self, spec: Spec) -> None:
+        """Add a command (new agents and plugins use this). It goes through the same rules."""
+        if spec.writes:
+            spec.params.setdefault("confirm", _CONFIRM)
+        self.specs[spec.name] = spec
 
     # ------------------------------------------------------------- public
     def schemas(self) -> list[dict[str, Any]]:
@@ -77,14 +90,32 @@ class Commands:
 
     def run(self, name: str, args: dict[str, Any] | None = None, *, actor: str = "user",
             source: str = "api", utterance: str | None = None, now: datetime | None = None) -> Result:
+        """Run a command if the rules allow it now (see policy.py)."""
+        from .policy import is_live
         spec = self.specs.get(name)
         if spec is None:
             raise CommandError(f"unknown command {name!r}")
         args = self._validate(spec, dict(args or {}))
         now = now or self.lp.now()
-        if spec.destructive and not args.pop("confirm", False):
-            return Result(False, self._confirm_prompt(spec, args), needs_confirmation=True)
-        args.pop("confirm", None)
+        confirmed = bool(args.pop("confirm", False)) and is_live(source)
+        decision = self.policy.decide(spec, actor)
+        if decision == "never":
+            return Result(False, f"I can't {name.replace('_', ' ')}. That's off-limits, even with approval.")
+        if decision == "ask" and not confirmed:
+            if "task_id" in args:
+                self._task(args["task_id"])      # a missing task is an error, not a question
+            if is_live(source):
+                return Result(False, self._confirm_prompt(spec, args), needs_confirmation=True)
+            aid = self.policy.request(spec, args, actor=actor, source=source, utterance=utterance, now=now)
+            return Result(False, f"I've asked you to approve this: {self.describe(spec, args)}",
+                          data={"approval_id": aid}, needs_confirmation=True)
+        return self.execute(name, args, actor=actor, source=source, utterance=utterance, now=now)
+
+    def execute(self, name: str, args: dict[str, Any], *, actor: str, source: str | None,
+                utterance: str | None, now: datetime) -> Result:
+        """Run a command that the policy already allowed. Use `run` instead."""
+        spec = self.specs[name]
+        args = {k: v for k, v in args.items() if k != "confirm"}
         if not spec.writes:
             return spec.fn(args, now=now, actor=actor, cause=None)
         before = self._last_event_id()
@@ -125,7 +156,32 @@ class Commands:
         if spec.name == "drop_task":
             t = self._task(args["task_id"])
             return f"Drop “{t['title']}” for good? Say yes to confirm."
-        return f"{spec.name} can't be undone easily. Confirm to go ahead."
+        return f"{self.describe(spec, args)}. Shall I go ahead? Say yes to confirm."
+
+    def describe(self, spec: Spec, args: dict[str, Any]) -> str:
+        """What a command would do, in plain words, for confirmations and approval cards."""
+        title = ""
+        if "task_id" in args:
+            row = self.lp.ledger.one("SELECT title FROM tasks WHERE id=?", args["task_id"])
+            title = f" “{row['title']}”" if row else f" #{args['task_id']}"
+        elif spec.name in ("complete_task", "pause_task", "extend_timebox"):
+            t = self.lp.focus.active()
+            title = f" “{t['title']}”" if t else ""
+        words = {
+            "complete_task": f"Mark{title} done",
+            "drop_task": f"Drop{title} for good",
+            "move_task": f"Move{title} to {args.get('due', 'later')}",
+            "extend_timebox": f"Give{title} {args.get('minutes')} more minutes",
+            "snooze_task": f"Snooze{title} for {args.get('minutes')} minutes",
+            "start_task": f"Start{title or ' the next task'}",
+            "pause_task": f"Pause{title}",
+            "add_task": f"Add the task “{args.get('title', '')}”",
+            "log_payment": f"Log a payment of {rupees(args.get('amount_rupees', 0))}"
+                           + (f" to {args['merchant']}" if args.get("merchant") else ""),
+            "set_rule": f"From now on, {args.get('decision')} for {args.get('command', '').replace('_', ' ')}"
+                        f" ({args.get('who', 'assistant')})",
+        }
+        return words.get(spec.name, f"{spec.name.replace('_', ' ').capitalize()}{title}")
 
     # ------------------------------------------------------------ helpers
     def _last_event_id(self) -> int:
@@ -222,6 +278,14 @@ class Commands:
                   "at": {"type": "string", "description": "ISO 8601 or words like '6pm'"},
                   "task_id": _TASK_ID},
                  ["about"], self._followup),
+            Spec("set_rule", "Set a standing rule the person asked for, e.g. 'from now on you can mark tasks done "
+                 "without asking' (decision do) or 'always check before moving my deadlines' (decision ask). "
+                 "Moving money is never possible.",
+                 {"command": {"type": "string", "description": "The command the rule is about, or * for all"},
+                  "decision": {"type": "string", "enum": ["do", "ask", "never"]},
+                  "who": {"type": "string", "enum": ["assistant", "you"], "description": "Default assistant"},
+                  "said": {"type": "string", "description": "The person's words"}},
+                 ["command", "decision"], self._set_rule),
             Spec("what_now", "The one task to do next, and why.", {}, [], self._what_now, writes=False),
             Spec("list_tasks", "Open tasks, best first.", {}, [], self._list_tasks, writes=False),
             Spec("plan_today", "Today's plan: what fits before the end of the day and what doesn't.",
@@ -230,6 +294,16 @@ class Commands:
                  {"period": {"type": "string", "enum": ["today", "week", "month"]}},
                  [], self._money_summary, writes=False),
         ]
+
+    def _set_rule(self, a, *, now, actor, cause) -> Result:
+        try:
+            self.policy.set_rule(a["command"], a.get("who", "assistant"), a["decision"], said=a.get("said"),
+                                 actor=actor, cause=cause, now=now)
+        except ValueError as exc:
+            raise CommandError(str(exc)) from exc
+        what = "everything" if a["command"] == "*" else a["command"].replace("_", " ")
+        verb = {"do": "go ahead without asking", "ask": "ask you first", "never": "never do it"}[a["decision"]]
+        return Result(True, f"Okay. For {what}, I'll {verb} from now on.")
 
     def _add_task(self, a, *, now, actor, cause) -> Result:
         from .router.rules import task_kind

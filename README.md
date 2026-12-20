@@ -107,6 +107,19 @@ New routes: `POST/GET /v1/devices`, `GET /v1/calls`, `GET /v1/calls/pending`, `P
 
 Voice calls need `GOOGLE_API_KEY` (Gemini, free tier available) and `pip install -e ".[server,voice-agent]"`.
 
+## Rules and approvals (v0.5)
+
+Every change goes through a rules layer (`lifepilot/policy.py`) before it happens. For each command,
+for you and for the assistant, it is **do**, **ask** or **never**:
+
+* You can do anything directly; dropping a task still asks you to confirm.
+* The assistant does everyday things (add, start, move, log) and asks before marking work done,
+  dropping it or changing a rule. On a call it asks you there and then; in the background it
+  leaves an approval card (`GET /v1/approvals`) with a recommendation: allow once, always, or deny.
+* Never: moving money. No rule or approval can lift it.
+* Standing rules: say "from now on you can mark things done without asking" on a call, or use
+  `PUT /v1/rules`. `GET /v1/rules` shows the whole table.
+
 ## Run it on your laptop as the server (recommended from v0.5)
 
 See [docs/laptop-server.md](docs/laptop-server.md): one PowerShell script keeps a plugged-in Windows

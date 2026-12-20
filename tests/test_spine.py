@@ -152,7 +152,7 @@ def test_debrief_once_a_day_and_not_hours_late(lp):
 def test_baseline_counts_forgotten_and_late(lp):
     run(lp, "add_task", title="Pay electricity bill", due="today 4pm", now=NOW - timedelta(days=3))
     late = run(lp, "add_task", title="Submit form", due="today 4pm", now=NOW - timedelta(days=2)).data["task_id"]
-    run(lp, "complete_task", task_id=late, now=NOW - timedelta(days=1))
+    run(lp, "complete_task", task_id=late, confirm=True, now=NOW - timedelta(days=1))  # the person said yes
     m = baseline(lp, days=7, now=NOW)
     assert m["tasks"]["created"] == 2
     assert m["tasks"]["completed_late"] == 1

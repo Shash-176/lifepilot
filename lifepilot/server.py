@@ -79,6 +79,22 @@ class IcePatchIn(BaseModel):
     candidates: list[IceIn]
 
 
+class RuleIn(BaseModel):
+    command: str = Field(min_length=1, max_length=100)
+    who: str = Field(default="assistant", pattern="^(assistant|you)$")
+    decision: str = Field(default="ask", pattern="^(do|ask|never)$")
+    said: str | None = Field(default=None, max_length=1000)
+
+
+class RuleOut(BaseModel):
+    command: str
+    who: str = Field(default="assistant", pattern="^(assistant|you)$")
+
+
+class AnswerIn(BaseModel):
+    answer: str = Field(pattern="^(allow_once|always|deny)$")
+
+
 class CommandIn(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     utterance: str | None = Field(default=None, max_length=4000)  # the words that led to it
@@ -111,6 +127,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
                 for notice in scheduler.due():
                     await notifier.deliver(notice)
                 calls.expire()
+                lp.commands.policy.expire()
             except Exception:  # noqa: BLE001 - keep beating whatever happens
                 log.exception("heartbeat failed")
             with contextlib.suppress(asyncio.TimeoutError):
@@ -351,6 +368,41 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     async def call_page() -> str:
         """A browser test phone: talk to the concierge before the Android app is installed."""
         return resources.files("lifepilot.static").joinpath("call.html").read_text(encoding="utf-8")
+
+    @app.get("/v1/rules", dependencies=[Depends(auth)])
+    async def rules() -> list[dict]:
+        """Every command, and whether it happens, asks first or never happens, for you and for the assistant."""
+        return lp.commands.policy.table()
+
+    @app.put("/v1/rules", dependencies=[Depends(auth)])
+    async def set_rule(body: RuleIn) -> dict:
+        try:
+            lp.commands.policy.set_rule(body.command, body.who, body.decision, said=body.said)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"ok": True}
+
+    @app.delete("/v1/rules", dependencies=[Depends(auth)])
+    async def clear_rule(body: RuleOut) -> dict:
+        lp.commands.policy.clear_rule(body.command, body.who)
+        return {"ok": True}
+
+    @app.get("/v1/approvals", dependencies=[Depends(auth)])
+    async def approvals() -> list[dict]:
+        """Things the assistant wants to do and is waiting for your answer on."""
+        return lp.commands.policy.pending()
+
+    @app.post("/v1/approvals/{approval_id}", dependencies=[Depends(auth)])
+    async def answer_approval(approval_id: int, body: AnswerIn) -> dict:
+        try:
+            res = lp.commands.policy.resolve(approval_id, body.answer)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CommandError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return res.as_dict()
 
     @app.get("/v1/uptime", dependencies=[Depends(auth)])
     async def uptime_report(days: int = 7) -> dict:
