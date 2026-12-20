@@ -116,6 +116,34 @@ def test_concierge_tools_write_with_the_call_as_source(lp):
     assert drop["needs_confirmation"]
 
 
+def test_a_repeated_tool_call_runs_once(lp, monkeypatch):
+    """Gemini Live sometimes sends the same call twice; a real later repeat still counts."""
+    pytest.importorskip("pipecat.adapters.llm.schemas.function_schema")
+    from types import SimpleNamespace
+
+    from lifepilot.voice import concierge
+    clock = [100.0]
+    monkeypatch.setattr(concierge, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    add = next(t for t in concierge.build_tools(lp, "c1") if t.name == "add_task").handler
+    results = []
+
+    async def keep(result):
+        results.append(result)
+
+    def call(**args):
+        asyncio.run(add(SimpleNamespace(arguments=args, result_callback=keep)))
+
+    call(title="Buy milk", due="2026-12-22 09:00:00")
+    clock[0] += 0.9
+    call(due="2026-12-22 09:00:00", title="Buy milk")     # same call, arguments in another order
+    call(title="Buy bread")
+    assert results[0] == results[1] and results[0]["ok"]
+    assert sorted(t["title"] for t in lp.focus.open_tasks()) == ["Buy bread", "Buy milk"]
+    clock[0] += concierge.REPEAT_WINDOW_S
+    call(title="Buy milk", due="2026-12-22 09:00:00")
+    assert len(lp.focus.open_tasks()) == 3
+
+
 def test_connecting_starts_the_conversation(lp, calls, monkeypatch):
     """Without an LLMRunFrame Gemini Live stays silent and ignores the microphone."""
     pytest.importorskip("pipecat.services.google.gemini_live.llm")

@@ -14,7 +14,9 @@ Needs `pip install lifepilot[voice-agent]` and `GOOGLE_API_KEY`.
 """
 from __future__ import annotations
 
+import json
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 from .brief import END_CALL, briefing, run_tool
@@ -25,14 +27,27 @@ if TYPE_CHECKING:  # pragma: no cover
 
 log = logging.getLogger(__name__)
 
+REPEAT_WINDOW_S = 5.0   # Gemini Live sometimes sends the same tool call twice, under a second apart
+
 
 def build_tools(lp: "LifePilot", call_id: str) -> list:
     """Every agent command as a Pipecat FunctionSchema with a handler, plus end_call."""
     from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 
+    recent: dict[str, tuple[float, dict[str, Any]]] = {}
+
     def handler_for(name: str):
         async def handler(params) -> None:
-            await params.result_callback(run_tool(lp, name, dict(params.arguments or {}), call_id=call_id))
+            args = dict(params.arguments or {})
+            key = json.dumps([name, args], sort_keys=True, default=str)
+            at, result = recent.get(key, (float("-inf"), {}))
+            if time.monotonic() - at < REPEAT_WINDOW_S:
+                log.info("call %s: ignored a repeated %s", call_id, name)
+            else:
+                result = run_tool(lp, name, args, call_id=call_id)
+                if result["ok"] and lp.commands.specs[name].writes:
+                    recent[key] = (time.monotonic(), result)
+            await params.result_callback(result)
         return handler
 
     async def end_call(params) -> None:
