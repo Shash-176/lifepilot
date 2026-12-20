@@ -60,7 +60,8 @@ if ($envText -notmatch "(?m)^LIFEPILOT_API_TOKEN=\S+") {
 
 # 2. Power: stay awake on AC ---------------------------------------------------------
 function Get-AcValue($sub, $setting) {
-    $out = powercfg /query SCHEME_CURRENT $sub $setting | Select-String "Current AC Power Setting Index"
+    # /qh also shows hidden settings (the lid action is hidden on some laptops)
+    $out = powercfg /qh SCHEME_CURRENT $sub $setting | Select-String "Current AC Power Setting Index"
     if ($out) { return [Convert]::ToInt32(($out.Line -split ":")[-1].Trim(), 16) }
     return $null
 }
