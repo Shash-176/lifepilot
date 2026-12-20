@@ -151,3 +151,17 @@ def test_call_page_is_served_without_a_token(lp):
     with TestClient(build_api(lp, token="s3cret", heartbeat_s=None)) as anon:
         r = anon.get("/call")
         assert r.status_code == 200 and "Talk to LifePilot" in r.text and "s3cret" not in r.text
+
+
+def test_followups_for_backup_alarms(client):
+    r = client.post("/v1/commands/schedule_followup", json={"args": {"about": "the report", "in_minutes": 30}})
+    assert r.status_code == 200, r.text
+    fid = r.json()["data"]["followup_id"]
+    pending = client.get("/v1/followups").json()
+    assert [f["id"] for f in pending] == [fid] and pending[0]["about"] == "the report"
+    assert client.get(f"/v1/followups/{fid}").json()["status"] == "pending"
+    assert client.get("/v1/followups/99999").status_code == 404
+    assert client.get("/v1/followups?status=bogus").status_code == 422
+    # a backup alarm the person answered starts a call that carries its reason
+    cid = client.post("/v1/calls", json={"reason": "backup alarm", "about": "the report"}).json()["call_id"]
+    assert client.get("/v1/calls").json()[0]["reason"] == "backup alarm" and cid

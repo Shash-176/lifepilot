@@ -50,6 +50,11 @@ class DeviceIn(BaseModel):
     push_token: str | None = Field(default=None, max_length=4096)
 
 
+class StartIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=200)
+    about: str | None = Field(default=None, max_length=1000)
+
+
 class RateIn(BaseModel):
     worth_it: bool
 
@@ -232,10 +237,27 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         return calls.pending()
 
     @app.post("/v1/calls", dependencies=[Depends(auth)])
-    async def start_call() -> dict:
-        """You start a call (the app's talk button): returns a call id to connect with."""
-        offer = calls.offer("you called", direction="incoming")
+    async def start_call(body: StartIn | None = None) -> dict:
+        """You start a call (the app's talk button, or a backup alarm you answered): returns a call id."""
+        body = body or StartIn()
+        offer = calls.offer(body.reason or "you called", text=body.about or "", direction="incoming")
         return {"call_id": offer.call_id}
+
+    @app.get("/v1/followups", dependencies=[Depends(auth)])
+    async def followups(status: str = "pending", limit: int = 50) -> list[dict]:
+        """Agreed check-ins, so the phone can keep backup alarms for them."""
+        if status not in ("pending", "done", "cancelled"):
+            raise HTTPException(status_code=422, detail="status is pending, done or cancelled")
+        rows = lp.ledger.query("SELECT id, about, task, due, status FROM followups WHERE status=? "
+                               "ORDER BY due LIMIT ?", status, min(max(limit, 1), 200))
+        return [dict(r) for r in rows]
+
+    @app.get("/v1/followups/{followup_id}", dependencies=[Depends(auth)])
+    async def followup(followup_id: int) -> dict:
+        r = lp.ledger.one("SELECT id, about, task, due, status FROM followups WHERE id=?", followup_id)
+        if r is None:
+            raise HTTPException(status_code=404, detail="no such follow-up")
+        return dict(r)
 
     def call_or_404(call_id: str):
         c = calls.get(call_id)

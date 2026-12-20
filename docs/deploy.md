@@ -71,7 +71,23 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
 
 Interactive API docs are at `/docs` on the server.
 
-## 5. Back up
+## 5. Voice calls
+
+1. Get a Gemini API key at <https://aistudio.google.com/apikey> and set `GOOGLE_API_KEY` in `.env`.
+   The free tier is enough to try it; paid use is about ₹6 for a three-minute call.
+   Set `LIFEPILOT_USER_NAME` to what you'd like to be called.
+2. Restart: `docker compose up -d --build`.
+3. Test from any browser on your tailnet: open `https://<server>.<tailnet>.ts.net/call`, paste
+   your token, press **Talk to LifePilot** and speak.
+4. Install the Android app and, for real rings, set up Firebase: see [android.md](android.md).
+   Mount the service-account JSON into the container (the commented line in
+   `docker-compose.yml`) and set `FCM_SERVICE_ACCOUNT=/secrets/firebase.json`.
+
+Call audio is WebRTC over UDP. The compose file uses host networking so the phone can reach the
+server's Tailscale address directly; the API itself still listens on `127.0.0.1` only. If you
+don't use Tailscale you will need a TURN server in `ICE_SERVERS`.
+
+## 6. Back up
 
 ```bash
 docker compose exec lifepilot python -m lifepilot backup /data/backups/lifepilot-$(date +%F).db
@@ -95,6 +111,6 @@ the ledger is ever rewritten.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[server]"
+pip install -e ".[server,voice-agent,push]"
 python -m lifepilot serve        # listens on 127.0.0.1:8080 by default
 ```

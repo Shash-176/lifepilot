@@ -2,9 +2,10 @@
 #   docker compose up -d          (see docs/deploy.md)
 FROM python:3.12-slim
 
-# Extras to install: server is required; claude enables the Claude router; add voice for
-# local speech-to-text of Telegram voice notes (much bigger image).
-ARG EXTRAS="server,claude"
+# Extras to install: server is required; claude enables the Claude router; voice-agent runs
+# phone calls (Pipecat + Gemini Live); push rings the Android app through Firebase. Add voice
+# for local speech-to-text of Telegram voice notes (much bigger image).
+ARG EXTRAS="server,claude,voice-agent,push"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

@@ -3,6 +3,19 @@
 LifePilot is built phase by phase. Each phase is a minor version, tagged in git (`v0.1.0`, `v0.2.0`, …),
 and each ships something usable on its own. Version 1.0 is the first one you'd use every day for all four problems.
 
+## v0.4.0 — First ring
+LifePilot can call you, and you can call it.
+- Android app (`android/`, Kotlin + Compose, Apache-2.0): CallStyle incoming-call notification with
+  full-screen ring, Core-Telecom call registration, microphone foreground service, WebRTC voice,
+  mute and speaker, a talk button, and a worth-it rating after each call.
+- Push rings through Firebase Cloud Messaging (optional); waiting calls are picked up when the app opens.
+- Backup alarms on the phone for agreed follow-ups, used only when the server can't be reached.
+- Voice concierge (`lifepilot/voice/`): Pipecat + Gemini Live, briefed with your running task, plan,
+  overflow and spending, using the typed commands as tools; it can end the call itself.
+- Calls in the ledger (offered, answered, declined, missed, ended with transcript, rated) and in metrics.
+- `/call` browser test phone, device registration, call and follow-up routes.
+- Docker image includes calls and push; compose uses host networking for call audio.
+
 ## v0.3.0 — Spine
 The first step of the voice-first roadmap: everything the phone app and the voice concierge will need.
 - Typed commands (`lifepilot/commands.py`): 18 commands with JSON schemas, usable as model tools.
@@ -36,7 +49,6 @@ The first step of the voice-first roadmap: everything the phone app and the voic
 - Night debrief, money minute, shadow mode with grading and trust scores.
 
 ## Planned
-- v0.4.0 — First ring: Android app with an in-app incoming call and a live voice concierge.
 - v0.5.0 — Personal alpha: proactive calls, morning and night calls, SMS money feed, capture widget.
 - v0.6.0 — Beta: one-command self-host, own model key, Hindi, idea resurfacing, consent screens.
 - v1.0.0 — Public release on Play.

@@ -5,7 +5,7 @@ LifePilot is free software.
 | Part | Where | License |
 | --- | --- | --- |
 | Server, agents, ledger, Telegram door, CLI | `lifepilot/`, `tests/`, everything else in this repository unless marked otherwise | [GNU AGPL-3.0-or-later](LICENSE) |
-| Android app (arrives in v0.4) | `android/` | Apache-2.0, with its own `LICENSE` file in that folder |
+| Android app | `android/` | Apache-2.0, with its own `LICENSE` file in that folder |
 
 Why two licenses:
 

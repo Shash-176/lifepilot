@@ -88,6 +88,25 @@ All `/v1` routes need `Authorization: Bearer <LIFEPILOT_API_TOKEN>`. Interactive
 | `GET /v1/metrics?days=7` | the shadow-mode baseline |
 | `GET /v1/events?after=ID` · `/v1/why/{event_id}` | the raw ledger, and the cause chain behind an event |
 
+## What's in v0.4 (First ring)
+
+LifePilot can now call you, and you can call it. See [docs/android.md](docs/android.md).
+
+| Piece | What it does | Where |
+| --- | --- | --- |
+| Android app | Kotlin + Compose. Rings with a real incoming-call screen (CallStyle notification, full screen over the lock screen, Core-Telecom for audio and headsets), a **Talk to LifePilot** button, mute, speaker, and a "was this call worth it?" rating after each call | `android/` |
+| Push ring | Firebase Cloud Messaging high-priority data message with only a call id and reason. Optional: without it the app checks for waiting calls when opened | `lifepilot/calls.py`, `PushService.kt` |
+| Backup alarms | The phone keeps local alarms for follow-ups you agreed to and uses them only if the server can't be reached then | `BackupAlarms.kt`, `/v1/followups` |
+| Voice concierge | Pipecat pipeline with Gemini Live (speech to speech). Opens with why it called, knows your running task, plan, overflow and spending today, and changes things only through the typed commands, so every change is traceable to what you said. Dropping a task needs a spoken yes | `lifepilot/voice/` |
+| Call records | `call.offered/answered/declined/missed/ended/rated` in the ledger, with the transcript. Unanswered rings expire after 60 s. Calls show up in `/v1/metrics` | `lifepilot/calls.py` |
+| Browser test phone | `/call` on your server: talk to LifePilot from any browser on your tailnet, no app needed | `lifepilot/static/call.html` |
+
+New routes: `POST/GET /v1/devices`, `GET /v1/calls`, `GET /v1/calls/pending`, `POST /v1/calls`,
+`POST /v1/calls/{id}/decline`, `POST /v1/calls/{id}/rate`, `POST/PATCH /v1/calls/{id}/webrtc`,
+`GET /v1/followups`, `GET /v1/followups/{id}`, and `GET /call`.
+
+Voice calls need `GOOGLE_API_KEY` (Gemini, free tier available) and `pip install -e ".[server,voice-agent]"`.
+
 ## Run it on a server (recommended from v0.3)
 
 See [docs/deploy.md](docs/deploy.md): clone, set `LIFEPILOT_API_TOKEN` in `.env`, `docker compose up -d`,
@@ -200,10 +219,10 @@ gate that real use must pass before the next one starts.
 
 1. **Foundations** (v0.1): capture door, router, ledger, debrief, shadow mode ✅
 2. **Focus Pilot** (v0.2): timeboxes, tether, breadcrumbs, replanning, ActivityWatch, deep-work shield ✅
-3. **Spine** (v0.3, this): typed commands, API server, heartbeat, follow-ups, baseline metrics, Docker ✅
+3. **Spine** (v0.3): typed commands, API server, heartbeat, follow-ups, baseline metrics, Docker ✅
    Gate: server up 7 days straight, shadow baseline recorded.
-4. **First ring** (v0.4): Android app (Kotlin) with a real incoming-call screen (Core-Telecom + CallStyle,
-   FCM push, backup alarms) and a live voice concierge (Pipecat) that calls the commands as tools.
+4. **First ring** (v0.4, this): Android app (Kotlin) with a real incoming-call screen (Core-Telecom + CallStyle,
+   FCM push, backup alarms) and a live voice concierge (Pipecat) that calls the commands as tools. ✅
    Gate: ring reliability, voice latency and negotiation experiments pass.
 5. **Personal alpha** (v0.5): the chief rings you; morning and night calls; negotiation and follow-ups;
    bank SMS money feed on the phone; capture widget. Four weeks of daily use against the baseline.
@@ -214,12 +233,13 @@ gate that real use must pass before the next one starts.
 
 ## License
 
-The server and everything in this repository is [AGPL-3.0-or-later](LICENSE). The Android app
-(from v0.4, in `android/`) will be Apache-2.0. See [LICENSING.md](LICENSING.md) for why.
+The server and everything in this repository is [AGPL-3.0-or-later](LICENSE), except the Android
+app in `android/`, which is [Apache-2.0](android/LICENSE). See [LICENSING.md](LICENSING.md) for why.
 
 ## Tests
 
 ```
 pip install -e ".[dev]"
 pytest
+cd android && ./gradlew testDebugUnitTest   # the app's unit tests
 ```
