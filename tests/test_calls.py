@@ -116,6 +116,63 @@ def test_concierge_tools_write_with_the_call_as_source(lp):
     assert drop["needs_confirmation"]
 
 
+def test_connecting_starts_the_conversation(lp, calls, monkeypatch):
+    """Without an LLMRunFrame Gemini Live stays silent and ignores the microphone."""
+    pytest.importorskip("pipecat.services.google.gemini_live.llm")
+    import pipecat.pipeline.pipeline as pipeline_mod
+    import pipecat.pipeline.worker as worker_mod
+    import pipecat.services.google.gemini_live.llm as gemini_mod
+    import pipecat.transports.smallwebrtc.transport as transport_mod
+    import pipecat.workers.runner as runner_mod
+    from pipecat.frames.frames import LLMRunFrame
+
+    from lifepilot.voice.concierge import run_call
+    handlers, queued = {}, []
+
+    class Transport:
+        def __init__(self, **_):
+            pass
+
+        def input(self):
+            return None
+
+        output = input
+
+        def event_handler(self, name):
+            return lambda fn: handlers.setdefault(name, fn)
+
+    class Gemini:
+        Settings = staticmethod(lambda **kw: kw)
+
+        def __init__(self, **_):
+            pass
+
+    class Worker:
+        def __init__(self, *_, **__):
+            pass
+
+        async def queue_frames(self, frames):
+            queued.extend(frames)
+
+    class Runner:
+        def __init__(self, **_):
+            pass
+
+        async def run(self, _worker):
+            assert queued == []
+            await handlers["on_client_connected"](None, None)
+
+    monkeypatch.setattr(transport_mod, "SmallWebRTCTransport", Transport)
+    monkeypatch.setattr(gemini_mod, "GeminiLiveLLMService", Gemini)
+    monkeypatch.setattr(pipeline_mod, "Pipeline", lambda parts: parts)
+    monkeypatch.setattr(worker_mod, "PipelineWorker", Worker)
+    monkeypatch.setattr(runner_mod, "WorkerRunner", Runner)
+    offer = calls.offer("you called", direction="incoming", now=NOW)
+    asyncio.run(run_call(None, lp, calls, offer.call_id))
+    assert [type(f) for f in queued] == [LLMRunFrame]
+    assert calls.get(offer.call_id)["status"] == "ended"
+
+
 # ---------------------------------------------------------------------- API
 @pytest.fixture
 def client(lp):

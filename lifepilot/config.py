@@ -84,7 +84,9 @@ class Settings:
     call_max_silence_s: int = 90       # hang up after this long with nobody speaking
     fcm_service_account: str = ""      # path to a Firebase service-account JSON, to ring the phone
     fcm_project_id: str = ""           # defaults to the one in the JSON
-    ice_servers: list[str] = field(default_factory=lambda: ["stun:stun.l.google.com:19302"])
+    # Empty: over Tailscale or the home network no STUN server is needed, and waiting for one
+    # that doesn't answer delays every call by 5 seconds.
+    ice_servers: list[str] = field(default_factory=list)
 
     @classmethod
     def from_env(cls, env_file: str | Path = ".env") -> "Settings":

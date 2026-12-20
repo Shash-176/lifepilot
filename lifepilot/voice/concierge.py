@@ -63,6 +63,7 @@ def transcript_of(context) -> list[dict[str, Any]]:
 
 async def run_call(connection, lp: "LifePilot", calls: "CallManager", call_id: str) -> None:
     """Run one call over an already negotiated SmallWebRTC connection until either side hangs up."""
+    from pipecat.frames.frames import LLMRunFrame
     from pipecat.pipeline.pipeline import Pipeline
     from pipecat.pipeline.worker import PipelineParams, PipelineWorker
     from pipecat.processors.aggregators.llm_context import LLMContext
@@ -93,6 +94,11 @@ async def run_call(connection, lp: "LifePilot", calls: "CallManager", call_id: s
     worker = PipelineWorker(pipeline, params=PipelineParams(audio_in_sample_rate=16000,
                                                             audio_out_sample_rate=24000),
                             idle_timeout_secs=s.call_max_silence_s)
+
+    @transport.event_handler("on_client_connected")
+    async def on_client_connected(_transport, _client):
+        # Gemini Live neither speaks nor listens until it is given the context, so this starts the talk.
+        await worker.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport, _client):
