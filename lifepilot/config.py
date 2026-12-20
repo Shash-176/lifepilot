@@ -61,6 +61,10 @@ class Settings:
     morning_time: time = time(8, 0)      # the starting routines; change them later in the chat
     checkin_time: time = time(14, 0)
     weekly_time: time = time(19, 0)      # Sundays
+    wrapup_time: time = time(21, 0)      # the evening wrap-up call, only when something is still open
+    language: str = "auto"               # auto | english | hindi | hinglish: how the assistant talks to you
+    distractions: str = ""               # apps/sites that count as drifting; empty = a built-in list
+    distraction_min: int = 8             # minutes on one before a nudge, while a timebox runs
     quiet_start: time = time(23, 0)
     quiet_end: time = time(7, 30)
     interruption_budget: int = 4  # max proactive pings per day
@@ -115,6 +119,10 @@ class Settings:
         s.morning_time = _parse_time(e("MORNING_TIME", ""), s.morning_time)
         s.checkin_time = _parse_time(e("CHECKIN_TIME", ""), s.checkin_time)
         s.weekly_time = _parse_time(e("WEEKLY_TIME", ""), s.weekly_time)
+        s.wrapup_time = _parse_time(e("WRAPUP_TIME", ""), s.wrapup_time)
+        s.language = e("LIFEPILOT_LANGUAGE", s.language).lower()
+        s.distractions = e("DISTRACTIONS", s.distractions)
+        s.distraction_min = int(e("DISTRACTION_MIN", s.distraction_min))
         s.quiet_start = _parse_time(e("QUIET_START", ""), s.quiet_start)
         s.quiet_end = _parse_time(e("QUIET_END", ""), s.quiet_end)
         s.interruption_budget = int(e("INTERRUPTION_BUDGET", s.interruption_budget))

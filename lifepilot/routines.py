@@ -8,6 +8,8 @@ A routine has a schedule and an action:
                      messages you the result ("look at my week and tell me what's at risk")
 * ``morning_brief``  today's plan, deadlines, follow-ups and yesterday's spending
 * ``weekly_review``  the week: done, slipped, money by category, an old idea worth another look
+* ``wrap_up``        an end-of-day call, only when something due today is still open, to agree
+                     what moves to tomorrow
 
 Schedules: a time on some days ("weekdays at 9am"), every N minutes inside a window ("every 2
 hours, 10am to 8pm"), or once ("tomorrow 5pm", from `remind_me`).
@@ -16,8 +18,8 @@ Everything is an event: ``routine.created``, ``routine.changed``, ``routine.dele
 ``routine.fired``. Each event carries the next run time, so the `routines` view rebuilds exactly.
 A run missed by more than two hours (the laptop was off) is skipped, not sent late.
 
-Three routines exist from the start and can be changed or deleted like any other: a morning
-brief, an afternoon check-in and a Sunday weekly review.
+Four routines exist from the start and can be changed or deleted like any other: a morning
+brief, an afternoon check-in, a Sunday weekly review and an evening wrap-up call.
 """
 from __future__ import annotations
 
@@ -32,13 +34,13 @@ from .agents.money import rupees
 if TYPE_CHECKING:  # pragma: no cover
     from .core import LifePilot
 
-ACTIONS = ("remind", "call", "check_in", "morning_brief", "weekly_review")
+ACTIONS = ("remind", "call", "check_in", "morning_brief", "weekly_review", "wrap_up")
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 GRACE = timedelta(hours=2)
 MIN_EVERY = 15
 
 RUNGS = {"remind": "banner", "call": "call-style ring", "check_in": "banner",
-         "morning_brief": "chime", "weekly_review": "silent note"}
+         "morning_brief": "chime", "weekly_review": "silent note", "wrap_up": "call-style ring"}
 
 BUILTINS = (
     ("morning", "Morning brief", "morning_brief", "", "morning_time", "daily"),
@@ -47,6 +49,7 @@ BUILTINS = (
      "(a task at risk, the day over-full, a follow-up due), ask them one short question about it. "
      "If all is on track, answer NOTHING.", "checkin_time", "daily"),
     ("weekly", "Weekly review", "weekly_review", "", "weekly_time", "sun"),
+    ("wrapup", "Evening wrap-up call", "wrap_up", "", "wrapup_time", "daily"),
 )
 
 
@@ -267,7 +270,8 @@ class Routines:
         sched = Schedule.from_row(r).describe()
         what = {"remind": f"remind you: {r['text']}", "call": f"call you: {r['text'] or r['name']}",
                 "check_in": f"check in: {r['text']}", "morning_brief": "send the morning brief",
-                "weekly_review": "send the weekly review"}[r["action"]]
+                "weekly_review": "send the weekly review",
+                "wrap_up": "call you if something due today is still open"}[r["action"]]
         state = "" if r["enabled"] else " (paused)"
         return f"#{r['id']} {r['name']}, {sched}: {what}{state}"
 
@@ -318,6 +322,18 @@ def morning_brief(lp: "LifePilot", now: datetime) -> str:
     if len(lines) == 1:
         lines.append("Nothing is due today. Tell me what matters and I'll plan around it.")
     return "\n".join(lines)
+
+
+def wrap_up_agenda(lp: "LifePilot", now: datetime) -> str | None:
+    """What the evening call is about, or None when nothing due today is still open."""
+    end = now.replace(hour=23, minute=59, second=59, microsecond=0).isoformat(timespec="seconds")
+    open_ = lp.ledger.query("SELECT title FROM tasks WHERE status='open' AND due IS NOT NULL AND due<=? ORDER BY due",
+                            end)
+    if not open_:
+        return None
+    names = ", ".join(f"“{t['title']}”" for t in open_[:3]) + (f" and {len(open_) - 3} more" if len(open_) > 3 else "")
+    return (f"End of day: {len(open_)} thing{'s' if len(open_) > 1 else ''} due today still open ({names}). "
+            "Let's agree what moves to tomorrow and what you'll still do tonight.")
 
 
 def weekly_review(lp: "LifePilot", now: datetime) -> str:

@@ -31,6 +31,10 @@ and each ships something usable on its own. Version 1.0 is the first one you'd u
 * The laptop browser: `browser_open`, `browser_click`, `browser_type`, `browser_back` drive a separate,
   signed-out Edge (Windows) or Chromium profile; public addresses only, no password/card/OTP typing,
   no downloads; closes when idle.
+* Extras: calls ring an open chat page (sound, notification, Answer/Decline) when no phone is set up;
+  distraction nudges from ActivityWatch (`DISTRACTIONS`, `DISTRACTION_MIN`); an evening wrap-up call
+  routine that rings only when something due today is open; calls may resurface a related old idea;
+  `LIFEPILOT_LANGUAGE` (auto, english, hindi, hinglish).
 * Tests run in an empty folder, so a real data/ folder is never touched.
 * Calls start talking as soon as you connect (they were silent), connect 5 seconds faster, and a tool
   call the voice model repeats runs once.

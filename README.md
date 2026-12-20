@@ -162,6 +162,20 @@ run as background jobs: LifePilot works on them alone, with web search, saves th
 on the chat page, and messages you when it's done. For sites that need clicking and typing it drives
 its own signed-out browser on the laptop. See [docs/jobs.md](docs/jobs.md).
 
+## Extras (v0.6)
+
+* **Your laptop rings too.** Keep the chat page open (on the laptop or the phone) and LifePilot's calls
+  ring there, with a sound and a notification, even before the Android app is set up. Tap
+  🔔 Call alerts once to allow them.
+* **Distraction nudges.** With [ActivityWatch](https://activitywatch.net) running, drifting to YouTube,
+  Instagram and the like for 8 minutes during a timebox gets one gentle nudge (then 30 minutes of
+  quiet). Choose your own list with `DISTRACTIONS`.
+* **Evening wrap-up call** at 9 pm, only when something due today is still open, to agree what moves.
+* **Old ideas come back.** Calls may bring up a related idea you saved weeks ago, and the weekly review
+  picks one worth another look.
+* **Hindi and Hinglish.** It matches your language, or set `LIFEPILOT_LANGUAGE=hinglish` (or `hindi`,
+  `english`).
+
 ## Run it on your laptop as the server (recommended from v0.5)
 
 See [docs/laptop-server.md](docs/laptop-server.md): one PowerShell script keeps a plugged-in Windows

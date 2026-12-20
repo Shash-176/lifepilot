@@ -308,7 +308,8 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
 
     @app.get("/v1/calls/pending", dependencies=[Depends(auth)])
     async def pending_calls() -> list[dict]:
-        """Rings still waiting: for a phone that missed the push."""
+        """Rings still waiting: for a phone that missed the push, and for browser tabs, which ring from this."""
+        calls.web_poll()
         return calls.pending()
 
     @app.post("/v1/calls", dependencies=[Depends(auth)])

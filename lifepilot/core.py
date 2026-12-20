@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from .agents.chief import ChiefOfStaff, Coach, Decision
+from .agents.distraction import DistractionWatch
 from .agents.focus import FocusPilot, Suggestion
 from .agents.money import MoneyAgent, rupees
 from .agents.muse import IdeaMuse
@@ -57,6 +58,7 @@ class LifePilot:
         self.routines = Routines(self)
         self.memory = Memory(self)
         self.jobs = Jobs(self)
+        self.distraction = DistractionWatch(self)
         self._browser = None
         self.google = Google(self.s)               # Calendar and Gmail, once you connect them
         self.planner.busy = lambda a, b: self.google.busy_minutes(a, b) if self.google.connected else 0

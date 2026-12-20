@@ -33,7 +33,7 @@ DEBRIEF_GRACE = timedelta(hours=2)  # a server that starts later than this skips
 
 @dataclass
 class Notice:
-    kind: str                     # tether | chief | followup | debrief | routine
+    kind: str                     # tether | chief | followup | debrief | routine | job | distraction
     rung: str                     # silent note | chime | soft chime | banner | voice note | call-style ring
     text: str                     # what you'd hear or read
     reason: str = ""              # the why receipt
@@ -98,6 +98,11 @@ class Scheduler:
         if n:
             out.append(Notice("tether", n.rung, n.message, n.reason, n.task_id, n.waiting_id))
 
+        if self.lp.aw is not None:
+            d = self.lp.distraction.check(now)
+            if d:
+                out.append(Notice("distraction", "banner", d[0], d[1], d[2]))
+
         every = timedelta(minutes=self.lp.s.check_every_min)
         if self._last_check is None or now - self._last_check >= every:
             self._last_check = now
@@ -125,7 +130,7 @@ class Scheduler:
         return notices
 
     def _routines(self, now: datetime) -> list[Notice]:
-        from .routines import RUNGS, morning_brief, weekly_review
+        from .routines import RUNGS, morning_brief, weekly_review, wrap_up_agenda
         out = []
         for r in self.lp.routines.due(now):
             why = f"your routine “{r['name']}”"
@@ -135,6 +140,10 @@ class Scheduler:
                 out.append(Notice("routine", RUNGS["morning_brief"], morning_brief(self.lp, now), why))
             elif r["action"] == "weekly_review":
                 out.append(Notice("routine", RUNGS["weekly_review"], weekly_review(self.lp, now), why))
+            elif r["action"] == "wrap_up":
+                agenda = wrap_up_agenda(self.lp, now)
+                if agenda:
+                    out.append(Notice("routine", RUNGS["wrap_up"], agenda, why))
             elif r["action"] == "call":
                 out.append(Notice("routine", RUNGS["call"], r["text"] or r["name"], why))
             else:

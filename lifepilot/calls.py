@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 CALL_RUNGS = {"call-style ring", "real call"}   # rungs that become a call
 CALL_KINDS = {"followup"}                       # notices you asked for: always a call when a phone is set up
 RING_TIMEOUT = timedelta(seconds=60)
+WEB_LISTEN_S = 120     # a chat or call page that polled this recently counts as a phone that can ring
 
 
 @dataclass
@@ -54,6 +55,13 @@ class Pusher(Protocol):
 class CallManager:
     def __init__(self, lp: "LifePilot"):
         self.lp = lp
+        self._web_seen = 0.0     # when a browser tab last asked for ringing calls (it rings when one is open)
+
+    def web_poll(self) -> None:
+        self._web_seen = _time.monotonic()
+
+    def web_listening(self) -> bool:
+        return _time.monotonic() - self._web_seen < WEB_LISTEN_S
 
     # ----------------------------------------------------------- devices
     def register_device(self, device: str, platform: str, *, name: str | None = None,
@@ -155,12 +163,13 @@ class CallNotifier:
     async def deliver(self, notice: Notice) -> None:
         if not self.calls.wants_call(notice):
             return
-        targets = self.calls.push_targets()
-        if not targets or self.pusher is None:
-            log.info("would ring for notice %s, but no phone is set up for calls", notice.id)
+        targets = self.calls.push_targets() if self.pusher is not None else []
+        if not targets and not self.calls.web_listening():
+            log.info("would ring for notice %s, but no phone or browser tab is set up for calls", notice.id)
             return
-        offer = self.calls.offer(notice.reason or notice.text, text=notice.text, task_id=notice.task_id,
-                                 notice_id=notice.id)
+        # a routine's own words say why better than "your routine …"
+        reason = notice.text if notice.kind == "routine" else (notice.reason or notice.text)
+        offer = self.calls.offer(reason[:200], text=notice.text, task_id=notice.task_id, notice_id=notice.id)
         for token in targets:
             try:
                 await asyncio.to_thread(self.pusher.push_call, token, offer)

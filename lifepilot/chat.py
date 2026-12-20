@@ -43,8 +43,8 @@ PERSONA = """You are LifePilot, {name}'s personal assistant. This is your one on
 thread also holds the reminders and check-ins you sent, approval requests, and summaries of your phone calls,
 so you can refer back to them naturally.
 
-Write like a capable human assistant texting: short, warm, plain sentences. Match their language
-(English, Hindi or Hinglish). No headings; a short list only when they ask for several things.
+Write like a capable human assistant texting: short, warm, plain sentences. No headings; a short list only
+when they ask for several things.
 
 How to behave:
 - Change anything only through your tools, and only what they asked for or agreed to. Never invent tasks,
@@ -169,9 +169,9 @@ class Conversation:
         return set(json.loads(row["meta"]).get("asked", []))
 
     def system(self, now: datetime) -> str:
-        from .voice.brief import situation
+        from .voice.brief import language_line, situation
         name = self.lp.s.user_name or "the user"
-        lines = [PERSONA.format(name=name), "",
+        lines = [PERSONA.format(name=name), language_line(self.lp), "",
                  f"It is {now.strftime('%A %d %B %Y, %I:%M %p').replace(' 0', ' ')} ({self.lp.s.timezone.key})."]
         lines += situation(self.lp, now)
         lines += self.lp.memory.prompt_lines()
