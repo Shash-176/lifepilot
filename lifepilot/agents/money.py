@@ -17,22 +17,27 @@ class MoneyAgent:
         self.ledger = ledger
 
     def log(self, item: Item, now: datetime, *, source: str = "capture", upi_ref: str | None = None,
-            account: str | None = None, when: datetime | None = None, cause: int | None = None) -> tuple[int, bool]:
+            account: str | None = None, when: datetime | None = None, cause: int | None = None,
+            day_only: bool = False, key: str | None = None, import_id: int | None = None) -> tuple[int, bool]:
         """Record a payment. Returns (event id, is_new). A duplicate is kept in history
-        as txn.duplicate but never counted twice."""
+        as txn.duplicate but never counted twice. One that only might be a duplicate is
+        counted and marked `maybe_of`, for you to settle."""
         when = when or now
-        dup = self.ledger.find_duplicate_txn(item.amount_paise, upi_ref, account, when)
-        if dup is not None:
+        dup, sure = self.ledger.find_duplicate_txn(item.amount_paise, upi_ref, account, when, merchant=item.merchant,
+                                                   source=source, day_only=day_only, key=key)
+        if dup is not None and sure:
             eid = self.ledger.record("txn.duplicate", "money", {
                 "of": dup["id"], "amount_paise": item.amount_paise, "source": source,
-                "upi_ref": upi_ref}, ts=now, cause=cause)
+                "upi_ref": upi_ref, "account": account, "merchant": item.merchant, "key": key,
+                "import": import_id}, ts=now, cause=cause)
             return eid, False
         needs = item.category is None or (item.confidence or 0) < CONFIDENT
         eid = self.ledger.record("txn.logged", "money", {
             "amount_paise": item.amount_paise, "merchant": item.merchant, "category": item.category,
             "confidence": item.confidence or 0.0, "needs_label": needs, "source": source,
             "upi_ref": upi_ref, "account": account, "when": when.isoformat(timespec="seconds"),
-            "note": item.text, "reason": item.why()}, ts=now, cause=cause)
+            "note": item.text, "reason": item.why(), "day_only": day_only, "key": key, "import": import_id,
+            "maybe_of": dup["id"] if dup is not None else None}, ts=now, cause=cause)
         return eid, True
 
     def label(self, txn_id: int, category: str, now: datetime, *, remember: bool = True,
@@ -46,17 +51,17 @@ class MoneyAgent:
                 "merchant": normalise_merchant(t["merchant"]), "category": category}, ts=now, cause=cause)
             # Anything else from the same merchant still waiting gets the same label.
             for other in self.ledger.query(
-                    "SELECT id, merchant FROM transactions WHERE needs_label=1 AND id<>?", txn_id):
+                    "SELECT id, merchant FROM transactions WHERE needs_label=1 AND excluded IS NULL AND id<>?", txn_id):
                 if other["merchant"] and normalise_merchant(other["merchant"]) == normalise_merchant(t["merchant"]):
                     self.ledger.record("txn.labeled", "money", {"txn": other["id"], "category": category},
                                        ts=now, cause=cause)
 
     def needs_label(self) -> list:
-        return self.ledger.query("SELECT * FROM transactions WHERE needs_label=1 ORDER BY ts")
+        return self.ledger.query("SELECT * FROM transactions WHERE needs_label=1 AND excluded IS NULL ORDER BY ts")
 
     def summary(self, start: datetime, end: datetime) -> dict:
         rows = self.ledger.query(
-            "SELECT category, amount_paise FROM transactions WHERE ts>=? AND ts<?",
+            "SELECT category, amount_paise FROM transactions WHERE excluded IS NULL AND ts>=? AND ts<?",
             start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds"))
         by_cat: dict[str, int] = defaultdict(int)
         for r in rows:

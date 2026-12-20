@@ -13,6 +13,7 @@ from .agents.tether import Nudge, Tether
 from .chat import Conversation
 from .commands import Commands
 from .config import Settings
+from .finance import Finance
 from .ledger import Ledger
 from .google_api import Google, brief_lines as google_brief_lines
 from .memory import Memory
@@ -41,6 +42,7 @@ class LifePilot:
         self.ledger = ledger or Ledger(self.s.db_path)
         self.focus = FocusPilot(self.ledger)
         self.money = MoneyAgent(self.ledger)
+        self.finance = Finance(self)
         self.muse = IdeaMuse(self.ledger)
         self.aw = None
         if self.s.use_activitywatch:
@@ -57,7 +59,7 @@ class LifePilot:
         self.memory = Memory(self)
         self.google = Google(self.s)               # Calendar and Gmail, once you connect them
         self.planner.busy = lambda a, b: self.google.busy_minutes(a, b) if self.google.connected else 0
-        self.brief_hooks: list = [lambda now: google_brief_lines(self.google, now)]
+        self.brief_hooks: list = [lambda now: google_brief_lines(self.google, now), self.finance.brief_lines]
 
     def now(self) -> datetime:
         return datetime.now(self.s.timezone).replace(microsecond=0)

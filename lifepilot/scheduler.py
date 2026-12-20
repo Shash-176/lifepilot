@@ -9,6 +9,7 @@ to test: give it a time and it says what's due. It runs:
   records predictions, so nothing is delivered);
 * follow-ups you agreed to ("check back at 6"), as soon as they're due;
 * the night debrief, once a day at `DEBRIEF_TIME`;
+* budget alerts (finance.py), at 80% and 100% of a monthly budget;
 * routines (routines.py): reminders, calls, briefs and check-ins on your schedule. Check-ins
   need the language model, so they run in `tick`, the async version of `due`.
 
@@ -33,7 +34,7 @@ DEBRIEF_GRACE = timedelta(hours=2)  # a server that starts later than this skips
 
 @dataclass
 class Notice:
-    kind: str                     # tether | chief | followup | debrief | routine
+    kind: str                     # tether | chief | followup | debrief | routine | money
     rung: str                     # silent note | chime | soft chime | banner | voice note | call-style ring
     text: str                     # what you'd hear or read
     reason: str = ""              # the why receipt
@@ -115,6 +116,7 @@ class Scheduler:
             self.lp.ledger.record("debrief.sent", "chief", {"date": now.date().isoformat()}, ts=now)
             out.append(Notice("debrief", "silent note", self.lp.debrief(now), "it's debrief time"))
 
+        out += [Notice("money", rung, text, why) for rung, text, why in self.lp.finance.alerts(now)]
         out += self._routines(now)
         return self._send(out, now)
 

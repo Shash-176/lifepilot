@@ -7,9 +7,11 @@ explanations, undo and cross-agent insights cheap.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sqlite3
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -64,7 +66,43 @@ CREATE TABLE IF NOT EXISTS transactions (
     account TEXT,
     ts TEXT NOT NULL,
     note TEXT,
-    reason TEXT
+    reason TEXT,
+    day_only INTEGER NOT NULL DEFAULT 0,   -- the source gave a date without a time
+    seen_in TEXT NOT NULL DEFAULT '[]',    -- JSON: which feeds reported it (manual, sms, statement:<account>)
+    maybe_of INTEGER,                      -- might be the same payment as this one; you decide
+    excluded TEXT,                         -- why it doesn't count as spending, e.g. a transfer to yourself
+    import_id INTEGER                      -- the statement.imported event it came from
+);
+CREATE INDEX IF NOT EXISTS transactions_ts ON transactions(ts);
+CREATE INDEX IF NOT EXISTS transactions_amount ON transactions(amount_paise);
+CREATE TABLE IF NOT EXISTS txn_keys (      -- statement rows already imported, so a file can be imported again
+    key TEXT PRIMARY KEY,
+    txn INTEGER NOT NULL,
+    import_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS income (
+    id INTEGER PRIMARY KEY,
+    amount_paise INTEGER NOT NULL,
+    payer TEXT,
+    source TEXT NOT NULL,
+    upi_ref TEXT UNIQUE,
+    account TEXT,
+    ts TEXT NOT NULL,
+    note TEXT,
+    key TEXT UNIQUE,
+    import_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS statements (
+    id INTEGER PRIMARY KEY,                -- = id of the statement.imported event
+    name TEXT NOT NULL,
+    account TEXT,
+    ts TEXT NOT NULL,
+    undone TEXT
+);
+CREATE TABLE IF NOT EXISTS budgets (
+    category TEXT PRIMARY KEY,             -- a category, or "everything"
+    monthly_paise INTEGER NOT NULL,
+    created TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS merchants (
     name TEXT PRIMARY KEY,           -- normalised merchant name
@@ -185,10 +223,13 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 """
 
-PROJECTION_VERSION = 8  # bump when PROJECTIONS change; old views are rebuilt from the ledger
+PROJECTION_VERSION = 9  # bump when _apply changes; old views are rebuilt from the ledger
+# A changed table rebuilds by itself, so two branches can't both claim the same version number.
+PROJECTION_STAMP = f"{PROJECTION_VERSION}.{zlib.crc32(PROJECTIONS.encode()):08x}"
 
 PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "devices", "calls",
-                     "rules", "approvals", "predictions", "messages", "messages_fts", "routines", "memories")
+                     "rules", "approvals", "predictions", "messages", "messages_fts", "routines", "memories",
+                     "txn_keys", "income", "statements", "budgets")
 
 # Full-text search over the conversation. Marks (M*) count as letters so Hindi words stay whole.
 FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, "
@@ -227,8 +268,9 @@ class Ledger:
         self.db.executescript(SCHEMA)
         self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         self.fts = True
+        self._batching = False
         row = self.db.execute("SELECT value FROM meta WHERE key='projection_version'").fetchone()
-        if row is None or int(row[0]) != PROJECTION_VERSION:
+        if row is None or row[0] != PROJECTION_STAMP:
             self.rebuild()
         else:
             self.db.executescript(PROJECTIONS)
@@ -246,11 +288,24 @@ class Ledger:
         self.fts = False
 
     # ------------------------------------------------------------------ write
+    @contextlib.contextmanager
+    def batch(self):
+        """Record many events as one: fast, and if anything fails none of them happened."""
+        if self._batching:
+            yield
+            return
+        self._batching = True
+        try:
+            with self.db:
+                yield
+        finally:
+            self._batching = False
+
     def record(self, type: str, actor: str, payload: dict[str, Any], *,
                ts: datetime | str, cause: int | None = None) -> int:
         """Append one event and update the projections. Returns the event id."""
         ts_s = ts.isoformat(timespec="seconds") if isinstance(ts, datetime) else ts
-        with self.db:
+        with contextlib.nullcontext() if self._batching else self.db:
             cur = self.db.execute(
                 "INSERT INTO events(ts, type, actor, payload, cause) VALUES (?,?,?,?,?)",
                 (ts_s, type, actor, json.dumps(payload, ensure_ascii=False), cause),
@@ -291,10 +346,50 @@ class Ledger:
             x("UPDATE tasks SET breadcrumb=? WHERE id=?", (p["text"], p["task"]))
         elif t == "txn.logged":
             x("INSERT INTO transactions(id,amount_paise,merchant,category,confidence,"
-              "needs_label,source,upi_ref,account,ts,note,reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+              "needs_label,source,upi_ref,account,ts,note,reason,day_only,seen_in,maybe_of,import_id) "
+              "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (ev.id, p["amount_paise"], p.get("merchant"), p.get("category"),
                p["confidence"], int(p["needs_label"]), p["source"], p.get("upi_ref"),
-               p.get("account"), p.get("when", ev.ts), p.get("note"), p.get("reason")))
+               p.get("account"), p.get("when", ev.ts), p.get("note"), p.get("reason"), int(p.get("day_only", False)),
+               json.dumps([feed_family(p["source"])]), p.get("maybe_of"), p.get("import")))
+            self._txn_key(p, ev.id)
+        elif t == "txn.duplicate":       # another feed reported a payment we have: keep what it adds
+            self._txn_seen(p["of"], [feed_family(p.get("source") or "")], p.get("upi_ref"), p.get("account"),
+                           p.get("merchant"))
+            self._txn_key(p, p["of"])
+        elif t == "txn.excluded":
+            x("UPDATE transactions SET excluded=? WHERE id=?", (p["reason"], p["txn"]))
+        elif t == "txn.included":
+            x("UPDATE transactions SET excluded=NULL WHERE id=?", (p["txn"],))
+        elif t == "txn.distinct":
+            x("UPDATE transactions SET maybe_of=NULL WHERE id=?", (p["txn"],))
+        elif t == "txn.merged":
+            gone = x("SELECT * FROM transactions WHERE id=?", (p["txn"],)).fetchone()
+            x("UPDATE transactions SET excluded='duplicate', maybe_of=NULL, needs_label=0, upi_ref=NULL WHERE id=?",
+              (p["txn"],))
+            self._txn_seen(p["of"], json.loads(gone["seen_in"]), gone["upi_ref"], gone["account"], gone["merchant"])
+            x("UPDATE txn_keys SET txn=? WHERE txn=?", (p["of"], p["txn"]))
+        elif t == "income.logged":
+            x("INSERT INTO income(id,amount_paise,payer,source,upi_ref,account,ts,note,key,import_id) "
+              "VALUES (?,?,?,?,?,?,?,?,?,?)",
+              (ev.id, p["amount_paise"], p.get("from"), p["source"], p.get("upi_ref"), p.get("account"),
+               p["when"], p.get("note"), p.get("key"), p.get("import")))
+        elif t == "statement.imported":
+            x("INSERT INTO statements(id,name,account,ts) VALUES (?,?,?,?)",
+              (ev.id, p["name"], p.get("account"), ev.ts))
+        elif t == "statement.undone":
+            x("UPDATE statements SET undone=? WHERE id=?", (ev.ts, p["import"]))
+            x("DELETE FROM txn_keys WHERE import_id=?", (p["import"],))
+            x("DELETE FROM income WHERE import_id=?", (p["import"],))
+            x("DELETE FROM transactions WHERE import_id=? AND json_array_length(seen_in)=1", (p["import"],))
+            x("UPDATE transactions SET maybe_of=NULL WHERE maybe_of IS NOT NULL "
+              "AND maybe_of NOT IN (SELECT id FROM transactions)")
+        elif t == "budget.set":
+            x("INSERT INTO budgets(category,monthly_paise,created) VALUES (?,?,?) ON CONFLICT(category) "
+              "DO UPDATE SET monthly_paise=excluded.monthly_paise, created=excluded.created",
+              (p["category"], p["monthly_paise"], ev.ts))
+        elif t == "budget.cleared":
+            x("DELETE FROM budgets WHERE category=?", (p["category"],))
         elif t == "txn.labeled":
             x("UPDATE transactions SET category=?, confidence=1.0, needs_label=0 WHERE id=?",
               (p["category"], p["txn"]))
@@ -398,7 +493,22 @@ class Ledger:
         elif t == "prediction.graded":
             x("UPDATE predictions SET grade=?, graded=? WHERE id=?",
               (int(p["grade"]), ev.ts, p["prediction"]))
-        # Unknown types (capture.received, txn.duplicate, ...) are history only.
+        # Unknown types (capture.received, budget.alerted, ...) are history only.
+
+    def _txn_key(self, p: dict[str, Any], txn: int) -> None:
+        if p.get("key"):
+            self.db.execute("INSERT OR IGNORE INTO txn_keys(key,txn,import_id) VALUES (?,?,?)",
+                            (p["key"], txn, p.get("import")))
+
+    def _txn_seen(self, txn: int, families: list[str], upi_ref: str | None, account: str | None,
+                  merchant: str | None) -> None:
+        """Another feed reported this payment too: remember which, and fill in what was missing."""
+        row = self.db.execute("SELECT seen_in FROM transactions WHERE id=?", (txn,)).fetchone()
+        if row:
+            seen = list(dict.fromkeys(json.loads(row["seen_in"]) + families))
+            self.db.execute("UPDATE transactions SET seen_in=?, upi_ref=COALESCE(upi_ref, ?), "
+                            "account=COALESCE(account, ?), merchant=COALESCE(merchant, ?) WHERE id=?",
+                            (json.dumps(seen), upi_ref, account, merchant, txn))
 
     def _message(self, ev: Event, role: str, kind: str, text: str, *, channel: str = "main",
                  source: str | None = None, meta: dict | None = None) -> None:
@@ -421,7 +531,7 @@ class Ledger:
                 self._apply(ev)
                 n += 1
             self.db.execute("INSERT INTO meta(key,value) VALUES ('projection_version',?) "
-                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(PROJECTION_VERSION),))
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (PROJECTION_STAMP,))
         return n
 
     # ------------------------------------------------------------------ read
@@ -449,19 +559,48 @@ class Ledger:
         return self.db.execute(sql, args).fetchone()
 
     # ------------------------------------------------------- money helpers
-    def find_duplicate_txn(self, amount_paise: int, upi_ref: str | None,
-                           account: str | None, when: datetime) -> sqlite3.Row | None:
-        """The dedupe rule: same UPI reference = same payment. With no reference,
-        the same amount from the same account within three minutes."""
+    def find_duplicate_txn(self, amount_paise: int, upi_ref: str | None, account: str | None, when: datetime, *,
+                           merchant: str | None = None, source: str = "", day_only: bool = False,
+                           key: str | None = None) -> tuple[sqlite3.Row | None, bool]:
+        """The payment this one repeats, if any, and whether that's certain.
+
+        Certain: the same statement row, the same UPI reference, the same amount from the same account
+        within three minutes, or the same amount to the same place around the same time from another
+        feed. Uncertain: the same, but the names differ or are missing. Each feed reports a payment
+        once, so two equal payments in one feed are two payments.
+        """
+        if key:
+            row = self.one("SELECT t.* FROM txn_keys k JOIN transactions t ON t.id=k.txn WHERE k.key=?", key)
+            if row:
+                return row, True
         if upi_ref:
-            return self.one("SELECT * FROM transactions WHERE upi_ref=?", upi_ref)
-        if account:
-            lo = (when - timedelta(minutes=3)).isoformat(timespec="seconds")
-            hi = (when + timedelta(minutes=3)).isoformat(timespec="seconds")
-            return self.one(
-                "SELECT * FROM transactions WHERE amount_paise=? AND account=? AND ts BETWEEN ? AND ?",
-                amount_paise, account, lo, hi)
-        return None
+            row = self.one("SELECT * FROM transactions WHERE upi_ref=?", upi_ref)
+            if row:
+                return row, True
+        family = feed_family(source)
+        lo, hi = (when - timedelta(days=2)).isoformat()[:10], (when + timedelta(days=3)).isoformat()[:10]
+        maybe = None
+        for t in self.query("SELECT * FROM transactions WHERE amount_paise=? AND ts>=? AND ts<? "
+                            "AND (excluded IS NULL OR excluded<>'duplicate') ORDER BY id", amount_paise, lo, hi):
+            if upi_ref and t["upi_ref"]:
+                continue                     # two references, two payments
+            at = datetime.fromisoformat(t["ts"])
+            vague = day_only or bool(t["day_only"])
+            if account and t["account"] == account and not vague and abs(at - when) <= timedelta(minutes=3):
+                return t, True
+            if family in json.loads(t["seen_in"]) or _other_account(account, t["account"]):
+                continue
+            manual = "manual" in (family, feed_family(t["source"]))
+            days = abs((at.date() - when.date()).days)
+            if not (days <= 1 if vague else days == 0 if manual else abs(at - when) <= timedelta(minutes=10)):
+                continue
+            if merchant and t["merchant"]:
+                if same_merchant(merchant, t["merchant"]):
+                    return t, True
+                if not manual:
+                    continue
+            maybe = maybe or t
+        return maybe, False
 
     def search(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
         """Everything said or saved that matches all the words: the thread first, then tasks, ideas, notes."""
@@ -503,6 +642,26 @@ class Ledger:
     def merchant_category(self, merchant: str) -> str | None:
         r = self.one("SELECT category FROM merchants WHERE name=?", normalise_merchant(merchant))
         return r["category"] if r else None
+
+
+def feed_family(source: str) -> str:
+    """Which feed a payment came from: manual (you said it), sms, or statement:<account>."""
+    return source if source == "sms" or source.startswith("statement:") else "manual"
+
+
+def _other_account(a: str | None, b: str | None) -> bool:
+    """True when both end in digits (a card or account number) and the numbers differ."""
+    x, y = (re.search(r"(\d{3,})$", v or "") for v in (a, b))
+    return bool(x and y and x.group(1)[-3:] != y.group(1)[-3:])
+
+
+def same_merchant(a: str, b: str) -> bool:
+    """Sharma Kirana and SHARMA KIRANA STORE are the same place; so are Swiggy and Swiggylimited."""
+    x, y = ({w for w in words(v) if len(w) >= 3} for v in (a, b))
+    if x & y:
+        return True
+    p, q = (re.sub(r"[^\w]", "", v.lower()) for v in (a, b))
+    return min(len(p), len(q)) >= 4 and (p.startswith(q) or q.startswith(p))
 
 
 def normalise_merchant(name: str) -> str:

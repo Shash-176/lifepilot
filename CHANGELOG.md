@@ -25,6 +25,11 @@ and each ships something usable on its own. Version 1.0 is the first one you'd u
   `check_inbox`, `read_email`, `draft_email` (drafts only, never sends); calendar in the morning brief,
   the chat and calls; the planner subtracts meetings from the time you have; `google-connect` CLI.
   Tools needing Google are offered only once it's connected.
+* Finance: import bank statements (CSV) with a preview and undo, read bank messages (`POST /v1/finance/sms`),
+  one payment stays one payment across feeds, monthly budgets with alerts at 80% and 100%, recurring and
+  unusual payments, month comparison, and a `/money` page. Commands `money_insights`, `recurring_payments`,
+  `set_budget`, `clear_budget`, `exclude_payment`, `same_payment`; `python -m lifepilot import FILE`.
+* Merchant names match whole words, so "Coca Cola" is no longer a cab ride.
 * Tests run in an empty folder, so a real data/ folder is never touched.
 * Calls start talking as soon as you connect (they were silent), connect 5 seconds faster, and a tool
   call the voice model repeats runs once.

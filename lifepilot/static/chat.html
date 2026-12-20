@@ -11,7 +11,7 @@
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body { font: 16px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; max-width: 46rem; margin: 0 auto; }
-  header { display: flex; align-items: center; gap: .75rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
   header h1 { font-size: 1.1rem; margin: 0; flex: 1; }
   header .model { font-size: .8rem; color: var(--muted); font-weight: normal; }
   @media (max-width: 480px) { header .model { display: none; } header { gap: .25rem; } }
@@ -64,6 +64,7 @@
   <button class="link" data-panel="search" aria-expanded="false">Search</button>
   <button class="link" data-panel="memory" aria-expanded="false">Memory</button>
   <button class="link" data-panel="routines" aria-expanded="false">Routines</button>
+  <a href="/money">Money</a>
   <a href="/call">Call</a>
 </header>
 

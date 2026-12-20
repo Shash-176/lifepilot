@@ -155,6 +155,13 @@ in your own Google Cloud project) and LifePilot reads your calendar and inbox, f
 around meetings, adds focus blocks and writes email drafts you send yourself. It never sends mail or
 invites anyone. See [docs/google.md](docs/google.md).
 
+## Money (v0.6)
+
+`/money` shows where your money goes: the month by day and category, budgets, recurring payments,
+and what stands out. Import a bank statement as CSV, and label each shop or person once. A payment
+you mentioned, the bank's message about it and the line in the statement count as one. LifePilot only
+reads what you give it; it can't log in to a bank or move money. See [docs/money.md](docs/money.md).
+
 ## Run it on your laptop as the server (recommended from v0.5)
 
 See [docs/laptop-server.md](docs/laptop-server.md): one PowerShell script keeps a plugged-in Windows

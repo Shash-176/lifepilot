@@ -344,6 +344,10 @@ def weekly_review(lp: "LifePilot", now: datetime) -> str:
             trend = f" ({'+' if pct >= 0 else ''}{pct}% vs the week before)"
         lines.append(f"\n💸 Spent {rupees(this['total_paise'])}{trend}")
         lines += [f"  • {cat}: {rupees(amt)}" for cat, amt in list(this["by_category"].items())[:5]]
+        worth = lp.finance.insights(now)[:3]
+        if worth:
+            lines.append("Worth knowing:")
+            lines += [f"  • {w}" for w in worth]
     ideas = lp.ledger.query("SELECT verbatim FROM ideas WHERE created>=?", week0)
     if ideas:
         lines.append(f"\n💡 Ideas caught: {len(ideas)}")

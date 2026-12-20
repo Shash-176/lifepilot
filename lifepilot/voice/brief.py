@@ -80,6 +80,9 @@ def situation(lp: "LifePilot", now: datetime) -> list[str]:
     spent = lp.money.summary(start, now + timedelta(seconds=1))
     if spent["count"]:
         out.append(f"Spent today: {rupees(spent['total_paise'])} across {spent['count']} payments.")
+    for b in lp.finance.budgets(now):
+        out.append(f"Monthly budget for {b['category']}: {rupees(b['spent_paise'])} of {rupees(b['limit_paise'])} spent, "
+                   f"{b['days_left']} days left.")
     unlabelled = len(lp.money.needs_label())
     if unlabelled:
         out.append(f"{unlabelled} payment(s) need a label; mention it only if there's room.")

@@ -15,6 +15,7 @@
   done ID              mark a task done
   money [period]       spending summary (today, week, month)
   label ID CATEGORY    label a payment
+  import FILE [NAME]   import a bank statement (CSV); NAME is the account, e.g. "HDFC 1234"
   debrief              print tonight's debrief
   check                run the chief of staff once
   grade ID good|bad    grade a shadow prediction
@@ -154,6 +155,22 @@ def _run(lp: LifePilot, s: Settings, cmd: str, args: list[str]) -> int:
             print(f"  {cat}: {rupees(amt)}")
         for t in lp.money.needs_label():
             print(f"  needs label: #{t['id']} {rupees(t['amount_paise'])} {t['merchant'] or ''}")
+    elif cmd == "import":
+        if not args:
+            print("usage: import FILE.csv [ACCOUNT NAME]")
+            return 2
+        from pathlib import Path
+        path = Path(args[0])
+        if not path.is_file():
+            print(f"There's no file at {path}.")
+            return 1
+        r = lp.finance.import_statement(path.read_bytes(), name=path.name, account=" ".join(args[1:]))
+        print(f"{r['new']} new payments ({rupees(r['spent_paise'])}), {r['duplicates']} already known, "
+              f"{r['income']} received, {r['skipped']} rows skipped. {r['from']} to {r['to']}.")
+        for w in r["warnings"]:
+            print(w)
+        if r["maybe"]:
+            print(f"{r['maybe']} may be payments you already logged: settle them on the money page.")
     elif cmd == "label":
         lp.money.label(int(args[0]), args[1].lower(), lp.now())
         print("labelled")

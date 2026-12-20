@@ -64,7 +64,8 @@ DEFAULT_ESTIMATE = 30
 MERCHANT_CATEGORIES = {
     # food
     "swiggy": "food", "zomato": "food", "dominos": "food", "domino's": "food",
-    "mcdonald": "food", "kfc": "food", "starbucks": "food", "chai": "food", "cafe": "food",
+    "mcdonald": "food", "kfc": "food", "starbucks": "food", "chai": "food", "chaiwala": "food", "chaayos": "food",
+    "cafe": "food", "cafeteria": "food",
     "restaurant": "food", "dhaba": "food", "canteen": "food", "mess": "food", "bakery": "food",
     # groceries
     "kirana": "groceries", "dmart": "groceries", "bigbasket": "groceries", "blinkit": "groceries",
@@ -72,7 +73,8 @@ MERCHANT_CATEGORIES = {
     "more supermarket": "groceries", "jiomart": "groceries", "supermarket": "groceries",
     "vegetable": "groceries", "sabzi": "groceries", "dairy": "groceries",
     # transport
-    "uber": "transport", "ola": "transport", "rapido": "transport", "irctc": "transport",
+    "uber": "transport", "ola": "transport", "olacabs": "transport", "ola cabs": "transport",
+    "rapido": "transport", "irctc": "transport",
     "metro": "transport", "redbus": "transport", "petrol": "transport", "fuel": "transport",
     "fastag": "transport", "indian oil": "transport", "hp petrol": "transport",
     # subscriptions
@@ -89,7 +91,7 @@ MERCHANT_CATEGORIES = {
     "bookmyshow": "entertainment", "pvr": "entertainment", "inox": "entertainment",
     "steam": "entertainment", "playstation": "entertainment",
     # bills
-    "airtel": "bills", "jio": "bills", "vodafone": "bills", "vi recharge": "bills",
+    "airtel": "bills", "jio": "bills", "jiofiber": "bills", "vodafone": "bills", "vi recharge": "bills",
     "electricity": "bills", "bescom": "bills", "msedcl": "bills", "act fibernet": "bills",
     "broadband": "bills", "gas": "bills",
     # health
@@ -345,6 +347,9 @@ def _merchant(text: str) -> str | None:
     return None
 
 
+_MERCHANT_KEYS = sorted(MERCHANT_CATEGORIES.items(), key=lambda kv: -len(kv[0]))   # most specific first
+
+
 def categorise(text: str, merchant: str | None,
                memory: Callable[[str], str | None] | None = None) -> tuple[str | None, float, str]:
     if merchant and memory:
@@ -353,8 +358,9 @@ def categorise(text: str, merchant: str | None,
             return known, 0.99, f'you told me "{merchant}" is {known}'
     low = text.lower()
     mlow = (merchant or "").lower()
-    for key, cat in MERCHANT_CATEGORIES.items():
-        if key in mlow:
+    for key, cat in _MERCHANT_KEYS:
+        # at the start of a word, and a whole word when short: "ola" isn't in "Coca Cola"
+        if re.search(rf"\b{re.escape(key)}" + (r"\b" if len(key) <= 4 else ""), mlow):
             return cat, 0.95, f'"{merchant}" is a known {cat} merchant'
     for cat, words in PURPOSE_CATEGORIES.items():
         for w in words:

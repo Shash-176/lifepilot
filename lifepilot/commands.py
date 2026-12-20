@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from .agents.focus import _human
 from .agents.money import rupees
+from .finance import EVERYTHING
 from .router.rules import parse_due
 from .router.schema import CATEGORIES, Item
 from .memory import KINDS as MEMORY_KINDS
@@ -385,6 +386,28 @@ class Commands:
             Spec("money_summary", "Spending summary for today, this week or this month.",
                  {"period": {"type": "string", "enum": ["today", "week", "month"]}},
                  [], self._money_summary, writes=False),
+            Spec("money_insights", "What their spending says this month: against last month, budgets, unusual payments, "
+                 "recurring payments and small ones that add up. Report it; don't give investment advice.",
+                 {}, [], self._money_insights, writes=False),
+            Spec("recurring_payments", "Subscriptions, rent and other payments that repeat, and when each is next "
+                 "expected.", {}, [], self._recurring, writes=False),
+            Spec("set_budget", "Set a monthly spending limit for a category, or for everything. They get a message at "
+                 "80% and at 100%.",
+                 {"category": {"type": "string", "enum": [EVERYTHING, *CATEGORIES]},
+                  "amount_rupees": {"type": "number", "minimum": 1}},
+                 ["category", "amount_rupees"], self._set_budget),
+            Spec("clear_budget", "Remove a monthly spending limit.",
+                 {"category": {"type": "string", "enum": [EVERYTHING, *CATEGORIES]}},
+                 ["category"], self._clear_budget),
+            Spec("exclude_payment", "Leave a logged payment out of the totals, e.g. a transfer to themselves, money "
+                 "lent or something paid back. With count true, count it again.",
+                 {"txn_id": {"type": "integer"}, "reason": {"type": "string"},
+                  "count": {"type": "boolean", "description": "true to count it again"}},
+                 ["txn_id"], self._exclude_payment),
+            Spec("same_payment", "Settle a possible duplicate: same true if both entries are one payment, false if "
+                 "they were two.",
+                 {"txn_id": {"type": "integer"}, "same": {"type": "boolean"}},
+                 ["txn_id", "same"], self._same_payment),
         ]
 
     def _set_rule(self, a, *, now, actor, cause) -> Result:
@@ -778,3 +801,48 @@ class Commands:
         word = {"today": "today", "week": "this week", "month": "this month"}[period]
         msg = f"{rupees(summ['total_paise'])} {word} across {summ['count']} payments" + (f": {top}." if top else ".")
         return Result(True, msg, summ)
+
+    def _money_insights(self, a, *, now, actor, cause) -> Result:
+        lines = self.lp.finance.insights(now)
+        c = self.lp.finance.compare(now)
+        msg = " ".join([f"{rupees(c['spent_paise'])} spent this month.", *lines[:4]])
+        return Result(True, msg, {"insights": lines, **c})
+
+    def _recurring(self, a, *, now, actor, cause) -> Result:
+        rec = self.lp.finance.recurring(now)
+        if not rec:
+            return Result(True, "I don't see any recurring payments yet. I need two or three of each to tell.")
+        rows = [{"merchant": r.merchant, "amount": rupees(r.amount_paise), "every": r.every,
+                 "next": r.next.date().isoformat()} for r in rec]
+        msg = "; ".join(f"{r['merchant']} {r['amount']} {r['every']}, next around "
+                        f"{rec[i].next.strftime('%d %b').lstrip('0')}" for i, r in enumerate(rows[:6]))
+        return Result(True, msg + ".", {"recurring": rows})
+
+    def _finance(self, fn, *args, **kw) -> None:
+        try:
+            fn(*args, **kw)
+        except ValueError as exc:
+            raise CommandError(str(exc)) from exc
+
+    def _set_budget(self, a, *, now, actor, cause) -> Result:
+        self._finance(self.lp.finance.set_budget, a["category"], round(a["amount_rupees"] * 100), now,
+                      actor=actor, cause=cause)
+        b = next(b for b in self.lp.finance.budgets(now) if b["category"] == a["category"])
+        return Result(True, f"Budget for {a['category']}: {rupees(b['limit_paise'])} a month. "
+                            f"{rupees(b['spent_paise'])} spent so far this month.", b)
+
+    def _clear_budget(self, a, *, now, actor, cause) -> Result:
+        self._finance(self.lp.finance.clear_budget, a["category"], now, actor=actor, cause=cause)
+        return Result(True, f"Removed the budget for {a['category']}.")
+
+    def _exclude_payment(self, a, *, now, actor, cause) -> Result:
+        if a.get("count"):
+            self._finance(self.lp.finance.include, a["txn_id"], now, actor=actor, cause=cause)
+            return Result(True, "Okay, that payment counts again.")
+        self._finance(self.lp.finance.exclude, a["txn_id"], a.get("reason") or "not spending", now,
+                      actor=actor, cause=cause)
+        return Result(True, "Okay, I'll leave that payment out of your totals.")
+
+    def _same_payment(self, a, *, now, actor, cause) -> Result:
+        self._finance(self.lp.finance.same_payment, a["txn_id"], a["same"], now, actor=actor, cause=cause)
+        return Result(True, "Merged, so it counts once." if a["same"] else "Okay, two separate payments.")

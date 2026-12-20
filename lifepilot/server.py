@@ -95,6 +95,22 @@ class AnswerIn(BaseModel):
     answer: str = Field(pattern="^(allow_once|always|deny)$")
 
 
+class StatementIn(BaseModel):
+    text: str = Field(min_length=1, max_length=5_000_000)    # the CSV file's contents
+    name: str = Field(default="statement", max_length=200)
+    account: str = Field(default="", max_length=40)
+    dry_run: bool = False
+
+
+class SmsIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    received: datetime | None = None
+
+
+class SmsBatchIn(BaseModel):
+    messages: list[SmsIn] = Field(min_length=1, max_length=500)
+
+
 class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     channel: str = Field(default="main", pattern="^[a-z]{1,20}$")
@@ -251,6 +267,50 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         return {**res.data, "message": res.message,
                 "needs_label": [{"txn_id": t["id"], "amount_paise": t["amount_paise"], "merchant": t["merchant"],
                                  "note": t["note"], "ts": t["ts"]} for t in lp.money.needs_label()]}
+
+    @app.get("/v1/finance", dependencies=[Depends(auth)])
+    async def finance(month: str | None = None) -> dict:
+        """One month for the money page: totals, days, budgets, insights, and what needs an answer."""
+        try:
+            return lp.finance.overview(lp.now(), month)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/v1/finance/payments", dependencies=[Depends(auth)])
+    async def finance_payments(month: str | None = None, category: str | None = None, limit: int = 100,
+                               offset: int = 0) -> list[dict]:
+        from .finance import month_bounds
+        try:
+            start, end = month_bounds(lp.now(), month)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return lp.finance.payments(start, end, category=category, limit=min(max(limit, 1), 500), offset=max(offset, 0))
+
+    @app.post("/v1/finance/import", dependencies=[Depends(auth)])
+    async def finance_import(body: StatementIn) -> dict:
+        """Import a statement in CSV. With dry_run, nothing is saved and you see what would happen."""
+        try:
+            return lp.finance.import_statement(body.text, name=body.name, account=body.account, dry_run=body.dry_run)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/v1/finance/import/{import_id}", dependencies=[Depends(auth)])
+    async def finance_undo_import(import_id: int) -> dict:
+        try:
+            return {"removed": lp.finance.undo_import(import_id)}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/v1/finance/sms", dependencies=[Depends(auth)])
+    async def finance_sms(body: SmsBatchIn) -> dict:
+        """Bank messages from your phone. Only payments are kept; the messages themselves never are."""
+        now = lp.now()
+        results = []
+        for m in body.messages:
+            at = m.received or now
+            at = at.replace(tzinfo=lp.s.timezone) if at.tzinfo is None else at.astimezone(lp.s.timezone)
+            results.append(lp.finance.add_sms(m.text, at, now=now))
+        return {"results": results}
 
     @app.get("/v1/debrief", dependencies=[Depends(auth)])
     async def debrief() -> dict:
@@ -483,6 +543,10 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         """What runs on a schedule. Create, change and delete them with the *_routine commands."""
         from .routines import Schedule
         return [dict(r) | {"schedule": Schedule.from_row(r).describe()} for r in lp.routines.all()]
+
+    @app.get("/money", response_class=HTMLResponse, include_in_schema=False)
+    async def money_page() -> str:
+        return resources.files("lifepilot.static").joinpath("money.html").read_text(encoding="utf-8")
 
     @app.get("/chat", response_class=HTMLResponse, include_in_schema=False)
     async def chat_page() -> str:
