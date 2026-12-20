@@ -93,6 +93,12 @@ if (-not $SkipTask) {
     $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+    if (Get-ScheduledTask -TaskName "LifePilot Server" -ErrorAction SilentlyContinue) {
+        # already installed: ask the running server to exit so the new task starts cleanly
+        Set-Content -Encoding ascii (Join-Path $repo "data\control") "stop"
+        Start-Sleep -Seconds 5
+        Stop-ScheduledTask -TaskName "LifePilot Server"
+    }
     Register-ScheduledTask -TaskName "LifePilot Server" -Action $action -Trigger $trigger -Principal $principal `
         -Settings $settings -Description "LifePilot always-on server (scripts\windows\run-server.ps1)" -Force | Out-Null
     Start-ScheduledTask -TaskName "LifePilot Server"

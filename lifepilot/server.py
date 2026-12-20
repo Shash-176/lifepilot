@@ -88,8 +88,14 @@ class CommandIn(BaseModel):
 
 def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
               notifier: Notifier | None = None, calls: CallManager | None = None,
-              heartbeat_s: float | None = 60.0, extra_startup=None, extra_shutdown=None) -> FastAPI:
-    """Build the app. `heartbeat_s=None` turns the background heartbeat off (tests)."""
+              heartbeat_s: float | None = 60.0, extra_startup=None, extra_shutdown=None,
+              request_exit=None, control_poll_s: float = 2.0) -> FastAPI:
+    """Build the app. `heartbeat_s=None` turns the background heartbeat off (tests).
+
+    `request_exit` (called with no arguments) stops the server. It is used by the control file:
+    writing `restart` or `stop` to data/control asks a running server to exit, which lets a
+    Windows startup task pick up new code without administrator rights (scripts/windows).
+    """
     scheduler = scheduler or Scheduler(lp)
     notifier = notifier or LogNotifier()
     calls = calls or CallManager(lp)
@@ -110,10 +116,21 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=heartbeat_s)
 
+    control = lp.s.db_path.parent / "control"
+
+    async def watch_control(stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=control_poll_s)
+            if control_request(control) and request_exit:
+                request_exit()
+                return
+
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         stop = asyncio.Event()
         task = asyncio.create_task(heartbeat(stop)) if heartbeat_s else None
+        watcher = asyncio.create_task(watch_control(stop)) if request_exit else None
         if extra_startup:
             await extra_startup()
         try:
@@ -122,6 +139,8 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             stop.set()
             if task:
                 await task
+            if watcher:
+                await watcher
             for t in list(live_calls):
                 t.cancel()
             if extra_shutdown:
@@ -360,6 +379,24 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     return app
 
 
+def control_request(path) -> str | None:
+    """Reads and clears a pending `restart` or `stop` request. A stop leaves a `stopped` marker
+    next to it, so the Windows runner knows not to start the server again."""
+    try:
+        word = path.read_text(encoding="utf-8").strip().lower()
+    except (FileNotFoundError, OSError):
+        return None
+    with contextlib.suppress(OSError):
+        path.unlink()
+    if word not in ("restart", "stop"):
+        log.warning("ignoring unknown request %r in %s", word, path)
+        return None
+    if word == "stop":
+        (path.parent / "stopped").write_text("stopped by request\n", encoding="utf-8")
+    log.info("%s requested through %s", word, path)
+    return word
+
+
 def run(settings: Settings) -> None:
     import uvicorn
 
@@ -394,9 +431,19 @@ def run(settings: Settings) -> None:
             await tg.updater.stop()
             await tg.stop()
             await tg.shutdown()
+    server: uvicorn.Server | None = None
+
+    def request_exit() -> None:
+        if server is not None:
+            server.should_exit = True
+
+    stale = settings.db_path.parent / "control"
+    with contextlib.suppress(OSError):
+        stale.unlink()          # a request left over from before this start is not for us
     app = build_api(lp, token=settings.api_token, notifier=FanOut(*notifiers), calls=calls,
-                    extra_startup=startup, extra_shutdown=shutdown)
+                    extra_startup=startup, extra_shutdown=shutdown, request_exit=request_exit)
     app.state.pusher_ready = pusher is not None
     log.info("LifePilot %s serving on %s:%s. Shadow mode: %s.", __version__, settings.host, settings.port,
              settings.shadow_mode)
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
+    server = uvicorn.Server(uvicorn.Config(app, host=settings.host, port=settings.port, log_level="info"))
+    server.run()

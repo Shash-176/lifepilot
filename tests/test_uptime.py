@@ -44,3 +44,29 @@ def test_uptime_route(tmp_path):
     with TestClient(build_api(lp, token="t", heartbeat_s=None)) as c:
         r = c.get("/v1/uptime", headers={"Authorization": "Bearer t"})
         assert r.status_code == 200 and "coverage" in r.json()
+
+
+def test_control_file_asks_the_server_to_exit(tmp_path):
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from lifepilot.config import Settings
+    from lifepilot.core import LifePilot
+    from lifepilot.ledger import Ledger
+    from lifepilot.server import build_api, control_request
+    lp = LifePilot(Settings(use_activitywatch=False, db_path=tmp_path / "lp.db"), Ledger(":memory:"))
+    asked = []
+    app = build_api(lp, token="t", heartbeat_s=None, request_exit=lambda: asked.append(1), control_poll_s=0.05)
+    with TestClient(app):
+        (tmp_path / "control").write_text("restart")
+        for _ in range(60):
+            if asked:
+                break
+            time.sleep(0.05)
+    assert asked and not (tmp_path / "control").exists() and not (tmp_path / "stopped").exists()
+
+    (tmp_path / "control").write_text("stop")
+    assert control_request(tmp_path / "control") == "stop" and (tmp_path / "stopped").exists()
+    (tmp_path / "control").write_text("format c:")
+    assert control_request(tmp_path / "control") is None

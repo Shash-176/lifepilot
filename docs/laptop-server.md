@@ -38,7 +38,8 @@ The phone app and `/v1/uptime` show the same numbers.
 ## Logs, restart, undo
 
 * Logs: `data\logs\server.log`.
-* Restart: `Restart-ScheduledTask "LifePilot Server"`, or restart the laptop.
+* After `git pull`, load the new code with `scripts\windows\restart-server.ps1` (no administrator
+  rights needed). `scripts\windows\stop-server.ps1` stops it until the next boot.
 * Undo: `scripts\windows\uninstall-server.ps1` (as administrator). It removes the task,
   stops serving on Tailscale and restores your previous power settings. Your data stays.
 

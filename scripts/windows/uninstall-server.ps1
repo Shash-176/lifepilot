@@ -7,6 +7,9 @@ $ErrorActionPreference = "Continue"
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
 if (Get-ScheduledTask -TaskName "LifePilot Server" -ErrorAction SilentlyContinue) {
+    # ask the server to exit cleanly first; stopping the task alone leaves Python running
+    Set-Content -Encoding ascii (Join-Path $repo "data\control") "stop"
+    Start-Sleep -Seconds 5
     Stop-ScheduledTask -TaskName "LifePilot Server"
     Unregister-ScheduledTask -TaskName "LifePilot Server" -Confirm:$false
     Write-Host "Removed the 'LifePilot Server' task."
