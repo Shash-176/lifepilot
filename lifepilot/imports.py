@@ -257,7 +257,7 @@ def parse_statement(text: str, tz: tzinfo, *, account: str | None = None, now: d
             continue
         desc = re.sub(r"\s+", " ", cell(row, "desc") or cell(row, "merchant"))
         ref = find_ref(desc) if re.search(r"(?i)upi|imps", desc) else None
-        ref = ref or find_ref(re.sub(r"^0+(?=\d{12}$)", "", cell(row, "ref").strip("'\" ")))
+        ref = ref or find_ref(re.sub(r"^0+", "", cell(row, "ref").strip("'\" ")))
         out.records.append(Record(
             direction, int((amount * 100).to_integral_value()), when[0], when[1],
             merchant=clean_merchant(cell(row, "merchant")) or merchant_from(desc),

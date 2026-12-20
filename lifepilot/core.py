@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from .agents.chief import ChiefOfStaff, Coach, Decision
+from .agents.distraction import DistractionWatch
 from .agents.focus import FocusPilot, Suggestion
 from .agents.money import MoneyAgent, rupees
 from .agents.muse import IdeaMuse
@@ -16,6 +17,7 @@ from .config import Settings
 from .finance import Finance
 from .ledger import Ledger
 from .google_api import Google, brief_lines as google_brief_lines
+from .jobs import Jobs
 from .memory import Memory
 from .routines import Routines
 from .router import Item, route
@@ -57,9 +59,20 @@ class LifePilot:
         self.conversation = Conversation(self)   # the model loads on first use
         self.routines = Routines(self)
         self.memory = Memory(self)
+        self.jobs = Jobs(self)
+        self.distraction = DistractionWatch(self)
+        self._browser = None
         self.google = Google(self.s)               # Calendar and Gmail, once you connect them
         self.planner.busy = lambda a, b: self.google.busy_minutes(a, b) if self.google.connected else 0
         self.brief_hooks: list = [lambda now: google_brief_lines(self.google, now), self.finance.brief_lines]
+
+    @property
+    def browser(self):
+        """LifePilot's own browser (browser.py), started on first use."""
+        if self._browser is None:
+            from .browser import Browser
+            self._browser = Browser(self.s)
+        return self._browser
 
     def now(self) -> datetime:
         return datetime.now(self.s.timezone).replace(microsecond=0)

@@ -24,7 +24,7 @@
 <body>
 <h1>LifePilot test call</h1>
 <p class="hint">Talk to the voice assistant from this browser before the Android app is installed.
-The microphone needs https or localhost.</p>
+The microphone needs https or localhost. <a href="/chat">Open the chat</a></p>
 
 <label for="token">Server token (LIFEPILOT_API_TOKEN)</label>
 <input id="token" type="password" autocomplete="off" placeholder="paste your token">
@@ -48,6 +48,10 @@ The microphone needs https or localhost.</p>
 (() => {
   const $ = (id) => document.getElementById(id);
   const tokenBox = $("token");
+  const fromLink = new URLSearchParams(location.hash.slice(1)).get("token");   // from the pairing QR code
+  if (fromLink) { localStorage.setItem("lifepilot-token", fromLink); }
+  const ringingId = new URLSearchParams(location.hash.slice(1)).get("answer"); // from the chat page's ring
+  if (fromLink || ringingId) history.replaceState(null, "", location.pathname);
   tokenBox.value = localStorage.getItem("lifepilot-token") || "";
   tokenBox.addEventListener("change", () => localStorage.setItem("lifepilot-token", tokenBox.value.trim()));
 
@@ -129,6 +133,12 @@ The microphone needs https or localhost.</p>
   }));
 
   $("hangup").addEventListener("click", () => finish("You hung up."));
+
+  if (ringingId) {
+    say("LifePilot is calling. Tap “Answer a ringing call”.");
+    $("answer").classList.add("primary");
+    $("answer").focus();
+  }
 
   for (const [id, worth] of [["good", true], ["bad", false]]) {
     $(id).addEventListener("click", () => guarded(async () => {

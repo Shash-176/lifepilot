@@ -132,7 +132,7 @@ class CommandIn(BaseModel):
 def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
               notifier: Notifier | None = None, calls: CallManager | None = None,
               heartbeat_s: float | None = 60.0, extra_startup=None, extra_shutdown=None,
-              request_exit=None, control_poll_s: float = 2.0) -> FastAPI:
+              request_exit=None, control_poll_s: float = 2.0, jobs_poll_s: float | None = 2.0) -> FastAPI:
     """Build the app. `heartbeat_s=None` turns the background heartbeat off (tests).
 
     `request_exit` (called with no arguments) stops the server. It is used by the control file:
@@ -155,10 +155,26 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
                     await notifier.deliver(notice)
                 calls.expire()
                 lp.commands.policy.expire()
+                if lp._browser is not None:
+                    await asyncio.to_thread(lp._browser.close_if_idle)
             except Exception:  # noqa: BLE001 - keep beating whatever happens
                 log.exception("heartbeat failed")
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=heartbeat_s)
+
+    async def job_loop(stop: asyncio.Event) -> None:
+        """Background jobs, one at a time, outside the heartbeat so a long job doesn't delay nudges."""
+        while not stop.is_set():
+            try:
+                notices = await lp.jobs.work()
+                for notice in notices:
+                    await notifier.deliver(notice)
+            except Exception:  # noqa: BLE001
+                log.exception("job runner failed")
+                notices = []
+            if not notices and lp.jobs.next_queued() is None:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(stop.wait(), timeout=jobs_poll_s)
 
     control = lp.s.db_path.parent / "control"
 
@@ -174,7 +190,9 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     async def lifespan(app: FastAPI):
         stop = asyncio.Event()
         lp.routines.ensure_builtins()
+        lp.jobs.recover()
         task = asyncio.create_task(heartbeat(stop)) if heartbeat_s else None
+        jobs_task = asyncio.create_task(job_loop(stop)) if heartbeat_s and jobs_poll_s else None
         watcher = asyncio.create_task(watch_control(stop)) if request_exit else None
         if extra_startup:
             await extra_startup()
@@ -184,6 +202,10 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             stop.set()
             if task:
                 await task
+            if jobs_task:
+                jobs_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await jobs_task
             if watcher:
                 await watcher
             for t in list(live_calls):
@@ -346,7 +368,8 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
 
     @app.get("/v1/calls/pending", dependencies=[Depends(auth)])
     async def pending_calls() -> list[dict]:
-        """Rings still waiting: for a phone that missed the push."""
+        """Rings still waiting: for a phone that missed the push, and for browser tabs, which ring from this."""
+        calls.web_poll()
         return calls.pending()
 
     @app.post("/v1/calls", dependencies=[Depends(auth)])
@@ -537,6 +560,24 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         except MemoryError_ as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"ok": True}
+
+    # ------------------------------------------------------------ jobs and outputs
+    @app.get("/v1/jobs", dependencies=[Depends(auth)])
+    async def jobs(limit: int = 20) -> list[dict]:
+        return [dict(r) for r in lp.jobs.recent(min(max(limit, 1), 100))]
+
+    @app.get("/v1/outputs", dependencies=[Depends(auth)])
+    async def outputs(limit: int = 50) -> list[dict]:
+        return [dict(r) for r in lp.ledger.query(
+            "SELECT id, title, job, created, length(body) AS chars FROM outputs ORDER BY id DESC LIMIT ?",
+            min(max(limit, 1), 200))]
+
+    @app.get("/v1/outputs/{output_id}", dependencies=[Depends(auth)])
+    async def output(output_id: int) -> dict:
+        r = lp.ledger.one("SELECT * FROM outputs WHERE id=?", output_id)
+        if r is None:
+            raise HTTPException(status_code=404, detail="no such output")
+        return dict(r)
 
     @app.get("/v1/routines", dependencies=[Depends(auth)])
     async def routines() -> list[dict]:

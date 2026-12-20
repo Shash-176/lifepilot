@@ -30,6 +30,16 @@ and each ships something usable on its own. Version 1.0 is the first one you'd u
   unusual payments, month comparison, and a `/money` page. Commands `money_insights`, `recurring_payments`,
   `set_budget`, `clear_budget`, `exclude_payment`, `same_payment`; `python -m lifepilot import FILE`.
 * Merchant names match whole words, so "Coca Cola" is no longer a cab ride.
+* Background jobs: `start_job`, `list_jobs`, `cancel_job`; outputs (`save_output`, `list_outputs`,
+  `read_output`, Outputs panel); `web_search` (Gemini with Google Search, suggestions shown) and
+  `read_webpage` (public addresses only); `/v1/jobs`, `/v1/outputs`.
+* The laptop browser: `browser_open`, `browser_click`, `browser_type`, `browser_back` drive a separate,
+  signed-out Edge (Windows) or Chromium profile; public addresses only, no password/card/OTP typing,
+  no downloads; closes when idle.
+* Extras: calls ring an open chat page (sound, notification, Answer/Decline) when no phone is set up;
+  distraction nudges from ActivityWatch (`DISTRACTIONS`, `DISTRACTION_MIN`); an evening wrap-up call
+  routine that rings only when something due today is open; calls may resurface a related old idea;
+  `LIFEPILOT_LANGUAGE` (auto, english, hindi, hinglish).
 * Tests run in an empty folder, so a real data/ folder is never touched.
 * Calls start talking as soon as you connect (they were silent), connect 5 seconds faster, and a tool
   call the voice model repeats runs once.

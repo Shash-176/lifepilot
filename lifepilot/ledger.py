@@ -211,6 +211,25 @@ CREATE TABLE IF NOT EXISTS memories (
     updated TEXT,
     forgotten TEXT
 );
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY,          -- = id of the job.created event
+    title TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',   -- queued | running | done | failed | cancelled
+    source TEXT,
+    created TEXT NOT NULL,
+    started TEXT,
+    finished TEXT,
+    summary TEXT,
+    error TEXT
+);
+CREATE TABLE IF NOT EXISTS outputs (
+    id INTEGER PRIMARY KEY,          -- = id of the output.saved event
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,              -- Markdown
+    job INTEGER,
+    created TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS predictions (
     id INTEGER PRIMARY KEY,
     agent TEXT NOT NULL,
@@ -223,13 +242,13 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 """
 
-PROJECTION_VERSION = 9  # bump when _apply changes; old views are rebuilt from the ledger
+PROJECTION_VERSION = 10  # bump when _apply changes; old views are rebuilt from the ledger
 # A changed table rebuilds by itself, so two branches can't both claim the same version number.
 PROJECTION_STAMP = f"{PROJECTION_VERSION}.{zlib.crc32(PROJECTIONS.encode()):08x}"
 
 PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "devices", "calls",
                      "rules", "approvals", "predictions", "messages", "messages_fts", "routines", "memories",
-                     "txn_keys", "income", "statements", "budgets")
+                     "jobs", "outputs", "txn_keys", "income", "statements", "budgets")
 
 # Full-text search over the conversation. Marks (M*) count as letters so Hindi words stay whole.
 FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, "
@@ -487,6 +506,18 @@ class Ledger:
               (p["text"], p.get("kind"), ev.ts, p["memory"]))
         elif t == "memory.forgotten":
             x("UPDATE memories SET forgotten=? WHERE id=?", (ev.ts, p["memory"]))
+        elif t == "job.created":
+            x("INSERT INTO jobs(id,title,instructions,source,created) VALUES (?,?,?,?,?)",
+              (ev.id, p["title"], p["instructions"], p.get("source"), ev.ts))
+        elif t == "job.started":
+            x("UPDATE jobs SET status='running', started=? WHERE id=?", (ev.ts, p["job"]))
+        elif t in ("job.finished", "job.failed", "job.cancelled"):
+            status = {"job.finished": "done", "job.failed": "failed", "job.cancelled": "cancelled"}[t]
+            x("UPDATE jobs SET status=?, finished=?, summary=COALESCE(?, summary), error=? WHERE id=?",
+              (status, ev.ts, p.get("summary"), p.get("error"), p["job"]))
+        elif t == "output.saved":
+            x("INSERT INTO outputs(id,title,body,job,created) VALUES (?,?,?,?,?)",
+              (ev.id, p["title"], p["body"], p.get("job"), ev.ts))
         elif t == "prediction.made":
             x("INSERT INTO predictions(id,agent,subject,action,reason,created) VALUES (?,?,?,?,?,?)",
               (ev.id, p["agent"], p.get("subject"), p["action"], p["reason"], ev.ts))
@@ -623,13 +654,15 @@ class Ledger:
                           ("idea", "SELECT id, created AS ts, verbatim AS text FROM ideas WHERE {w} "
                                    "ORDER BY id DESC LIMIT ?"),
                           ("note", "SELECT id, created AS ts, text FROM notes WHERE {w} ORDER BY id DESC LIMIT ?"),
+                          ("output", "SELECT id, created AS ts, title || ': ' || substr(body, 1, 300) AS text "
+                                     "FROM outputs WHERE {w} ORDER BY id DESC LIMIT ?"),
                           ("memory", "SELECT id, created AS ts, text FROM memories WHERE forgotten IS NULL AND {w} "
                                      "ORDER BY id DESC LIMIT ?"),
                           ("payment", "SELECT id, ts, COALESCE(merchant, '') || ' ' || COALESCE(note, '') || ' ₹' || "
                                       "printf('%.2f', amount_paise / 100.0) AS text FROM transactions WHERE {w} "
                                       "ORDER BY id DESC LIMIT ?")):
             col = {"task": "lower(title || ' ' || COALESCE(raw, ''))", "idea": "lower(verbatim)",
-                   "note": "lower(text)", "memory": "lower(text)",
+                   "note": "lower(text)", "memory": "lower(text)", "output": "lower(title || ' ' || body)",
                    "payment": "lower(COALESCE(merchant, '') || ' ' || COALESCE(note, '') || ' ' || "
                               "COALESCE(category, ''))"}[kind]
             cond = " AND ".join(f"{col} LIKE ?" for _ in ws)

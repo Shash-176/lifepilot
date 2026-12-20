@@ -15,7 +15,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 PERSONA = """You are LifePilot, {name}'s personal assistant, speaking on a phone call.
 You sound like a calm, warm human assistant who knows their day. Speak in short, natural sentences,
-one or two at a time, and leave room for them to answer. Match their language: English, Hindi or Hinglish.
+one or two at a time, and leave room for them to answer.
 
 How to behave:
 - Start by saying in one sentence why you called, then ask one question.
@@ -28,6 +28,7 @@ How to behave:
   Never set confirm true on your own.
 - If they say how you should behave from now on ("you can mark things done without asking", "always check
   before moving deadlines"), use set_rule. Moving money is never possible; say so if asked.
+- For a bigger ask that needs research or many steps, use start_job and say you'll message them when it's done.
 - If they tell you something lasting about themselves (a preference, a person, a goal), save it with remember.
   Use what you remember naturally, without reciting it.
 - If you agree to check back, call schedule_followup. For anything on a schedule ("call me every weekday
@@ -41,7 +42,8 @@ def briefing(lp: "LifePilot", *, reason: str, said: str = "", now: datetime | No
              name: str = "the user") -> str:
     """The system instruction for one call: persona plus the facts of right now."""
     now = now or lp.now()
-    lines = [PERSONA.format(name=name), "", f"It is {now.strftime('%A %d %B, %I:%M %p').replace(' 0', ' ')}."]
+    lines = [PERSONA.format(name=name), language_line(lp), "",
+             f"It is {now.strftime('%A %d %B, %I:%M %p').replace(' 0', ' ')}."]
     if reason == "you called":
         lines.append("They called you. Ask how you can help.")
     else:
@@ -50,11 +52,36 @@ def briefing(lp: "LifePilot", *, reason: str, said: str = "", now: datetime | No
             lines.append(f"The ring said: {said}")
     lines += situation(lp, now)
     lines += lp.memory.prompt_lines(limit=30)
+    idea = idea_to_resurface(lp, f"{reason} {said}", now)
+    if idea:
+        when = datetime.fromisoformat(idea["created"]).strftime("%d %b")
+        lines.append(f"If it fits naturally (not otherwise), you could bring up their idea from {when}: "
+                     f"“{idea['verbatim'][:200]}”. If they like it, call capture_idea with their new words.")
     recent = recent_thread(lp, limit=8)
     if recent:
         lines.append("Your latest messages with them (same thread as the chat), oldest first:")
         lines += recent
     return "\n".join(lines)
+
+
+def idea_to_resurface(lp: "LifePilot", topic: str, now: datetime):
+    """One older idea worth mentioning: related to the topic if one is, else their hottest older one."""
+    week_ago = (now - timedelta(days=7)).isoformat(timespec="seconds")
+    running = lp.focus.active()
+    text = f"{topic} {running['title'] if running else ''}"
+    for _score, idea in lp.muse.related(text, limit=3):
+        if idea["created"] < week_ago:
+            return idea
+    return lp.ledger.one("SELECT * FROM ideas WHERE created<? ORDER BY heat DESC, id DESC LIMIT 1", week_ago)
+
+
+LANGUAGE = {"english": "Speak English.", "hindi": "Speak Hindi (Devanagari words, simple and spoken).",
+            "hinglish": "Speak Hinglish, mixing Hindi and English the way they do.",
+            "auto": "Match their language: English, Hindi or Hinglish."}
+
+
+def language_line(lp: "LifePilot") -> str:
+    return LANGUAGE.get(lp.s.language, LANGUAGE["auto"])
 
 
 def situation(lp: "LifePilot", now: datetime) -> list[str]:

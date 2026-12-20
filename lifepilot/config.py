@@ -61,6 +61,10 @@ class Settings:
     morning_time: time = time(8, 0)      # the starting routines; change them later in the chat
     checkin_time: time = time(14, 0)
     weekly_time: time = time(19, 0)      # Sundays
+    wrapup_time: time = time(21, 0)      # the evening wrap-up call, only when something is still open
+    language: str = "auto"               # auto | english | hindi | hinglish: how the assistant talks to you
+    distractions: str = ""               # apps/sites that count as drifting; empty = a built-in list
+    distraction_min: int = 8             # minutes on one before a nudge, while a timebox runs
     quiet_start: time = time(23, 0)
     quiet_end: time = time(7, 30)
     interruption_budget: int = 4  # max proactive pings per day
@@ -85,6 +89,7 @@ class Settings:
     voice_model: str = "models/gemini-live-1"
     voice_name: str = "Charon"
     call_max_silence_s: int = 90       # hang up after this long with nobody speaking
+    browser_channel: str = "auto"      # the laptop browser: auto (Edge on Windows), msedge, chrome, or "" for Chromium
     google_client_file: str = ""       # OAuth client JSON for Calendar and Gmail; default data/google-client.json
     fcm_service_account: str = ""      # path to a Firebase service-account JSON, to ring the phone
     fcm_project_id: str = ""           # defaults to the one in the JSON
@@ -114,6 +119,10 @@ class Settings:
         s.morning_time = _parse_time(e("MORNING_TIME", ""), s.morning_time)
         s.checkin_time = _parse_time(e("CHECKIN_TIME", ""), s.checkin_time)
         s.weekly_time = _parse_time(e("WEEKLY_TIME", ""), s.weekly_time)
+        s.wrapup_time = _parse_time(e("WRAPUP_TIME", ""), s.wrapup_time)
+        s.language = e("LIFEPILOT_LANGUAGE", s.language).lower()
+        s.distractions = e("DISTRACTIONS", s.distractions)
+        s.distraction_min = int(e("DISTRACTION_MIN", s.distraction_min))
         s.quiet_start = _parse_time(e("QUIET_START", ""), s.quiet_start)
         s.quiet_end = _parse_time(e("QUIET_END", ""), s.quiet_end)
         s.interruption_budget = int(e("INTERRUPTION_BUDGET", s.interruption_budget))
@@ -133,6 +142,7 @@ class Settings:
         s.voice_name = e("LIFEPILOT_VOICE", s.voice_name)
         s.call_max_silence_s = int(e("CALL_MAX_SILENCE_S", s.call_max_silence_s))
         s.google_client_file = e("GOOGLE_CLIENT_FILE", s.google_client_file)
+        s.browser_channel = e("LIFEPILOT_BROWSER", s.browser_channel)
         s.fcm_service_account = e("FCM_SERVICE_ACCOUNT", s.fcm_service_account)
         s.fcm_project_id = e("FCM_PROJECT_ID", s.fcm_project_id)
         if e("ICE_SERVERS"):

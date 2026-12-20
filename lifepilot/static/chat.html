@@ -11,10 +11,25 @@
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body { font: 16px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; max-width: 46rem; margin: 0 auto; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .75rem; padding: .4rem 1rem 0; border-bottom: 1px solid var(--line); }
+  header nav { flex-basis: 100%; display: flex; gap: .25rem; overflow-x: auto; }
+  header a.call { font-weight: 600; }
   header h1 { font-size: 1.1rem; margin: 0; flex: 1; }
   header .model { font-size: .8rem; color: var(--muted); font-weight: normal; }
-  @media (max-width: 480px) { header .model { display: none; } header { gap: .25rem; } }
+  @media (max-width: 480px) { header .model { display: none; } }
+  #ring { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .6rem 1rem;
+          background: #1b7f3b; color: white; font-weight: 600; }
+  #ring[hidden] { display: none; }
+  #ring span { flex: 1 1 12rem; }
+  #ring a, #ring button { border-radius: .6rem; padding: .5rem .9rem; min-height: 2.75rem; display: inline-flex;
+                          align-items: center; font: inherit; text-decoration: none; border: 1px solid white; }
+  #ring a { background: white; color: #1b7f3b; }
+  #ring button { background: transparent; color: white; }
+  iframe.suggest { border: 0; width: 100%; height: 64px; margin-top: .4rem; background: transparent; }
+  #viewer { margin-top: .6rem; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: .6rem; }
+  #viewer h2, #viewer h3, #viewer h4 { margin: .6rem 0 .3rem; font-size: 1.05rem; }
+  #viewer p { margin: .35rem 0; } #viewer ul { margin: .3rem 0; padding-left: 1.2rem; }
+  .working { color: var(--muted); font-size: .9rem; padding: .3rem 0; }
   header a, header button.link { color: var(--accent); text-decoration: none; font: inherit; background: none;
                                  border: 0; cursor: pointer; padding: .4rem .3rem; min-height: 2.75rem; }
   header button.link[aria-expanded="true"] { text-decoration: underline; text-underline-offset: .3em; }
@@ -61,12 +76,22 @@
 <body>
 <header>
   <h1>LifePilot <span class="model" id="model"></span></h1>
-  <button class="link" data-panel="search" aria-expanded="false">Search</button>
-  <button class="link" data-panel="memory" aria-expanded="false">Memory</button>
-  <button class="link" data-panel="routines" aria-expanded="false">Routines</button>
-  <a href="/money">Money</a>
-  <a href="/call">Call</a>
+  <a href="/call" class="call">📞 Call</a>
+  <nav>
+    <button class="link" data-panel="search" aria-expanded="false">Search</button>
+    <button class="link" data-panel="outputs" aria-expanded="false">Outputs</button>
+    <button class="link" data-panel="memory" aria-expanded="false">Memory</button>
+    <button class="link" data-panel="routines" aria-expanded="false">Routines</button>
+    <a href="/money">Money</a>
+    <button class="link" id="alerts" hidden>🔔 Call alerts</button>
+  </nav>
 </header>
+
+<div id="ring" role="alertdialog" aria-live="assertive" hidden>
+  <span id="ringText">📞 LifePilot is calling</span>
+  <a id="ringAnswer" class="primary" href="/call">Answer</a>
+  <button id="ringDecline">Decline</button>
+</div>
 
 <section id="setup" hidden>
   <label for="token">Server token (LIFEPILOT_API_TOKEN)</label>
@@ -78,6 +103,13 @@
 <section id="search" class="panel" hidden>
   <input id="q" type="search" placeholder="Search chats, calls, tasks, ideas, payments" aria-label="Search">
   <div id="results"></div>
+</section>
+
+<section id="outputs" class="panel" hidden>
+  <p class="hint">Plans, lists and summaries LifePilot made for you. Ask for one in the chat: “plan my exam week and save it”.</p>
+  <div id="jobsNow"></div>
+  <div id="outputList" class="list"></div>
+  <div id="viewer" hidden></div>
 </section>
 
 <section id="memory" class="panel" hidden>
@@ -155,6 +187,14 @@
       el.append(det);
     } else {
       el.append(document.createTextNode(m.text));
+    }
+    for (const html of (m.meta && m.meta.search_suggestions) || []) {
+      const f = document.createElement("iframe");
+      f.className = "suggest";
+      f.setAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");
+      f.setAttribute("title", "Google Search suggestions");
+      f.srcdoc = '<base target="_blank">' + html;
+      el.append(f);
     }
     const tools = (m.meta && m.meta.tools) || [];
     if (tools.length) {
@@ -264,7 +304,7 @@
     localStorage.setItem(KEY, $("token").value.trim());
     try { await start(); } catch (e) { showError(e); }
   });
-  const panels = { search: () => $("q").focus(), memory: loadMemories, routines: loadRoutines };
+  const panels = { search: () => $("q").focus(), memory: loadMemories, routines: loadRoutines, outputs: loadOutputs };
   document.querySelectorAll("header [data-panel]").forEach((btn) => btn.addEventListener("click", () => {
     const name = btn.dataset.panel, open = $(name).hidden;
     document.querySelectorAll(".panel").forEach((p) => (p.hidden = true));
@@ -312,6 +352,60 @@
     catch (err) { showError(err); }
   });
 
+  // A small, safe Markdown view: headings, lists, bold and https links, built as DOM nodes.
+  function inline(text) {
+    const out = document.createDocumentFragment();
+    const re = /\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      out.append(text.slice(last, m.index));
+      if (m[1]) { const b = document.createElement("strong"); b.textContent = m[1]; out.append(b); }
+      else { const a = document.createElement("a"); a.textContent = m[2]; a.href = m[3]; a.target = "_blank"; a.rel = "noopener noreferrer"; out.append(a); }
+      last = re.lastIndex;
+    }
+    out.append(text.slice(last));
+    return out;
+  }
+  function markdown(md) {
+    const root = document.createElement("div");
+    let list = null;
+    for (const line of md.split("\n")) {
+      const h = line.match(/^(#{1,4})\s+(.*)/), li = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)/);
+      if (li) { if (!list) { list = document.createElement("ul"); root.append(list); } const e = document.createElement("li"); e.append(inline(li[1])); list.append(e); continue; }
+      list = null;
+      if (h) { const e = document.createElement("h" + Math.min(4, h[1].length + 1)); e.append(inline(h[2])); root.append(e); }
+      else if (line.trim()) { const p = document.createElement("p"); p.append(inline(line)); root.append(p); }
+    }
+    return root;
+  }
+  async function loadOutputs() {
+    const [rows, jobs] = await Promise.all([api("/v1/outputs"), api("/v1/jobs?limit=5")]);
+    const busy = jobs.filter((j) => j.status === "running" || j.status === "queued");
+    $("jobsNow").replaceChildren(...busy.map((j) => { const d = document.createElement("div"); d.className = "working"; d.textContent = (j.status === "running" ? "Working on: " : "Waiting: ") + j.title; return d; }));
+    const list = $("outputList");
+    if (!rows.length) { list.textContent = "Nothing saved yet."; return; }
+    list.replaceChildren(...rows.map((o) => {
+      const item = document.createElement("div"); item.className = "item";
+      const body = document.createElement("div"); body.className = "body";
+      const tag = document.createElement("small"); tag.textContent = when(o.created);
+      const t = document.createElement("span"); t.textContent = o.title;
+      body.append(tag, t);
+      item.append(body, btn("Open", async () => {
+        try {
+          const full = await api(`/v1/outputs/${o.id}`);
+          const v = $("viewer");
+          const head = document.createElement("div"); head.className = "actions";
+          head.append(btn("Copy", async (b) => { await navigator.clipboard.writeText(full.body); b.textContent = "Copied"; }),
+                      btn("Close", () => { v.hidden = true; }));
+          const title = document.createElement("h2"); title.textContent = full.title;
+          v.replaceChildren(title, markdown(full.body), head);
+          v.hidden = false; v.scrollIntoView({ block: "nearest" });
+        } catch (e) { showError(e); }
+      }));
+      return item;
+    }));
+  }
+
   async function command(name, args) {
     return api(`/v1/commands/${name}`, { method: "POST", body: JSON.stringify({ args, source: "web" }) });
   }
@@ -358,12 +452,61 @@
     }, 300);
   });
 
+  // Ringing in the browser: LifePilot can call this tab when no phone app is set up.
+  let audio = null, ringing = null, beeper = null, shownNote = null;
+  const unlock = () => { try { audio = audio || new AudioContext(); audio.resume(); } catch {} };
+  document.addEventListener("pointerdown", unlock, { once: true });
+  if ("Notification" in window && Notification.permission === "default") $("alerts").hidden = false;
+  $("alerts").addEventListener("click", async () => {
+    unlock();
+    try { await Notification.requestPermission(); } catch {}
+    $("alerts").hidden = Notification.permission !== "default";
+  });
+  function beep() {
+    if (!audio || audio.state !== "running") return;
+    for (const at of [0, 0.25]) {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = 880; g.gain.value = 0.15;
+      o.connect(g).connect(audio.destination);
+      o.start(audio.currentTime + at); o.stop(audio.currentTime + at + 0.18);
+    }
+  }
+  function stopRing() {
+    ringing = null; $("ring").hidden = true;
+    clearInterval(beeper); beeper = null;
+    if (shownNote) { shownNote.close(); shownNote = null; }
+  }
+  async function checkRing() {
+    if (!token()) return;
+    let calls = [];
+    try { calls = await api("/v1/calls/pending"); } catch { return; }
+    const c = calls[0];
+    if (!c) { if (ringing) stopRing(); return; }
+    if (ringing === c.id) return;
+    ringing = c.id;
+    $("ringText").textContent = "📞 LifePilot is calling: " + c.reason;
+    $("ringAnswer").href = "/call#answer=" + encodeURIComponent(c.id);
+    $("ring").hidden = false;
+    beep(); beeper = setInterval(beep, 2000);
+    if ("Notification" in window && Notification.permission === "granted") {
+      shownNote = new Notification("LifePilot is calling", { body: c.reason, requireInteraction: true, tag: "lifepilot-call" });
+      shownNote.onclick = () => { window.focus(); location.href = $("ringAnswer").href; };
+    }
+  }
+  $("ringAnswer").addEventListener("click", () => { clearInterval(beeper); });
+  $("ringDecline").addEventListener("click", async () => {
+    const id = ringing; stopRing();
+    try { await api(`/v1/calls/${encodeURIComponent(id)}/decline`, { method: "POST" }); } catch (e) { showError(e); }
+  });
+  setInterval(checkRing, 5000);
+
   async function start() {
     if (!token()) { $("setup").hidden = false; return; }
     const info = await api("/v1/chat");
     $("setup").hidden = true; showError("");
     $("model").textContent = info.model ? "· " + info.model : "· no model, rules only";
     await load();
+    checkRing();
   }
 
   start().catch(showError);

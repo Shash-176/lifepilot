@@ -57,9 +57,10 @@ def test_next_run_for_times_days_intervals_and_one_offs():
 
 def test_starting_routines_are_made_once_and_stay_deleted(lp):
     made = lp.routines.ensure_builtins(MON)
-    assert [r["name"] for r in lp.routines.all()] == ["Morning brief", "Afternoon check-in", "Weekly review"]
+    assert [r["name"] for r in lp.routines.all()] == ["Morning brief", "Afternoon check-in", "Weekly review",
+                                                      "Evening wrap-up call"]
     lp.routines.delete(made[1], now=MON)
-    assert lp.routines.ensure_builtins(MON) == [] and len(lp.routines.all()) == 2
+    assert lp.routines.ensure_builtins(MON) == [] and len(lp.routines.all()) == 3
 
 
 def test_morning_brief_fires_once_and_lists_the_day(lp):
@@ -198,4 +199,4 @@ def test_routines_api_lists_the_starting_routines(lp):
         rows = c.get("/v1/routines", headers={"Authorization": "Bearer t"}).json()
     assert [(r["name"], r["schedule"]) for r in rows] == [
         ("Morning brief", "every day at 8 am"), ("Afternoon check-in", "every day at 2 pm"),
-        ("Weekly review", "Sun at 7 pm")]
+        ("Weekly review", "Sun at 7 pm"), ("Evening wrap-up call", "every day at 9 pm")]
