@@ -13,15 +13,27 @@
   body { font: 16px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; max-width: 46rem; margin: 0 auto; }
   header { display: flex; align-items: center; gap: .75rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
   header h1 { font-size: 1.1rem; margin: 0; flex: 1; }
-  header .model { font-size: .8rem; color: var(--muted); }
+  header .model { font-size: .8rem; color: var(--muted); font-weight: normal; }
+  @media (max-width: 480px) { header .model { display: none; } header { gap: .25rem; } }
   header a, header button.link { color: var(--accent); text-decoration: none; font: inherit; background: none;
-                                 border: 0; cursor: pointer; padding: .4rem; min-height: 2.75rem; }
+                                 border: 0; cursor: pointer; padding: .4rem .3rem; min-height: 2.75rem; }
+  header button.link[aria-expanded="true"] { text-decoration: underline; text-underline-offset: .3em; }
   #setup { padding: 1rem; border-bottom: 1px solid var(--line); }
   #setup label { display: block; font-weight: 600; margin-bottom: .3rem; }
   #setup p { margin: .4rem 0 0; color: var(--muted); font-size: .9rem; }
   input, textarea { font: inherit; padding: .6rem .7rem; border-radius: .6rem; border: 1px solid var(--line);
                     background: Canvas; color: CanvasText; width: 100%; }
-  #search { padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+  .panel { padding: .6rem 1rem; border-bottom: 1px solid var(--line); max-height: 55vh; overflow-y: auto; }
+  .panel .hint { margin: 0 0 .5rem; color: var(--muted); font-size: .9rem; }
+  form.inline { display: flex; gap: .4rem; flex-wrap: wrap; }
+  form.inline input { flex: 1 1 12rem; }
+  select { font: inherit; padding: .5rem; border-radius: .6rem; border: 1px solid var(--line); background: Canvas; color: CanvasText; }
+  .list .item { display: flex; gap: .5rem; align-items: center; padding: .45rem 0; border-top: 1px solid var(--line); }
+  .list .item .body { flex: 1; min-width: 0; }
+  .list .item small { color: var(--muted); display: block; }
+  .list .item input { flex: 1; }
+  .list .item button { min-height: 2.4rem; padding: .3rem .7rem; }
+  .paused { opacity: .55; }
   #results { margin-top: .5rem; font-size: .92rem; }
   #results div { padding: .35rem 0; border-top: 1px solid var(--line); white-space: pre-wrap; }
   #results small { color: var(--muted); }
@@ -49,7 +61,9 @@
 <body>
 <header>
   <h1>LifePilot <span class="model" id="model"></span></h1>
-  <button class="link" id="searchToggle" aria-expanded="false">Search</button>
+  <button class="link" data-panel="search" aria-expanded="false">Search</button>
+  <button class="link" data-panel="memory" aria-expanded="false">Memory</button>
+  <button class="link" data-panel="routines" aria-expanded="false">Routines</button>
   <a href="/call">Call</a>
 </header>
 
@@ -60,9 +74,24 @@
     and scan the QR code. This browser remembers it.</p>
 </section>
 
-<section id="search" hidden>
+<section id="search" class="panel" hidden>
   <input id="q" type="search" placeholder="Search chats, calls, tasks, ideas, payments" aria-label="Search">
   <div id="results"></div>
+</section>
+
+<section id="memory" class="panel" hidden>
+  <p class="hint">What LifePilot remembers about you. It uses these in every chat and call.</p>
+  <form id="memForm" class="inline">
+    <input id="memText" maxlength="300" placeholder="Add something to remember" aria-label="New memory">
+    <select id="memKind" aria-label="Kind"></select>
+    <button class="primary">Add</button>
+  </form>
+  <div id="memList" class="list"></div>
+</section>
+
+<section id="routines" class="panel" hidden>
+  <p class="hint">What runs on a schedule. To add one, ask in the chat: “every weekday at 9 call me to plan the day”.</p>
+  <div id="routineList" class="list"></div>
 </section>
 
 <main id="thread" aria-live="polite">
@@ -234,12 +263,80 @@
     localStorage.setItem(KEY, $("token").value.trim());
     try { await start(); } catch (e) { showError(e); }
   });
-  $("searchToggle").addEventListener("click", () => {
-    const box = $("search");
-    box.hidden = !box.hidden;
-    $("searchToggle").setAttribute("aria-expanded", String(!box.hidden));
-    if (!box.hidden) $("q").focus();
+  const panels = { search: () => $("q").focus(), memory: loadMemories, routines: loadRoutines };
+  document.querySelectorAll("header [data-panel]").forEach((btn) => btn.addEventListener("click", () => {
+    const name = btn.dataset.panel, open = $(name).hidden;
+    document.querySelectorAll(".panel").forEach((p) => (p.hidden = true));
+    document.querySelectorAll("header [data-panel]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+    if (open) { $(name).hidden = false; btn.setAttribute("aria-expanded", "true"); Promise.resolve(panels[name]()).catch(showError); }
+  }));
+
+  const KINDS = ["about_me", "preference", "person", "goal", "place", "health", "work", "other"];
+  $("memKind").replaceChildren(...KINDS.map((k) => { const o = document.createElement("option"); o.value = k; o.textContent = k.replace("_", " "); return o; }));
+  $("memKind").value = "other";
+  const btn = (text, fn, cls = "") => { const b = document.createElement("button"); b.type = "button"; b.textContent = text; if (cls) b.className = cls; b.addEventListener("click", () => fn(b)); return b; };
+
+  async function loadMemories() {
+    const rows = await api("/v1/memories");
+    const list = $("memList");
+    if (!rows.length) { list.textContent = "Nothing yet. Tell LifePilot about yourself in the chat, or add something here."; return; }
+    list.replaceChildren(...rows.map((m) => {
+      const item = document.createElement("div"); item.className = "item";
+      const body = document.createElement("div"); body.className = "body";
+      const tag = document.createElement("small"); tag.textContent = m.kind.replace("_", " ") + (m.updated ? " · edited" : "");
+      const text = document.createElement("span"); text.textContent = m.text;
+      body.append(tag, text);
+      const edit = btn("Edit", () => {
+        const input = document.createElement("input"); input.value = m.text; input.maxLength = 300;
+        const save = btn("Save", async () => {
+          try { await api(`/v1/memories/${m.id}`, { method: "PUT", body: JSON.stringify({ text: input.value, kind: m.kind }) }); await loadMemories(); }
+          catch (e) { showError(e); }
+        }, "primary");
+        item.replaceChildren(input, save, btn("Cancel", loadMemories));
+        input.focus();
+      });
+      const forget = btn("Forget", async (b) => {
+        if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Sure?"; return; }
+        try { await api(`/v1/memories/${m.id}`, { method: "DELETE" }); await loadMemories(); } catch (e) { showError(e); }
+      });
+      item.append(body, edit, forget);
+      return item;
+    }));
+  }
+  $("memForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = $("memText").value.trim();
+    if (!text) return;
+    try { await api("/v1/memories", { method: "POST", body: JSON.stringify({ text, kind: $("memKind").value }) }); $("memText").value = ""; await loadMemories(); }
+    catch (err) { showError(err); }
   });
+
+  async function command(name, args) {
+    return api(`/v1/commands/${name}`, { method: "POST", body: JSON.stringify({ args, source: "web" }) });
+  }
+  async function loadRoutines() {
+    const rows = await api("/v1/routines");
+    const list = $("routineList");
+    if (!rows.length) { list.textContent = "No routines."; return; }
+    list.replaceChildren(...rows.map((r) => {
+      const item = document.createElement("div"); item.className = "item" + (r.enabled ? "" : " paused");
+      const body = document.createElement("div"); body.className = "body";
+      const tag = document.createElement("small");
+      tag.textContent = r.schedule + (r.enabled ? (r.next_run ? " · next " + when(r.next_run) : "") : " · paused");
+      const text = document.createElement("span");
+      text.textContent = r.name + (r.text && r.action !== "check_in" ? ": " + r.text : "");
+      body.append(tag, text);
+      const toggle = btn(r.enabled ? "Pause" : "Resume", async () => {
+        try { await command("change_routine", { routine_id: r.id, enabled: !r.enabled }); await loadRoutines(); } catch (e) { showError(e); }
+      });
+      const del = btn("Delete", async (b) => {
+        if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Sure?"; return; }
+        try { await command("delete_routine", { routine_id: r.id, confirm: true }); await loadRoutines(); } catch (e) { showError(e); }
+      });
+      item.append(body, toggle, del);
+      return item;
+    }));
+  }
   let timer = null;
   $("q").addEventListener("input", () => {
     clearTimeout(timer);

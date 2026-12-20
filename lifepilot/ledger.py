@@ -164,6 +164,15 @@ CREATE TABLE IF NOT EXISTS routines (
     next_run TEXT,
     runs INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY,          -- = id of the memory.saved event
+    text TEXT NOT NULL,              -- one sentence, as you'd say it
+    kind TEXT NOT NULL,              -- about_me | preference | person | goal | place | health | work | other
+    source TEXT,                     -- where it was learned: chat:web, call:<id>, app…
+    created TEXT NOT NULL,
+    updated TEXT,
+    forgotten TEXT
+);
 CREATE TABLE IF NOT EXISTS predictions (
     id INTEGER PRIMARY KEY,
     agent TEXT NOT NULL,
@@ -176,10 +185,10 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 """
 
-PROJECTION_VERSION = 7  # bump when PROJECTIONS change; old views are rebuilt from the ledger
+PROJECTION_VERSION = 8  # bump when PROJECTIONS change; old views are rebuilt from the ledger
 
 PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "devices", "calls",
-                     "rules", "approvals", "predictions", "messages", "messages_fts", "routines")
+                     "rules", "approvals", "predictions", "messages", "messages_fts", "routines", "memories")
 
 # Full-text search over the conversation. Marks (M*) count as letters so Hindi words stay whole.
 FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, "
@@ -375,6 +384,14 @@ class Ledger:
             x("UPDATE routines SET last_run=?, next_run=?, runs=runs+?, "
               "enabled=CASE WHEN ? IS NULL THEN 0 ELSE enabled END WHERE id=?",
               (ev.ts, p.get("next_run"), 0 if p.get("missed") else 1, p.get("next_run"), p["routine"]))
+        elif t == "memory.saved":
+            x("INSERT INTO memories(id,text,kind,source,created) VALUES (?,?,?,?,?)",
+              (ev.id, p["text"], p.get("kind", "other"), p.get("source"), ev.ts))
+        elif t == "memory.changed":
+            x("UPDATE memories SET text=?, kind=COALESCE(?, kind), updated=? WHERE id=?",
+              (p["text"], p.get("kind"), ev.ts, p["memory"]))
+        elif t == "memory.forgotten":
+            x("UPDATE memories SET forgotten=? WHERE id=?", (ev.ts, p["memory"]))
         elif t == "prediction.made":
             x("INSERT INTO predictions(id,agent,subject,action,reason,created) VALUES (?,?,?,?,?,?)",
               (ev.id, p["agent"], p.get("subject"), p["action"], p["reason"], ev.ts))
@@ -467,11 +484,13 @@ class Ledger:
                           ("idea", "SELECT id, created AS ts, verbatim AS text FROM ideas WHERE {w} "
                                    "ORDER BY id DESC LIMIT ?"),
                           ("note", "SELECT id, created AS ts, text FROM notes WHERE {w} ORDER BY id DESC LIMIT ?"),
+                          ("memory", "SELECT id, created AS ts, text FROM memories WHERE forgotten IS NULL AND {w} "
+                                     "ORDER BY id DESC LIMIT ?"),
                           ("payment", "SELECT id, ts, COALESCE(merchant, '') || ' ' || COALESCE(note, '') || ' ₹' || "
                                       "printf('%.2f', amount_paise / 100.0) AS text FROM transactions WHERE {w} "
                                       "ORDER BY id DESC LIMIT ?")):
             col = {"task": "lower(title || ' ' || COALESCE(raw, ''))", "idea": "lower(verbatim)",
-                   "note": "lower(text)",
+                   "note": "lower(text)", "memory": "lower(text)",
                    "payment": "lower(COALESCE(merchant, '') || ' ' || COALESCE(note, '') || ' ' || "
                               "COALESCE(category, ''))"}[kind]
             cond = " AND ".join(f"{col} LIKE ?" for _ in ws)

@@ -28,6 +28,8 @@ How to behave:
   Never set confirm true on your own.
 - If they say how you should behave from now on ("you can mark things done without asking", "always check
   before moving deadlines"), use set_rule. Moving money is never possible; say so if asked.
+- If they tell you something lasting about themselves (a preference, a person, a goal), save it with remember.
+  Use what you remember naturally, without reciting it.
 - If you agree to check back, call schedule_followup. For anything on a schedule ("call me every weekday
   at 9") use create_routine; for a one-off reminder use remind_me.
 - When the matter is settled, say a short goodbye and call end_call. Keep most calls under two minutes.
@@ -47,6 +49,7 @@ def briefing(lp: "LifePilot", *, reason: str, said: str = "", now: datetime | No
         if said:
             lines.append(f"The ring said: {said}")
     lines += situation(lp, now)
+    lines += lp.memory.prompt_lines(limit=30)
     recent = recent_thread(lp, limit=8)
     if recent:
         lines.append("Your latest messages with them (same thread as the chat), oldest first:")

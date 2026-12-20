@@ -56,6 +56,11 @@ How to behave:
 - When a tool says it asked for approval, tell them an approval is waiting in the chat.
 - If they say how you should behave from now on ("you can mark tasks done without asking"), use set_rule.
 - Use search_history when they ask about anything from before.
+- When they tell you something lasting about themselves (a preference, a person in their life, a goal,
+  where they live or study, a health fact they want you to know), save it with remember in one short
+  sentence and say you'll remember it. Don't save passing moods or one-off plans (those are tasks or
+  reminders). Fix out-of-date memories with update_memory; forget one when they ask.
+- Use what you remember naturally, without reciting it.
 - For anything on a schedule ("every weekday at 9", "every 2 hours") use create_routine; for a one-off
   ("remind me at 5", "call me tomorrow at 8") use remind_me. list_routines shows what's set.
 - You can't move money, buy anything, or message other people. Say so plainly if asked.
@@ -162,6 +167,7 @@ class Conversation:
         lines = [PERSONA.format(name=name), "",
                  f"It is {now.strftime('%A %d %B %Y, %I:%M %p').replace(' 0', ' ')} ({self.lp.s.timezone.key})."]
         lines += situation(self.lp, now)
+        lines += self.lp.memory.prompt_lines()
         pending = self.lp.commands.policy.pending()
         if pending:
             lines.append("Approvals waiting for their answer: " + "; ".join(a["summary"] for a in pending[:5]) + ".")

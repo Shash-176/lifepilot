@@ -14,6 +14,7 @@ from .chat import Conversation
 from .commands import Commands
 from .config import Settings
 from .ledger import Ledger
+from .memory import Memory
 from .routines import Routines
 from .router import Item, route
 
@@ -52,6 +53,7 @@ class LifePilot:
         self.commands = Commands(self)
         self.conversation = Conversation(self)   # the model loads on first use
         self.routines = Routines(self)
+        self.memory = Memory(self)
         self.brief_hooks: list = []                # extra morning-brief lines, e.g. from a calendar
 
     def now(self) -> datetime:

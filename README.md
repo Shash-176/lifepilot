@@ -142,6 +142,12 @@ weekday at 9 call me to plan the day", "remind me to stretch every 2 hours from 
 Friday at 5 check which deadlines are at risk next week", "remind me at 5 to call mom". Change, pause
 or delete them the same way. `GET /v1/routines` lists them. See [docs/routines.md](docs/routines.md).
 
+## Memory (v0.6)
+
+LifePilot remembers lasting things you tell it (preferences, people, goals) as short sentences, and
+uses them in every chat and call. See, edit, add or forget them on `/chat` → Memory, or just say so.
+See [docs/memory.md](docs/memory.md).
+
 ## Run it on your laptop as the server (recommended from v0.5)
 
 See [docs/laptop-server.md](docs/laptop-server.md): one PowerShell script keeps a plugged-in Windows

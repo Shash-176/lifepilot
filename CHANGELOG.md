@@ -19,6 +19,8 @@ and each ships something usable on its own. Version 1.0 is the first one you'd u
   and a weekly review, on a time, an interval in a window, or once. Starting routines: morning brief,
   afternoon check-in, weekly review. Commands `create_routine`, `remind_me`, `change_routine`,
   `delete_routine`, `list_routines`, `morning_brief`, `weekly_review`; `GET /v1/routines`.
+* Memory: `remember`, `update_memory`, `forget`, `list_memories`; memories go into every chat and call;
+  `/chat` has Memory and Routines panels; `/v1/memories` API.
 * Calls start talking as soon as you connect (they were silent), connect 5 seconds faster, and a tool
   call the voice model repeats runs once.
 

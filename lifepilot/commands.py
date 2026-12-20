@@ -24,6 +24,7 @@ from .agents.focus import _human
 from .agents.money import rupees
 from .router.rules import parse_due
 from .router.schema import CATEGORIES, Item
+from .memory import KINDS as MEMORY_KINDS
 from .routines import ACTIONS, MIN_EVERY
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -323,6 +324,19 @@ class Commands:
                  {}, [], self._morning_brief, writes=False),
             Spec("weekly_review", "The last seven days: done, slipped, money, ideas.",
                  {}, [], self._weekly_review, writes=False),
+            Spec("remember", "Save something lasting the person told you about themselves: a preference, a person in "
+                 "their life, a goal, where they live or study, a health fact they want you to know. One short "
+                 "sentence in the third person, e.g. 'Is vegetarian', 'Ravi is their roommate'.",
+                 {"text": {"type": "string"}, "kind": {"type": "string", "enum": list(MEMORY_KINDS)}},
+                 ["text"], self._remember),
+            Spec("update_memory", "Correct or update a memory that's out of date.",
+                 {"memory_id": {"type": "integer"}, "text": {"type": "string"},
+                  "kind": {"type": "string", "enum": list(MEMORY_KINDS)}},
+                 ["memory_id", "text"], self._update_memory),
+            Spec("forget", "Forget a memory, when the person asks you to.",
+                 {"memory_id": {"type": "integer"}}, ["memory_id"], self._forget),
+            Spec("list_memories", "Everything you remember about the person, or one kind of it.",
+                 {"kind": {"type": "string", "enum": list(MEMORY_KINDS)}}, [], self._list_memories, writes=False),
             Spec("what_now", "The one task to do next, and why.", {}, [], self._what_now, writes=False),
             Spec("list_tasks", "Open tasks, best first.", {}, [], self._list_tasks, writes=False),
             Spec("plan_today", "Today's plan: what fits before the end of the day and what doesn't.",
@@ -488,6 +502,41 @@ class Commands:
             text = " ".join(h["text"].split())
             lines.append(f"{day} {h['kind']}: {text[:160]}{'…' if len(text) > 160 else ''}")
         return Result(True, f"Found {len(hits)}:\n" + "\n".join(lines), data={"hits": hits})
+
+    # ------------------------------------------------------------ memory
+    def _remember(self, a, *, now, actor, cause) -> Result:
+        from .memory import MemoryError_
+        try:
+            ev = self.lp.ledger.event(cause) if cause else None
+            mid, new = self.lp.memory.save(a["text"], a.get("kind", "other"), actor=actor, now=now, cause=cause,
+                                           source=ev.payload.get("source") if ev else None)
+        except MemoryError_ as exc:
+            raise CommandError(str(exc)) from exc
+        return Result(True, "I'll remember that." if new else "I already knew that.", {"memory_id": mid})
+
+    def _update_memory(self, a, *, now, actor, cause) -> Result:
+        from .memory import MemoryError_
+        try:
+            self.lp.memory.change(a["memory_id"], a["text"], kind=a.get("kind"), actor=actor, now=now, cause=cause)
+        except MemoryError_ as exc:
+            raise CommandError(str(exc)) from exc
+        return Result(True, f"Updated: {a['text']}")
+
+    def _forget(self, a, *, now, actor, cause) -> Result:
+        from .memory import MemoryError_
+        m = self.lp.memory.get(a["memory_id"])
+        try:
+            self.lp.memory.forget(a["memory_id"], actor=actor, now=now, cause=cause)
+        except MemoryError_ as exc:
+            raise CommandError(str(exc)) from exc
+        return Result(True, f"Forgotten: {m['text']}")
+
+    def _list_memories(self, a, *, now, actor, cause) -> Result:
+        rows = self.lp.memory.all(a.get("kind"))
+        if not rows:
+            return Result(True, "I don't remember anything about that yet.", {"memories": []})
+        return Result(True, "\n".join(f"#{r['id']} {r['text']}" for r in rows),
+                      {"memories": [dict(r) for r in rows]})
 
     # ------------------------------------------------------------ routines
     def _schedule(self, a, now):

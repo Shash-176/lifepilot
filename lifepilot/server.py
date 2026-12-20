@@ -101,6 +101,11 @@ class ChatIn(BaseModel):
     door: str = Field(default="web", pattern="^[a-z0-9_-]{1,20}$")   # web, app, desktop…
 
 
+class MemoryIn(BaseModel):
+    text: str = Field(min_length=1, max_length=300)
+    kind: str = Field(default="other", pattern="^(about_me|preference|person|goal|place|health|work|other)$")
+
+
 class CommandIn(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     utterance: str | None = Field(default=None, max_length=4000)  # the words that led to it
@@ -440,6 +445,38 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     @app.get("/v1/search", dependencies=[Depends(auth)])
     async def search(q: str, limit: int = 20) -> list[dict]:
         return lp.ledger.search(q, limit=min(max(limit, 1), 100))
+
+    # ------------------------------------------------------------ memory
+    @app.get("/v1/memories", dependencies=[Depends(auth)])
+    async def memories(kind: str | None = None) -> list[dict]:
+        return [dict(r) for r in lp.memory.all(kind)]
+
+    @app.post("/v1/memories", dependencies=[Depends(auth)])
+    async def add_memory(body: MemoryIn) -> dict:
+        from .memory import MemoryError_
+        try:
+            mid, new = lp.memory.save(body.text, body.kind, source="web")
+        except MemoryError_ as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"id": mid, "new": new}
+
+    @app.put("/v1/memories/{memory_id}", dependencies=[Depends(auth)])
+    async def edit_memory(memory_id: int, body: MemoryIn) -> dict:
+        from .memory import MemoryError_
+        try:
+            lp.memory.change(memory_id, body.text, kind=body.kind)
+        except MemoryError_ as exc:
+            raise HTTPException(status_code=404 if "no memory" in str(exc) else 422, detail=str(exc)) from exc
+        return {"ok": True}
+
+    @app.delete("/v1/memories/{memory_id}", dependencies=[Depends(auth)])
+    async def forget_memory(memory_id: int) -> dict:
+        from .memory import MemoryError_
+        try:
+            lp.memory.forget(memory_id)
+        except MemoryError_ as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"ok": True}
 
     @app.get("/v1/routines", dependencies=[Depends(auth)])
     async def routines() -> list[dict]:
