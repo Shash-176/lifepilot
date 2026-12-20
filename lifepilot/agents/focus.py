@@ -113,50 +113,59 @@ class FocusPilot:
             return 0
         return max(0, round((now - datetime.fromisoformat(task["started"])).total_seconds() / 60))
 
-    def start(self, task_id: int, now: datetime, timebox_min: int | None = None) -> int:
+    def start(self, task_id: int, now: datetime, timebox_min: int | None = None, *,
+              actor: str = "user", cause: int | None = None) -> int:
         """Start (or resume) a task's timebox. Any other running task is paused first."""
         t = self.ledger.one("SELECT * FROM tasks WHERE id=? AND status='open'", task_id)
         if t is None:
             raise ValueError(f"no open task #{task_id}")
         cur = self.active()
         if cur and cur["id"] != task_id:
-            self.pause(cur["id"], now)
+            self.pause(cur["id"], now, actor=actor, cause=cause)
         elif cur:
             return 0  # already running
         box = timebox_min or self.need(t)
-        return self.ledger.record("task.started", "user", {"task": task_id, "timebox_min": box}, ts=now)
+        return self.ledger.record("task.started", actor, {"task": task_id, "timebox_min": box}, ts=now, cause=cause)
 
-    def pause(self, task_id: int, now: datetime, breadcrumb: str | None = None) -> int:
+    def pause(self, task_id: int, now: datetime, breadcrumb: str | None = None, *,
+              actor: str = "user", cause: int | None = None) -> int:
         t = self.ledger.one("SELECT * FROM tasks WHERE id=?", task_id)
-        eid = self.ledger.record("task.paused", "user", {
-            "task": task_id, "session_min": self.session_minutes(t, now)}, ts=now)
+        eid = self.ledger.record("task.paused", actor, {
+            "task": task_id, "session_min": self.session_minutes(t, now)}, ts=now, cause=cause)
         if breadcrumb:
-            self.breadcrumb(task_id, breadcrumb, now)
+            self.breadcrumb(task_id, breadcrumb, now, actor=actor, cause=cause)
         return eid
 
-    def extend(self, task_id: int, minutes: int, now: datetime) -> int:
-        return self.ledger.record("task.extended", "user", {"task": task_id, "minutes": minutes}, ts=now)
+    def extend(self, task_id: int, minutes: int, now: datetime, *,
+               actor: str = "user", cause: int | None = None) -> int:
+        return self.ledger.record("task.extended", actor, {"task": task_id, "minutes": minutes},
+                                  ts=now, cause=cause)
 
-    def complete(self, task_id: int, now: datetime) -> int:
+    def complete(self, task_id: int, now: datetime, *, actor: str = "user", cause: int | None = None) -> int:
         t = self.ledger.one("SELECT * FROM tasks WHERE id=?", task_id)
         session = self.session_minutes(t, now)
         worked = (t["worked_min"] or 0) + session if t else 0
-        return self.ledger.record("task.completed", "user", {
-            "task": task_id, "session_min": session, "actual_min": worked or None}, ts=now)
+        return self.ledger.record("task.completed", actor, {
+            "task": task_id, "session_min": session, "actual_min": worked or None}, ts=now, cause=cause)
 
-    def snooze(self, task_id: int, minutes: int, now: datetime) -> int:
-        return self.ledger.record("task.snoozed", "user", {"task": task_id, "minutes": minutes}, ts=now)
+    def snooze(self, task_id: int, minutes: int, now: datetime, *,
+               actor: str = "user", cause: int | None = None) -> int:
+        return self.ledger.record("task.snoozed", actor, {"task": task_id, "minutes": minutes},
+                                  ts=now, cause=cause)
 
-    def drop(self, task_id: int, now: datetime) -> int:
-        return self.ledger.record("task.dropped", "user", {"task": task_id}, ts=now)
+    def drop(self, task_id: int, now: datetime, *, actor: str = "user", cause: int | None = None) -> int:
+        return self.ledger.record("task.dropped", actor, {"task": task_id}, ts=now, cause=cause)
 
-    def breadcrumb(self, task_id: int, text: str, now: datetime) -> int:
-        return self.ledger.record("task.breadcrumb", "user", {"task": task_id, "text": text}, ts=now)
+    def breadcrumb(self, task_id: int, text: str, now: datetime, *,
+                   actor: str = "user", cause: int | None = None) -> int:
+        return self.ledger.record("task.breadcrumb", actor, {"task": task_id, "text": text},
+                                  ts=now, cause=cause)
 
-    def reschedule(self, task_id: int, due: datetime | None, now: datetime, reason: str = "") -> int:
-        return self.ledger.record("task.rescheduled", "focus", {
+    def reschedule(self, task_id: int, due: datetime | None, now: datetime, reason: str = "", *,
+                   actor: str = "focus", cause: int | None = None) -> int:
+        return self.ledger.record("task.rescheduled", actor, {
             "task": task_id, "due": due.isoformat(timespec="seconds") if due else None,
-            "reason": reason}, ts=now)
+            "reason": reason}, ts=now, cause=cause)
 
 
 def _human(minutes: float) -> str:

@@ -87,11 +87,13 @@ class Planner:
             freed += s.minutes
         return out
 
-    def move_to_tomorrow(self, task_id: int, now: datetime) -> datetime:
+    def move_to_tomorrow(self, task_id: int, now: datetime, *, actor: str = "focus",
+                         cause: int | None = None) -> datetime:
         t = self.focus.ledger.one("SELECT * FROM tasks WHERE id=?", task_id)
         old = datetime.fromisoformat(t["due"]) if t and t["due"] else now
         new = old + timedelta(days=1)
         if new.date() <= now.date():
             new = (now + timedelta(days=1)).replace(hour=old.hour, minute=old.minute)
-        self.focus.reschedule(task_id, new, now, reason="today was full; you chose to move it")
+        self.focus.reschedule(task_id, new, now, reason="today was full; you chose to move it",
+                              actor=actor, cause=cause)
         return new

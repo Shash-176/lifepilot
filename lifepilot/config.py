@@ -66,6 +66,11 @@ class Settings:
     use_activitywatch: bool = True
     piper_model: str = ""              # path to a Piper voice for the voice-note rung
 
+    # Server (python -m lifepilot serve)
+    api_token: str = ""                # bearer token every API client must send
+    host: str = "127.0.0.1"            # 0.0.0.0 inside Docker; keep it private (see docs/deploy.md)
+    port: int = 8080
+
     @classmethod
     def from_env(cls, env_file: str | Path = ".env") -> "Settings":
         _load_dotenv(Path(env_file))
@@ -92,6 +97,9 @@ class Settings:
         s.activitywatch_url = e("ACTIVITYWATCH_URL", s.activitywatch_url)
         s.use_activitywatch = _bool(e("USE_ACTIVITYWATCH"), s.use_activitywatch)
         s.piper_model = e("PIPER_MODEL", s.piper_model)
+        s.api_token = e("LIFEPILOT_API_TOKEN", s.api_token)
+        s.host = e("LIFEPILOT_HOST", s.host)
+        s.port = int(e("LIFEPILOT_PORT", s.port))
         return s
 
     def in_quiet_hours(self, t: time) -> bool:

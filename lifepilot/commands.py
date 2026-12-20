@@ -1,0 +1,399 @@
+"""Typed commands: the one way anything outside the core changes your life.
+
+Telegram buttons, the HTTP API, the Android app and (from v0.4) the voice concierge
+all change the ledger through these commands. Each one:
+
+* has a name, a plain-words description and a JSON schema for its arguments, so a
+  language model can call it as a tool (`Commands.schemas()`);
+* is recorded first as a `command.received` event with who asked, through which door,
+  and the words that led to it. Every event the command writes points back to that
+  event as its `cause`, so "why did my deadline move?" leads back to what you said;
+* returns a short `Result` that a person can hear or read.
+
+Destructive commands (dropping a task) refuse to run until they are called again with
+`confirm: true`, so a misheard word can't throw work away.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, Callable
+
+from .agents.focus import _human
+from .agents.money import rupees
+from .router.rules import parse_due
+from .router.schema import CATEGORIES, Item
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .core import LifePilot
+
+
+class CommandError(ValueError):
+    """Bad command name or arguments. The message is safe to show or say."""
+
+
+@dataclass
+class Result:
+    ok: bool
+    message: str                                      # one or two sentences a person can hear
+    data: dict[str, Any] = field(default_factory=dict)
+    events: list[int] = field(default_factory=list)   # ledger events this command wrote
+    needs_confirmation: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"ok": self.ok, "message": self.message, "data": self.data,
+                "events": self.events, "needs_confirmation": self.needs_confirmation}
+
+
+@dataclass
+class Spec:
+    name: str
+    description: str
+    params: dict[str, dict]
+    required: list[str]
+    fn: Callable[..., Result]
+    writes: bool = True
+    destructive: bool = False
+
+    def schema(self) -> dict[str, Any]:
+        """Tool definition in the shape most model APIs accept."""
+        return {"name": self.name, "description": self.description,
+                "input_schema": {"type": "object", "properties": self.params,
+                                 "required": self.required, "additionalProperties": False}}
+
+
+_TASK_ID = {"type": "integer", "description": "Task number, as shown in the task list"}
+_PY = {"integer": int, "number": (int, float), "string": str, "boolean": bool}
+
+
+class Commands:
+    def __init__(self, lp: "LifePilot"):
+        self.lp = lp
+        self.specs: dict[str, Spec] = {s.name: s for s in self._specs()}
+
+    # ------------------------------------------------------------- public
+    def schemas(self) -> list[dict[str, Any]]:
+        return [s.schema() for s in self.specs.values()]
+
+    def run(self, name: str, args: dict[str, Any] | None = None, *, actor: str = "user",
+            source: str = "api", utterance: str | None = None, now: datetime | None = None) -> Result:
+        spec = self.specs.get(name)
+        if spec is None:
+            raise CommandError(f"unknown command {name!r}")
+        args = self._validate(spec, dict(args or {}))
+        now = now or self.lp.now()
+        if spec.destructive and not args.pop("confirm", False):
+            return Result(False, self._confirm_prompt(spec, args), needs_confirmation=True)
+        args.pop("confirm", None)
+        if not spec.writes:
+            return spec.fn(args, now=now, actor=actor, cause=None)
+        before = self._last_event_id()
+        cause = self.lp.ledger.record("command.received", actor, {
+            "command": name, "args": args, "source": source, "utterance": utterance}, ts=now)
+        res = spec.fn(args, now=now, actor=actor, cause=cause)
+        res.events = [r["id"] for r in self.lp.ledger.query("SELECT id FROM events WHERE id>? ORDER BY id", before)]
+        return res
+
+    # --------------------------------------------------------- validation
+    @staticmethod
+    def _validate(spec: Spec, args: dict[str, Any]) -> dict[str, Any]:
+        unknown = set(args) - set(spec.params)
+        if unknown:
+            raise CommandError(f"{spec.name} doesn't take {', '.join(sorted(unknown))}")
+        for key in spec.required:
+            if args.get(key) in (None, ""):
+                raise CommandError(f"{spec.name} needs {key}")
+        for key, value in list(args.items()):
+            if value is None:
+                del args[key]
+                continue
+            sch = spec.params[key]
+            want = _PY[sch["type"]]
+            if sch["type"] in ("integer", "number") and isinstance(value, bool):
+                raise CommandError(f"{key} should be a number")
+            if sch["type"] == "integer" and isinstance(value, str) and value.strip().lstrip("-").isdigit():
+                value = args[key] = int(value)
+            if not isinstance(value, want):
+                raise CommandError(f"{key} should be a {sch['type']}")
+            if "enum" in sch and value not in sch["enum"]:
+                raise CommandError(f"{key} should be one of {', '.join(map(str, sch['enum']))}")
+            if sch["type"] in ("integer", "number") and value < sch.get("minimum", float("-inf")):
+                raise CommandError(f"{key} should be at least {sch['minimum']}")
+        return args
+
+    def _confirm_prompt(self, spec: Spec, args: dict[str, Any]) -> str:
+        if spec.name == "drop_task":
+            t = self._task(args["task_id"])
+            return f"Drop “{t['title']}” for good? Say yes to confirm."
+        return f"{spec.name} can't be undone easily. Confirm to go ahead."
+
+    # ------------------------------------------------------------ helpers
+    def _last_event_id(self) -> int:
+        row = self.lp.ledger.one("SELECT COALESCE(MAX(id), 0) AS m FROM events")
+        return row["m"]
+
+    def _task(self, task_id: int, *, open_only: bool = True):
+        t = self.lp.ledger.one("SELECT * FROM tasks WHERE id=?", task_id)
+        if t is None or (open_only and t["status"] != "open"):
+            raise CommandError(f"there's no open task #{task_id}")
+        return t
+
+    def _running_or(self, task_id: int | None):
+        if task_id is not None:
+            return self._task(task_id)
+        t = self.lp.focus.active()
+        if t is None:
+            raise CommandError("nothing is running right now; say which task")
+        return t
+
+    def _when(self, value: str, now: datetime) -> datetime:
+        """ISO 8601 (from apps and models) or plain words like "tomorrow 5pm" (from people)."""
+        try:
+            dt = datetime.fromisoformat(value)
+            return dt if dt.tzinfo else dt.replace(tzinfo=self.lp.s.timezone)
+        except ValueError:
+            pass
+        due, _, _ = parse_due(value, now)
+        if due is None:
+            raise CommandError(f"I couldn't tell when “{value}” is")
+        return due
+
+    @staticmethod
+    def _say(dt: datetime, now: datetime) -> str:
+        clock = dt.strftime("%I:%M %p").lstrip("0").lower()
+        if dt.date() == now.date():
+            return f"today {clock}"
+        if dt.date() == (now + timedelta(days=1)).date():
+            return f"tomorrow {clock}"
+        return dt.strftime("%a %d %b ") + clock
+
+    # ----------------------------------------------------------- commands
+    def _specs(self) -> list[Spec]:
+        return [
+            Spec("add_task", "Add a task. Use this when the person mentions something they need to do.",
+                 {"title": {"type": "string", "description": "Short imperative title"},
+                  "due": {"type": "string", "description": "When it's due: ISO 8601, or words like 'tomorrow 5pm'"},
+                  "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+                  "est_min": {"type": "integer", "minimum": 1, "description": "Estimated minutes"}},
+                 ["title"], self._add_task),
+            Spec("start_task", "Start a timebox on a task. Without task_id, starts the next best task.",
+                 {"task_id": _TASK_ID,
+                  "timebox_min": {"type": "integer", "minimum": 1, "description": "Minutes; default from track record"}},
+                 [], self._start_task),
+            Spec("pause_task", "Pause the running task, optionally leaving a note on where they stopped.",
+                 {"task_id": _TASK_ID, "breadcrumb": {"type": "string", "description": "Where they stopped"}},
+                 [], self._pause_task),
+            Spec("extend_timebox", "Give the running task more time, on purpose.",
+                 {"minutes": {"type": "integer", "minimum": 1}, "task_id": _TASK_ID},
+                 ["minutes"], self._extend),
+            Spec("complete_task", "Mark a task done. Without task_id, completes the running task.",
+                 {"task_id": _TASK_ID}, [], self._complete),
+            Spec("snooze_task", "Snooze a reminder about a task for some minutes. Snoozes are counted.",
+                 {"task_id": _TASK_ID, "minutes": {"type": "integer", "minimum": 1}},
+                 ["task_id", "minutes"], self._snooze),
+            Spec("move_task", "Change when a task is due, e.g. move it to tomorrow.",
+                 {"task_id": _TASK_ID,
+                  "due": {"type": "string", "description": "New due time: ISO 8601 or words like 'tomorrow 9am'"},
+                  "reason": {"type": "string"}},
+                 ["task_id", "due"], self._move),
+            Spec("drop_task", "Drop a task for good. Needs confirm: true after the person says yes.",
+                 {"task_id": _TASK_ID, "confirm": {"type": "boolean"}},
+                 ["task_id"], self._drop, destructive=True),
+            Spec("leave_breadcrumb", "Save a note on where the person stopped on a task.",
+                 {"task_id": _TASK_ID, "text": {"type": "string"}}, ["text"], self._breadcrumb),
+            Spec("log_payment", "Log a payment the person already made. Nothing here moves money.",
+                 {"amount_rupees": {"type": "number", "minimum": 0.01},
+                  "merchant": {"type": "string", "description": "Shop, app or person paid"},
+                  "category": {"type": "string", "enum": CATEGORIES},
+                  "upi_ref": {"type": "string", "description": "UPI reference number, used to skip duplicates"},
+                  "note": {"type": "string"}},
+                 ["amount_rupees"], self._log_payment),
+            Spec("label_payment", "Set the category of a logged payment. The merchant is remembered.",
+                 {"txn_id": {"type": "integer"}, "category": {"type": "string", "enum": CATEGORIES}},
+                 ["txn_id", "category"], self._label_payment),
+            Spec("capture_idea", "Save an idea word for word.",
+                 {"text": {"type": "string", "description": "The person's exact words"}},
+                 ["text"], self._capture_idea),
+            Spec("capture", "Route a whole brain dump into tasks, payments, ideas and notes.",
+                 {"text": {"type": "string"}}, ["text"], self._capture),
+            Spec("schedule_followup", "Check back with the person later about something agreed.",
+                 {"about": {"type": "string", "description": "What to check on, in plain words"},
+                  "in_minutes": {"type": "integer", "minimum": 1},
+                  "at": {"type": "string", "description": "ISO 8601 or words like '6pm'"},
+                  "task_id": _TASK_ID},
+                 ["about"], self._followup),
+            Spec("what_now", "The one task to do next, and why.", {}, [], self._what_now, writes=False),
+            Spec("list_tasks", "Open tasks, best first.", {}, [], self._list_tasks, writes=False),
+            Spec("plan_today", "Today's plan: what fits before the end of the day and what doesn't.",
+                 {}, [], self._plan_today, writes=False),
+            Spec("money_summary", "Spending summary for today, this week or this month.",
+                 {"period": {"type": "string", "enum": ["today", "week", "month"]}},
+                 [], self._money_summary, writes=False),
+        ]
+
+    def _add_task(self, a, *, now, actor, cause) -> Result:
+        from .router.rules import task_kind
+        due = self._when(a["due"], now) if a.get("due") else None
+        title = a["title"].strip()
+        eid = self.lp.ledger.record("task.created", "focus", {
+            "title": title, "priority": a.get("priority", "medium"),
+            "due": due.isoformat(timespec="seconds") if due else None,
+            "due_label": self._say(due, now) if due else None, "est_min": a.get("est_min", 30),
+            "kind": task_kind(title), "reason": f"added by {actor}", "raw": title}, ts=now, cause=cause)
+        when = f", due {self._say(due, now)}" if due else ""
+        return Result(True, f"Added “{title}”{when}.", {"task_id": eid})
+
+    def _start_task(self, a, *, now, actor, cause) -> Result:
+        tid = a.get("task_id")
+        if tid is None:
+            nb = self.lp.focus.next_best(now)
+            if nb is None:
+                raise CommandError("there's nothing open to start")
+            tid = nb.task_id
+        t = self._task(tid)
+        self.lp.focus.start(tid, now, timebox_min=a.get("timebox_min"), actor=actor, cause=cause)
+        t = self._task(tid)
+        crumb = f" Last time you stopped at: {t['breadcrumb']}." if t["breadcrumb"] else ""
+        return Result(True, f"Started “{t['title']}” with a {t['timebox_min']} minute timebox.{crumb}",
+                      {"task_id": tid, "timebox_min": t["timebox_min"]})
+
+    def _pause_task(self, a, *, now, actor, cause) -> Result:
+        t = self._running_or(a.get("task_id"))
+        if not t["started"]:
+            raise CommandError(f"“{t['title']}” isn't running")
+        mins = self.lp.focus.session_minutes(t, now)
+        self.lp.focus.pause(t["id"], now, breadcrumb=a.get("breadcrumb"), actor=actor, cause=cause)
+        return Result(True, f"Paused “{t['title']}” after {mins} min.", {"task_id": t["id"], "session_min": mins})
+
+    def _extend(self, a, *, now, actor, cause) -> Result:
+        t = self._running_or(a.get("task_id"))
+        if not t["started"]:
+            raise CommandError(f"“{t['title']}” isn't running")
+        self.lp.focus.extend(t["id"], a["minutes"], now, actor=actor, cause=cause)
+        t = self._task(t["id"])
+        left = t["timebox_min"] - self.lp.focus.session_minutes(t, now)
+        return Result(True, f"OK, {a['minutes']} more minutes on “{t['title']}”. "
+                            f"About {max(left, 0)} min left in this timebox.",
+                      {"task_id": t["id"], "timebox_min": t["timebox_min"]})
+
+    def _complete(self, a, *, now, actor, cause) -> Result:
+        t = self._running_or(a.get("task_id"))
+        self.lp.focus.complete(t["id"], now, actor=actor, cause=cause)
+        nb = self.lp.focus.next_best(now)
+        nxt = f" Next up: “{nb.title}”." if nb else " That's everything open."
+        return Result(True, f"Done: “{t['title']}”.{nxt}", {"task_id": t["id"]})
+
+    def _snooze(self, a, *, now, actor, cause) -> Result:
+        t = self._task(a["task_id"])
+        self.lp.focus.snooze(t["id"], a["minutes"], now, actor=actor, cause=cause)
+        n = t["snoozes"] + 1
+        nag = " That's the third snooze. What's in the way?" if n >= 3 else ""
+        return Result(True, f"Snoozed “{t['title']}” for {_human(a['minutes'])}.{nag}",
+                      {"task_id": t["id"], "snoozes": n})
+
+    def _move(self, a, *, now, actor, cause) -> Result:
+        t = self._task(a["task_id"])
+        due = self._when(a["due"], now)
+        self.lp.focus.reschedule(t["id"], due, now, reason=a.get("reason") or f"moved by {actor}",
+                                 actor=actor, cause=cause)
+        return Result(True, f"Moved “{t['title']}” to {self._say(due, now)}.",
+                      {"task_id": t["id"], "due": due.isoformat(timespec="seconds")})
+
+    def _drop(self, a, *, now, actor, cause) -> Result:
+        t = self._task(a["task_id"])
+        self.lp.focus.drop(t["id"], now, actor=actor, cause=cause)
+        return Result(True, f"Dropped “{t['title']}”.", {"task_id": t["id"]})
+
+    def _breadcrumb(self, a, *, now, actor, cause) -> Result:
+        t = self._running_or(a.get("task_id"))
+        self.lp.focus.breadcrumb(t["id"], a["text"], now, actor=actor, cause=cause)
+        return Result(True, f"Saved where you stopped on “{t['title']}”.", {"task_id": t["id"]})
+
+    def _log_payment(self, a, *, now, actor, cause) -> Result:
+        from .router.rules import categorise
+        merchant = a.get("merchant")
+        category, conf, why = a.get("category"), 1.0, "category given"
+        if category is None:
+            category, conf, why = categorise(a.get("note") or merchant or "", merchant,
+                                             self.lp.ledger.merchant_category)
+        item = Item("money", a.get("note") or f"paid {a['amount_rupees']} to {merchant or 'someone'}",
+                    amount_paise=round(a["amount_rupees"] * 100), merchant=merchant,
+                    category=category, confidence=conf, reasons=[why])
+        eid, new = self.lp.money.log(item, now, source=f"command:{actor}", upi_ref=a.get("upi_ref"), cause=cause)
+        amount = rupees(item.amount_paise)
+        if not new:
+            return Result(True, f"{amount} was already logged, so I skipped the duplicate.", {"duplicate": True})
+        label = category if category and conf >= 0.6 else "needs a label"
+        return Result(True, f"Logged {amount}{' to ' + merchant if merchant else ''} · {label}.",
+                      {"txn_id": eid, "category": category})
+
+    def _label_payment(self, a, *, now, actor, cause) -> Result:
+        t = self.lp.ledger.one("SELECT * FROM transactions WHERE id=?", a["txn_id"])
+        if t is None:
+            raise CommandError(f"there's no payment #{a['txn_id']}")
+        self.lp.money.label(t["id"], a["category"], now, actor=actor, cause=cause)
+        who = f" I'll remember {t['merchant']}." if t["merchant"] else ""
+        return Result(True, f"Labelled {rupees(t['amount_paise'])} as {a['category']}.{who}", {"txn_id": t["id"]})
+
+    def _capture_idea(self, a, *, now, actor, cause) -> Result:
+        related = self.lp.muse.related(a["text"])
+        eid = self.lp.muse.capture(a["text"], now, source=f"command:{actor}", cause=cause)
+        extra = ""
+        if related:
+            when = datetime.fromisoformat(related[0][1]["created"]).strftime("%d %b")
+            extra = f" It connects to an idea from {when}."
+        return Result(True, f"Saved your idea word for word.{extra}", {"idea_id": eid})
+
+    def _capture(self, a, *, now, actor, cause) -> Result:
+        from .core import describe
+        res = self.lp.capture(a["text"], source=f"command:{actor}", now=now, cause=cause)
+        lines = [describe(c).split("\n")[0] for c in res.captured]
+        return Result(True, " ".join(lines) or "Nothing to capture.",
+                      {"items": [{"kind": c.item.kind, "id": c.id, "new": c.is_new} for c in res.captured],
+                       "router": res.backend})
+
+    def _followup(self, a, *, now, actor, cause) -> Result:
+        if a.get("at"):
+            due = self._when(a["at"], now)
+        else:
+            due = now + timedelta(minutes=a.get("in_minutes", 30))
+        if due <= now:
+            raise CommandError("a follow-up has to be in the future")
+        task = a.get("task_id")
+        if task is not None:
+            self._task(task)
+        eid = self.lp.ledger.record("followup.scheduled", "chief", {
+            "about": a["about"], "task": task, "due": due.isoformat(timespec="seconds")}, ts=now, cause=cause)
+        return Result(True, f"I'll check back {self._say(due, now)} about {a['about']}.", {"followup_id": eid})
+
+    # ---- read-only
+    def _what_now(self, a, *, now, actor, cause) -> Result:
+        nb = self.lp.focus.next_best(now)
+        if nb is None:
+            return Result(True, "Nothing open. Enjoy it.")
+        return Result(True, f"Next: “{nb.title}” ({nb.reason}).", {"task_id": nb.task_id, "reason": nb.reason})
+
+    def _list_tasks(self, a, *, now, actor, cause) -> Result:
+        ranked = self.lp.focus.ranked(now)
+        items = [{"task_id": s.task_id, "title": s.title, "reason": s.reason} for s in ranked]
+        msg = "; ".join(f"#{s.task_id} {s.title}" for s in ranked[:5]) or "Nothing open."
+        return Result(True, msg, {"tasks": items})
+
+    def _plan_today(self, a, *, now, actor, cause) -> Result:
+        plan = self.lp.planner.plan(now)
+        slots = [{"task_id": s.task_id, "title": s.title, "start": s.start.isoformat(timespec="minutes"),
+                  "minutes": s.minutes, "due_today": s.must, "fits": s.fits} for s in plan.slots]
+        msg = f"{plan.free_min} min left today, {plan.must_min} min of work due today."
+        if plan.over_by:
+            msg += f" Over by {plan.over_by} min; I'd move " + ", ".join(f"“{s.title}”" for s in plan.proposal) + "."
+        return Result(True, msg, {"slots": slots, "free_min": plan.free_min, "must_min": plan.must_min,
+                                  "over_by": plan.over_by, "move": [s.task_id for s in plan.proposal]})
+
+    def _money_summary(self, a, *, now, actor, cause) -> Result:
+        period = a.get("period", "today")
+        start, end = self.lp.money.period(period, now)
+        summ = self.lp.money.summary(start, end)
+        top = ", ".join(f"{c} {rupees(v)}" for c, v in list(summ["by_category"].items())[:3])
+        word = {"today": "today", "week": "this week", "month": "this month"}[period]
+        msg = f"{rupees(summ['total_paise'])} {word} across {summ['count']} payments" + (f": {top}." if top else ".")
+        return Result(True, msg, summ)

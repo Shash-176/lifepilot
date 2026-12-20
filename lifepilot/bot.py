@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, time
+from datetime import datetime
 from pathlib import Path
 
 from telegram import ForceReply, InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb, Update
@@ -15,6 +15,7 @@ from .agents.money import rupees
 from .config import Settings
 from .core import LifePilot, describe
 from .router.schema import CATEGORIES
+from .scheduler import Notice, Scheduler
 from .speech import speak
 
 log = logging.getLogger(__name__)
@@ -483,48 +484,60 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 # --------------------------------------------------------------------- jobs
-async def job_check(ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    lp = _lp(ctx)
-    chat_id = ctx.job.chat_id
-    for d in lp.check():
-        if lp.s.shadow_mode:
-            continue  # recorded as a prediction; you grade it in the debrief
-        await ctx.bot.send_message(
-            chat_id, f"{d.message}\nwhy: {d.reason}",
-            reply_markup=_task_buttons(d.task_id),
-            disable_notification=(d.rung == "silent note"))
+class TelegramNotifier:
+    """Delivers the scheduler's notices as Telegram messages, with buttons."""
 
+    def __init__(self, app: Application, chat_id: int):
+        self.app, self.chat_id = app, chat_id
 
-async def job_tether(ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Runs every minute while a timebox is going."""
-    lp = _lp(ctx)
-    n = lp.tick()
-    if not n:
-        return
-    chat_id = ctx.job.chat_id
-    text = f"{n.message}\nwhy: {n.reason}"
-    markup = _running_buttons(n.task_id, n.waiting_id if n.rung in ("voice note", "call-style ring") else None)
-    if n.rung == "voice note":
-        audio = await asyncio.to_thread(speak, n.message.lstrip("🔊 "), lp.s.piper_model)
-        if audio:
-            path, is_voice = audio
-            with open(path, "rb") as fh:
-                if is_voice:
-                    await ctx.bot.send_voice(chat_id, fh, caption=f"why: {n.reason}", reply_markup=markup)
-                else:
-                    await ctx.bot.send_audio(chat_id, fh, caption=f"why: {n.reason}", reply_markup=markup)
+    async def deliver(self, n: Notice) -> None:
+        bot, chat_id = self.app.bot, self.chat_id
+        lp: LifePilot = self.app.bot_data["lp"]
+        if n.kind == "debrief":
+            await bot.send_message(chat_id, n.text)
+            if lp.money.needs_label():
+                await _send_next_label(chat_id, _Ctx(self.app))
             return
-    if n.rung == "call-style ring":
-        # Telegram can't show an incoming-call screen; Phase 5's Android app will.
-        # Until then: three loud pings in a row are hard to sleep through.
-        for _ in range(2):
-            await ctx.bot.send_message(chat_id, "📞📞📞")
-            await asyncio.sleep(2)
-    await ctx.bot.send_message(chat_id, text, reply_markup=markup)
+        text = f"{n.text}\nwhy: {n.reason}" if n.reason else n.text
+        if n.kind == "chief":
+            await bot.send_message(chat_id, text, reply_markup=_task_buttons(n.task_id) if n.task_id else None,
+                                   disable_notification=(n.rung == "silent note"))
+            return
+        if n.kind == "followup":
+            await bot.send_message(chat_id, f"🔁 {text}",
+                                   reply_markup=_task_buttons(n.task_id) if n.task_id else None)
+            return
+        # tether
+        markup = _running_buttons(n.task_id, n.switch_to if n.rung in ("voice note", "call-style ring") else None)
+        if n.rung == "voice note":
+            audio = await asyncio.to_thread(speak, n.text.lstrip("🔊 "), lp.s.piper_model)
+            if audio:
+                path, is_voice = audio
+                with open(path, "rb") as fh:
+                    send = bot.send_voice if is_voice else bot.send_audio
+                    await send(chat_id, fh, caption=f"why: {n.reason}", reply_markup=markup)
+                return
+        if n.rung == "call-style ring":
+            # Telegram can't show an incoming-call screen; the Android app (v0.4) will.
+            for _ in range(2):
+                await bot.send_message(chat_id, "📞📞📞")
+                await asyncio.sleep(2)
+        await bot.send_message(chat_id, text, reply_markup=markup)
 
 
-async def job_debrief(ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    await _send_debrief(ctx.job.chat_id, ctx)
+class _Ctx:
+    """Just enough of a handler context for helpers that expect one."""
+
+    def __init__(self, app: Application):
+        self.application, self.bot = app, app.bot
+
+
+async def job_heartbeat(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Once a minute: tether, chief check-ins, follow-ups and the debrief, all from the scheduler."""
+    sched: Scheduler = ctx.application.bot_data["scheduler"]
+    notifier = TelegramNotifier(ctx.application, ctx.job.chat_id)
+    for n in sched.due():
+        await notifier.deliver(n)
 
 
 async def _send_debrief(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -535,11 +548,13 @@ async def _send_debrief(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 # --------------------------------------------------------------------- main
-def build_app(settings: Settings) -> Application:
+def build_app(settings: Settings, *, lp: LifePilot | None = None, jobs: bool = True) -> Application:
+    """`jobs=False` when the API server owns the heartbeat and only wants the Telegram door."""
     if not settings.telegram_token:
         raise SystemExit("Set TELEGRAM_BOT_TOKEN in .env (get one from @BotFather). See README.")
     app = Application.builder().token(settings.telegram_token).build()
-    app.bot_data["lp"] = LifePilot(settings)
+    app.bot_data["lp"] = lp or LifePilot(settings)
+    app.bot_data["scheduler"] = Scheduler(app.bot_data["lp"])
 
     if settings.telegram_user_id is None:
         async def whoami(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -561,13 +576,9 @@ def build_app(settings: Settings) -> Application:
     app.add_handler(MessageHandler(me & filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_button))  # buttons only appear in your own chat
 
-    tz = settings.timezone
-    chat = settings.telegram_user_id  # a private chat's id is the user's id
-    app.job_queue.run_daily(job_debrief, time=time(settings.debrief_time.hour, settings.debrief_time.minute, tzinfo=tz),
-                            chat_id=chat, name="debrief")
-    app.job_queue.run_repeating(job_check, interval=settings.check_every_min * 60, first=30,
-                                chat_id=chat, name="chief-check")
-    app.job_queue.run_repeating(job_tether, interval=60, first=15, chat_id=chat, name="tether")
+    if jobs:
+        chat = settings.telegram_user_id  # a private chat's id is the user's id
+        app.job_queue.run_repeating(job_heartbeat, interval=60, first=15, chat_id=chat, name="heartbeat")
     return app
 
 

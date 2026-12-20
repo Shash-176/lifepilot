@@ -1,0 +1,20 @@
+# docker compose up -d   ·   docker compose logs -f   ·   see docs/deploy.md
+services:
+  lifepilot:
+    build: .
+    image: lifepilot:0.3.0
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      LIFEPILOT_HOST: 0.0.0.0
+      LIFEPILOT_DB: /data/lifepilot.db
+      USE_ACTIVITYWATCH: "false"
+    volumes:
+      - lifepilot-data:/data
+    ports:
+      # Only reachable from the machine itself. Reach it from your phone through
+      # Tailscale (recommended) or a Cloudflare Tunnel, never an open port.
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  lifepilot-data:
