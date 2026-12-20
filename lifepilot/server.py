@@ -95,6 +95,12 @@ class AnswerIn(BaseModel):
     answer: str = Field(pattern="^(allow_once|always|deny)$")
 
 
+class ChatIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    channel: str = Field(default="main", pattern="^[a-z]{1,20}$")
+    door: str = Field(default="web", pattern="^[a-z0-9_-]{1,20}$")   # web, app, desktop…
+
+
 class CommandIn(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     utterance: str | None = Field(default=None, max_length=4000)  # the words that led to it
@@ -402,7 +408,41 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except CommandError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        words = {"allow_once": "Yes, this once.", "always": "Yes, and from now on.", "deny": "No."}[body.answer]
+        mine = lp.conversation.post("you", words, source="web", meta={"approval": approval_id})
+        if res is not None:
+            lp.conversation.post("assistant", res.message, source="web", meta={"approval": approval_id}, cause=mine)
         return res.as_dict()
+
+    # ------------------------------------------------------------ the conversation
+    @app.post("/v1/chat", dependencies=[Depends(auth)])
+    async def chat(body: ChatIn) -> dict:
+        """Say something to LifePilot. Returns the new thread entries: yours, then the answer."""
+        if not body.text.strip():
+            raise HTTPException(status_code=422, detail="say something")
+        return await lp.conversation.reply(body.text.strip(), channel=body.channel, door=body.door)
+
+    @app.get("/v1/chat", dependencies=[Depends(auth)])
+    async def chat_info() -> dict:
+        """Which model answers, if any."""
+        from .chatmodels import provider_for
+        m = lp.conversation.model
+        return {"provider": m.provider if m else None, "model": m.model if m else None,
+                "configured": provider_for(lp.s)}
+
+    @app.get("/v1/thread", dependencies=[Depends(auth)])
+    async def thread(channel: str = "main", before: int | None = None, after: int | None = None,
+                     limit: int = 50) -> list[dict]:
+        """The conversation, oldest first: chat, notices, approvals and call summaries."""
+        return lp.conversation.thread(channel=channel, before=before, after=after, limit=min(max(limit, 1), 200))
+
+    @app.get("/v1/search", dependencies=[Depends(auth)])
+    async def search(q: str, limit: int = 20) -> list[dict]:
+        return lp.ledger.search(q, limit=min(max(limit, 1), 100))
+
+    @app.get("/chat", response_class=HTMLResponse, include_in_schema=False)
+    async def chat_page() -> str:
+        return resources.files("lifepilot.static").joinpath("chat.html").read_text(encoding="utf-8")
 
     @app.get("/v1/uptime", dependencies=[Depends(auth)])
     async def uptime_report(days: int = 7) -> dict:

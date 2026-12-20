@@ -8,6 +8,7 @@ explanations, undo and cross-agent insights cheap.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -133,6 +134,17 @@ CREATE TABLE IF NOT EXISTS approvals (
     created TEXT NOT NULL,
     resolved TEXT
 );
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY,          -- = id of the event that put it in the thread
+    ts TEXT NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'main',
+    role TEXT NOT NULL,              -- you | assistant
+    kind TEXT NOT NULL,              -- chat | notice | call | approval
+    text TEXT NOT NULL,
+    source TEXT,                     -- which door: web, telegram, app, or what sent it (tether, chief, call id)
+    meta TEXT                        -- JSON: tools used, a question waiting for a yes, call or approval id
+);
+CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, id);
 CREATE TABLE IF NOT EXISTS predictions (
     id INTEGER PRIMARY KEY,
     agent TEXT NOT NULL,
@@ -145,9 +157,22 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 """
 
-PROJECTION_VERSION = 5  # bump when PROJECTIONS change; old views are rebuilt from the ledger
+PROJECTION_VERSION = 6  # bump when PROJECTIONS change; old views are rebuilt from the ledger
 
-PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "devices", "calls", "rules", "approvals", "predictions")
+PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "devices", "calls",
+                     "rules", "approvals", "predictions", "messages", "messages_fts")
+
+# Full-text search over the conversation. Marks (M*) count as letters so Hindi words stay whole.
+FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, "
+       "tokenize = \"unicode61 categories 'L* N* Co M*'\")")
+FTS_PLAIN = "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text)"
+
+_WORDS = re.compile(r"[^\w\u0900-\u0DFF]+")  # keep Indic letters and marks together
+
+
+def words(text: str) -> list[str]:
+    """Search words in a query, in order, without punctuation."""
+    return [w for w in _WORDS.split(text.lower()) if w]
 
 
 @dataclass
@@ -173,11 +198,24 @@ class Ledger:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
         self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        self.fts = True
         row = self.db.execute("SELECT value FROM meta WHERE key='projection_version'").fetchone()
         if row is None or int(row[0]) != PROJECTION_VERSION:
             self.rebuild()
         else:
             self.db.executescript(PROJECTIONS)
+            self._create_fts()
+
+    def _create_fts(self) -> None:
+        """Create the search index. A Python whose SQLite lacks FTS5 falls back to LIKE searches."""
+        for sql in (FTS, FTS_PLAIN):
+            try:
+                self.db.execute(sql)
+                self.fts = True
+                return
+            except sqlite3.OperationalError:
+                continue
+        self.fts = False
 
     # ------------------------------------------------------------------ write
     def record(self, type: str, actor: str, payload: dict[str, Any], *,
@@ -254,6 +292,8 @@ class Ledger:
               "VALUES (?,?,?,?,?,?,?,?,?)", (ev.id, p["command"], json.dumps(p.get("args", {})), p["actor"],
                                              p.get("source"), p.get("utterance"), p["summary"],
                                              p.get("recommendation"), ev.ts))
+            self._message(ev, "assistant", "approval", f"I need your OK first: {p['summary']}.",
+                          source=p.get("source"), meta={"approval": ev.id, "recommendation": p.get("recommendation")})
         elif t == "approval.resolved":
             x("UPDATE approvals SET status=?, resolved=? WHERE id=?", (p["status"], ev.ts, p["approval"]))
         elif t == "followup.scheduled":
@@ -281,8 +321,22 @@ class Ledger:
         elif t == "call.ended":
             x("UPDATE calls SET status='ended', ended=?, duration_s=? WHERE id=?",
               (ev.ts, p.get("duration_s"), p["call"]))
+            call = x("SELECT reason, answered FROM calls WHERE id=?", (p["call"],)).fetchone()
+            lines = [f"{'You' if m.get('role') == 'user' else 'LifePilot'}: {m.get('text', '')}"
+                     for m in p.get("transcript") or [] if m.get("text")]
+            if lines or (call and call["answered"]):
+                mins = round((p.get("duration_s") or 0) / 60)
+                head = f"📞 Call, {mins} min" + (f": {call['reason']}" if call and call["reason"] else "")
+                self._message(ev, "assistant", "call", "\n".join([head] + lines), source=f"call:{p['call']}",
+                              meta={"call": p["call"], "duration_s": p.get("duration_s")})
         elif t == "call.rated":
             x("UPDATE calls SET rating=? WHERE id=?", (int(p["rating"]), p["call"]))
+        elif t == "message.posted":
+            self._message(ev, p.get("role", "you"), "chat", p["text"], channel=p.get("channel", "main"),
+                          source=p.get("source"), meta=p.get("meta"))
+        elif t == "notice.sent":
+            self._message(ev, "assistant", "notice", p["text"], source=p.get("kind"),
+                          meta={k: p[k] for k in ("rung", "reason", "task_id") if p.get(k) is not None})
         elif t == "prediction.made":
             x("INSERT INTO predictions(id,agent,subject,action,reason,created) VALUES (?,?,?,?,?,?)",
               (ev.id, p["agent"], p.get("subject"), p["action"], p["reason"], ev.ts))
@@ -291,12 +345,22 @@ class Ledger:
               (int(p["grade"]), ev.ts, p["prediction"]))
         # Unknown types (capture.received, txn.duplicate, ...) are history only.
 
+    def _message(self, ev: Event, role: str, kind: str, text: str, *, channel: str = "main",
+                 source: str | None = None, meta: dict | None = None) -> None:
+        """Put one entry in the conversation thread (and its search index)."""
+        self.db.execute("INSERT INTO messages(id,ts,channel,role,kind,text,source,meta) VALUES (?,?,?,?,?,?,?,?)",
+                        (ev.id, ev.ts, channel, role, kind, text, source,
+                         json.dumps(meta, ensure_ascii=False) if meta else None))
+        if self.fts:
+            self.db.execute("INSERT INTO messages_fts(rowid, text) VALUES (?,?)", (ev.id, text))
+
     def rebuild(self) -> int:
         """Drop every projection and replay the whole ledger. Returns events replayed."""
         with self.db:
             for table in PROJECTION_TABLES:
                 self.db.execute(f"DROP TABLE IF EXISTS {table}")
             self.db.executescript(PROJECTIONS)
+            self._create_fts()
             n = 0
             for ev in self.events():
                 self._apply(ev)
@@ -343,6 +407,41 @@ class Ledger:
                 "SELECT * FROM transactions WHERE amount_paise=? AND account=? AND ts BETWEEN ? AND ?",
                 amount_paise, account, lo, hi)
         return None
+
+    def search(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
+        """Everything said or saved that matches all the words: the thread first, then tasks, ideas, notes."""
+        ws = words(query)[:8]
+        if not ws:
+            return []
+        hits: list[dict[str, Any]] = []
+        if self.fts:
+            expr = " ".join('"' + w.replace('"', '""') + '"*' for w in ws)
+            rows = self.query("SELECT m.id, m.ts, m.kind, m.role, m.text FROM messages_fts f "
+                              "JOIN messages m ON m.id = f.rowid WHERE messages_fts MATCH ? ORDER BY rank LIMIT ?",
+                              expr, limit)
+        else:
+            like = " AND ".join("lower(text) LIKE ?" for _ in ws)
+            rows = self.query(f"SELECT id, ts, kind, role, text FROM messages WHERE {like} ORDER BY id DESC LIMIT ?",
+                              *[f"%{w}%" for w in ws], limit)
+        thread = [{"kind": r["kind"], "id": r["id"], "ts": r["ts"], "role": r["role"], "text": r["text"]} for r in rows]
+        for kind, sql in (("task", "SELECT id, created AS ts, title || COALESCE(' (' || status || ')', '') AS text "
+                                   "FROM tasks WHERE {w} ORDER BY id DESC LIMIT ?"),
+                          ("idea", "SELECT id, created AS ts, verbatim AS text FROM ideas WHERE {w} "
+                                   "ORDER BY id DESC LIMIT ?"),
+                          ("note", "SELECT id, created AS ts, text FROM notes WHERE {w} ORDER BY id DESC LIMIT ?"),
+                          ("payment", "SELECT id, ts, COALESCE(merchant, '') || ' ' || COALESCE(note, '') || ' ₹' || "
+                                      "printf('%.2f', amount_paise / 100.0) AS text FROM transactions WHERE {w} "
+                                      "ORDER BY id DESC LIMIT ?")):
+            col = {"task": "lower(title || ' ' || COALESCE(raw, ''))", "idea": "lower(verbatim)",
+                   "note": "lower(text)",
+                   "payment": "lower(COALESCE(merchant, '') || ' ' || COALESCE(note, '') || ' ' || "
+                              "COALESCE(category, ''))"}[kind]
+            cond = " AND ".join(f"{col} LIKE ?" for _ in ws)
+            for r in self.query(sql.format(w=cond), *[f"%{w}%" for w in ws], limit):
+                hits.append({"kind": kind, "id": r["id"], "ts": r["ts"], "role": None, "text": r["text"]})
+        hits.sort(key=lambda h: h["ts"], reverse=True)
+        saved = hits[:max(limit // 2, limit - len(thread))]       # newest saved things, half the room at least
+        return thread[:limit - len(saved)] + saved
 
     def merchant_category(self, merchant: str) -> str | None:
         r = self.one("SELECT category FROM merchants WHERE name=?", normalise_merchant(merchant))

@@ -10,6 +10,7 @@ from .agents.money import MoneyAgent, rupees
 from .agents.muse import IdeaMuse
 from .agents.planner import Planner
 from .agents.tether import Nudge, Tether
+from .chat import Conversation
 from .commands import Commands
 from .config import Settings
 from .ledger import Ledger
@@ -48,6 +49,7 @@ class LifePilot:
         self.planner = Planner(self.focus, self.s)
         self.coach = Coach(self.ledger)
         self.commands = Commands(self)
+        self.conversation = Conversation(self)   # the model loads on first use
 
     def now(self) -> datetime:
         return datetime.now(self.s.timezone).replace(microsecond=0)

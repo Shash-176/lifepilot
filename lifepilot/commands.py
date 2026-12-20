@@ -286,6 +286,10 @@ class Commands:
                   "who": {"type": "string", "enum": ["assistant", "you"], "description": "Default assistant"},
                   "said": {"type": "string", "description": "The person's words"}},
                  ["command", "decision"], self._set_rule),
+            Spec("search_history", "Search everything said and saved before: the chat, call summaries, reminders, "
+                 "tasks, ideas, notes and payments. Use it for 'what did I say about…' or 'when did I pay…'.",
+                 {"query": {"type": "string", "description": "A few words to look for"}},
+                 ["query"], self._search, writes=False),
             Spec("what_now", "The one task to do next, and why.", {}, [], self._what_now, writes=False),
             Spec("list_tasks", "Open tasks, best first.", {}, [], self._list_tasks, writes=False),
             Spec("plan_today", "Today's plan: what fits before the end of the day and what doesn't.",
@@ -441,6 +445,17 @@ class Commands:
         return Result(True, f"I'll check back {self._say(due, now)} about {a['about']}.", {"followup_id": eid})
 
     # ---- read-only
+    def _search(self, a, *, now, actor, cause) -> Result:
+        hits = self.lp.ledger.search(a["query"], limit=8)
+        if not hits:
+            return Result(True, f"Nothing found for “{a['query']}”.", data={"hits": []})
+        lines = []
+        for h in hits:
+            day = datetime.fromisoformat(h["ts"]).strftime("%d %b")
+            text = " ".join(h["text"].split())
+            lines.append(f"{day} {h['kind']}: {text[:160]}{'…' if len(text) > 160 else ''}")
+        return Result(True, f"Found {len(hits)}:\n" + "\n".join(lines), data={"hits": hits})
+
     def _what_now(self, a, *, now, actor, cause) -> Result:
         nb = self.lp.focus.next_best(now)
         if nb is None:

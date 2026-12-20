@@ -3,6 +3,19 @@
 LifePilot is built phase by phase. Each phase is a minor version, tagged in git (`v0.1.0`, `v0.2.0`, …),
 and each ships something usable on its own. Version 1.0 is the first one you'd use every day for all four problems.
 
+## Unreleased (v0.6) — One conversation
+
+* One thread for everything: chat messages, notices, approval cards and call summaries (`messages`
+  view with full-text search, projection version 6).
+* `/chat` page, `POST /v1/chat`, `GET /v1/thread`, `GET /v1/search`; Telegram free text joins the
+  same conversation when a model is configured.
+* Chat models behind one interface: Gemini (default when `GOOGLE_API_KEY` is set), Claude, Ollama, or
+  none. A yes counts only right after LifePilot asked for it.
+* `search_history` command, usable from chat and calls; calls start with the latest thread entries.
+* `python -m lifepilot pair`: a QR code that opens the chat on your phone with the token filled in.
+* `scripts/windows/update-server.ps1`: pull, install new packages, restart.
+* Approvals for tasks that are already closed now expire instead of failing when answered.
+
 ## v0.4.0 — First ring
 LifePilot can call you, and you can call it.
 - Android app (`android/`, Kotlin + Compose, Apache-2.0): CallStyle incoming-call notification with

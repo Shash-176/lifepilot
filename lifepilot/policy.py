@@ -43,7 +43,9 @@ def actor_class(actor: str) -> str:
 
 
 def is_live(source: str | None) -> bool:
-    return bool(source) and (source in LIVE_SOURCES or source == "call" or source.startswith("call:"))
+    if not source:
+        return False
+    return source in LIVE_SOURCES or source.split(":", 1)[0] in ("call", "chat")
 
 
 class Policy:
@@ -113,14 +115,24 @@ class Policy:
     def expire(self, now: datetime | None = None) -> None:
         now = now or self.lp.now()
         cutoff = (now - APPROVAL_TTL).isoformat()
-        for row in self.lp.ledger.query("SELECT id FROM approvals WHERE status='pending' AND created<?", cutoff):
-            self.lp.ledger.record("approval.resolved", "system", {"approval": row["id"], "status": "expired"},
-                                  ts=now, cause=row["id"])
+        for row in self.lp.ledger.query("SELECT id, created, args FROM approvals WHERE status='pending'"):
+            task = json.loads(row["args"]).get("task_id")
+            stale = task is not None and not self.lp.ledger.one(
+                "SELECT 1 FROM tasks WHERE id=? AND status='open'", task)
+            if row["created"] < cutoff or stale:
+                self.lp.ledger.record("approval.resolved", "system", {
+                    "approval": row["id"], "status": "expired",
+                    "why": "the task is already closed" if stale else "nobody answered in time"}, ts=now, cause=row["id"])
 
     def pending(self, now: datetime | None = None) -> list[dict[str, Any]]:
         self.expire(now)
         rows = self.lp.ledger.query("SELECT * FROM approvals WHERE status='pending' ORDER BY created")
         return [dict(r) | {"args": json.loads(r["args"])} for r in rows]
+
+    def _why_expired(self, approval_id: int) -> str:
+        row = self.lp.ledger.one("SELECT payload FROM events WHERE type='approval.resolved' AND "
+                                 "json_extract(payload, '$.approval')=? ORDER BY id DESC LIMIT 1", approval_id)
+        return "task" if row and "task" in json.loads(row["payload"]).get("why", "") else "time"
 
     def resolve(self, approval_id: int, answer: str, *, now: datetime | None = None):
         """answer: allow_once | always | deny. Returns the command's Result when it ran, else None."""
@@ -131,7 +143,9 @@ class Policy:
         if row is None:
             raise LookupError(f"no approval {approval_id}")
         if row["status"] != "pending":
-            raise ValueError(f"approval {approval_id} is {row['status']}")
+            raise ValueError("that one is already answered" if row["status"] in ("allowed", "denied")
+                             else "that one has expired" + (", the task is already closed"
+                                                            if self._why_expired(approval_id) == "task" else ""))
         if answer not in ("allow_once", "always", "deny"):
             raise ValueError("answer is allow_once, always or deny")
         status = "denied" if answer == "deny" else "allowed"

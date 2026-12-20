@@ -120,6 +120,19 @@ for you and for the assistant, it is **do**, **ask** or **never**:
 * Standing rules: say "from now on you can mark things done without asking" on a call, or use
   `PUT /v1/rules`. `GET /v1/rules` shows the whole table.
 
+## One conversation (v0.6)
+
+Everything between you and LifePilot is one thread: what you type on the chat page (`/chat`) or in
+Telegram, the nudges and check-ins it sends, approval cards, and a summary of every call. Calls start
+with the latest messages, so what you typed an hour ago carries into the call. Search it all from the
+chat page or with `GET /v1/search?q=`. See [docs/conversation.md](docs/conversation.md).
+
+* Pair your phone: `python -m lifepilot pair` (or `scripts\windows\pair-phone.ps1`) shows a QR code
+  that opens the chat with your token filled in.
+* The model: Gemini Flash-Lite with your `GOOGLE_API_KEY` by default; `LIFEPILOT_CHAT=off` runs
+  without one (rules routing plus a few plain questions).
+* Routes: `POST /v1/chat`, `GET /v1/chat`, `GET /v1/thread`, `GET /v1/search`, `GET /chat`.
+
 ## Run it on your laptop as the server (recommended from v0.5)
 
 See [docs/laptop-server.md](docs/laptop-server.md): one PowerShell script keeps a plugged-in Windows
@@ -218,6 +231,9 @@ Simplest: a Task Scheduler entry that runs `.venv\Scripts\python.exe -m lifepilo
 | `DEEP_WORK_MIN` | `40` | minutes in one app before the deep-work shield goes up |
 | `USE_ACTIVITYWATCH` | `true` | read ActivityWatch if it's running |
 | `PIPER_MODEL` | *(empty)* | path to a Piper voice `.onnx` for spoken voice notes |
+| `LIFEPILOT_CHAT` | `auto` | the conversation's model: `auto`, `gemini`, `claude`, `ollama` or `off` |
+| `LIFEPILOT_CHAT_MODEL` | per provider | Gemini default `gemini-3.1-flash-lite` |
+| `LIFEPILOT_PUBLIC_URL` | from Tailscale | the address in the pairing QR code |
 
 ## Design notes
 

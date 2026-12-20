@@ -89,7 +89,30 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         lp.focus.breadcrumb(crumbs.pop(reply.message_id), update.message.text, lp.now())
         await update.message.reply_text("🍞 Saved. I'll read it back when you return.")
         return
-    await _capture(update, ctx, update.message.text, source="telegram:text")
+    await _converse(update, ctx, update.message.text, source="telegram:text")
+
+
+async def _converse(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: str, source: str) -> None:
+    """With a chat model, free text is part of the one conversation; without one, it's a capture."""
+    lp = _lp(ctx)
+    if not lp.conversation.has_model:
+        await _capture(update, ctx, text, source=source)
+        return
+    await update.message.chat.send_action("typing")
+    res = await lp.conversation.reply(text, door="telegram")
+    for m in res["messages"][1:]:
+        markup = None
+        if m["kind"] == "approval" and m.get("status") == "pending":
+            markup = _approval_buttons(m["meta"]["approval"])
+        elif m["kind"] == "chat" and m["meta"].get("asked"):
+            markup = Kb([[Btn("Yes", callback_data="say:yes"), Btn("No", callback_data="say:no")]])
+        await update.message.reply_text(m["text"], reply_markup=markup)
+
+
+def _approval_buttons(approval_id: int) -> Kb:
+    return Kb([[Btn("Allow once", callback_data=f"ap:{approval_id}:allow_once"),
+                Btn("Always", callback_data=f"ap:{approval_id}:always"),
+                Btn("Don't", callback_data=f"ap:{approval_id}:deny")]])
 
 
 async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -112,7 +135,7 @@ async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text("I couldn't hear any words in that one. Saved the audio anyway.")
         return
     await update.message.reply_text(f"🎙 I heard: “{text}”")
-    await _capture(update, ctx, text, source=f"telegram:voice:{path.name}")
+    await _converse(update, ctx, text, source=f"telegram:voice:{path.name}")
 
 
 _whisper = None
@@ -406,6 +429,28 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     now = lp.now()
     kind, *rest = q.data.split(":")
     chat_id = q.message.chat.id
+    if kind == "say":                       # a quick Yes / No under a question in the conversation
+        await q.answer()
+        await q.edit_message_reply_markup(None)
+        res = await lp.conversation.reply(rest[0], door="telegram")
+        for m in res["messages"][1:]:
+            await ctx.bot.send_message(chat_id, m["text"])
+        return
+    if kind == "ap":                        # an approval card
+        from .commands import CommandError
+        approval_id, answer = int(rest[0]), rest[1]
+        try:
+            res = lp.commands.policy.resolve(approval_id, answer, now=now)
+        except (LookupError, ValueError, CommandError) as exc:
+            await q.answer(str(exc)[:190])
+            return
+        await q.answer()
+        await q.edit_message_reply_markup(None)
+        words = {"allow_once": "Yes, this once.", "always": "Yes, and from now on.", "deny": "No."}[answer]
+        mine = lp.conversation.post("you", words, source="telegram", meta={"approval": approval_id})
+        lp.conversation.post("assistant", res.message, source="telegram", meta={"approval": approval_id}, cause=mine)
+        await ctx.bot.send_message(chat_id, res.message)
+        return
     if kind in ("start", "done", "snz", "ext", "pause"):
         tid = int(rest[0])
         t = lp.ledger.one("SELECT * FROM tasks WHERE id=?", tid)

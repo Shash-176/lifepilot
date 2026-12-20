@@ -45,7 +45,7 @@ def test_in_the_background_ask_becomes_an_approval_card(lp):
     assert pending[0]["recommendation"].startswith("allow")
     res = lp.commands.policy.resolve(pending[0]["id"], "allow_once", now=NOW)
     assert res.ok and status(lp, tid) == "done"
-    with pytest.raises(ValueError, match="allowed"):
+    with pytest.raises(ValueError, match="already answered"):
         lp.commands.policy.resolve(pending[0]["id"], "deny", now=NOW)
 
 
@@ -130,3 +130,15 @@ def test_rules_and_approvals_api(lp):
         assert r.status_code == 200 and r.json()["ok"]
         assert c.post(f"/v1/approvals/{aid}", json={"answer": "deny"}).status_code == 409
         assert c.post("/v1/approvals/999", json={"answer": "deny"}).status_code == 404
+
+
+def test_an_approval_for_a_closed_task_expires_instead_of_failing_later(lp):
+    tid = task(lp)
+    lp.commands.policy.set_rule("move_task", "assistant", "ask", actor="user", now=NOW)
+    aid = lp.commands.run("move_task", {"task_id": tid, "due": "tomorrow 9am"}, actor="chief", source="sweep",
+                          now=NOW).data["approval_id"]
+    lp.commands.run("complete_task", {"task_id": tid}, now=NOW)
+    assert lp.commands.policy.pending(NOW) == []
+    with pytest.raises(ValueError, match="task is already closed"):
+        lp.commands.policy.resolve(aid, "always", now=NOW)
+    assert lp.commands.policy.rule("move_task", "assistant") == "ask"   # no rule from a dead card

@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="theme-color" content="#2f6fdf">
+<title>LifePilot</title>
+<style>
+  :root { color-scheme: light dark; --accent: #2f6fdf; --line: color-mix(in srgb, CanvasText 14%, transparent);
+          --soft: color-mix(in srgb, CanvasText 6%, Canvas); --muted: color-mix(in srgb, CanvasText 60%, Canvas); }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 16px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; max-width: 46rem; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: .75rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 1.1rem; margin: 0; flex: 1; }
+  header .model { font-size: .8rem; color: var(--muted); }
+  header a, header button.link { color: var(--accent); text-decoration: none; font: inherit; background: none;
+                                 border: 0; cursor: pointer; padding: .4rem; min-height: 2.75rem; }
+  #setup { padding: 1rem; border-bottom: 1px solid var(--line); }
+  #setup label { display: block; font-weight: 600; margin-bottom: .3rem; }
+  #setup p { margin: .4rem 0 0; color: var(--muted); font-size: .9rem; }
+  input, textarea { font: inherit; padding: .6rem .7rem; border-radius: .6rem; border: 1px solid var(--line);
+                    background: Canvas; color: CanvasText; width: 100%; }
+  #search { padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+  #results { margin-top: .5rem; font-size: .92rem; }
+  #results div { padding: .35rem 0; border-top: 1px solid var(--line); white-space: pre-wrap; }
+  #results small { color: var(--muted); }
+  main { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: .55rem; }
+  .msg { max-width: 85%; padding: .55rem .8rem; border-radius: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .you { align-self: flex-end; background: var(--accent); color: white; border-bottom-right-radius: .3rem; }
+  .assistant { align-self: flex-start; background: var(--soft); border-bottom-left-radius: .3rem; }
+  .notice, .call, .approval { border: 1px solid var(--line); background: Canvas; }
+  .tag { display: block; font-size: .75rem; color: var(--muted); margin-bottom: .15rem; }
+  .you .tag { color: color-mix(in srgb, white 80%, transparent); }
+  .tools { display: block; font-size: .78rem; color: var(--muted); margin-top: .3rem; }
+  details summary { cursor: pointer; }
+  .actions { display: flex; gap: .4rem; flex-wrap: wrap; margin-top: .45rem; }
+  button { font: inherit; padding: .5rem .9rem; border-radius: .6rem; border: 1px solid var(--line);
+           background: Canvas; color: CanvasText; cursor: pointer; min-height: 2.75rem; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+  button:disabled { opacity: .45; cursor: default; }
+  #older { align-self: center; }
+  #quick { display: flex; gap: .4rem; padding: 0 1rem; }
+  footer { display: flex; gap: .5rem; padding: .6rem 1rem calc(.6rem + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+  footer textarea { resize: none; height: 2.9rem; max-height: 9rem; }
+  #error { color: #c62828; padding: 0 1rem; font-size: .9rem; min-height: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>LifePilot <span class="model" id="model"></span></h1>
+  <button class="link" id="searchToggle" aria-expanded="false">Search</button>
+  <a href="/call">Call</a>
+</header>
+
+<section id="setup" hidden>
+  <label for="token">Server token (LIFEPILOT_API_TOKEN)</label>
+  <input id="token" type="password" autocomplete="off" placeholder="paste your token">
+  <p>It's in the .env file on the computer running LifePilot. Or run <code>python -m lifepilot pair</code> there
+    and scan the QR code. This browser remembers it.</p>
+</section>
+
+<section id="search" hidden>
+  <input id="q" type="search" placeholder="Search chats, calls, tasks, ideas, payments" aria-label="Search">
+  <div id="results"></div>
+</section>
+
+<main id="thread" aria-live="polite">
+  <button id="older" hidden>Show earlier</button>
+</main>
+<div id="quick"></div>
+<div id="error" role="alert"></div>
+<footer>
+  <textarea id="text" placeholder="Message LifePilot" aria-label="Message" rows="1"></textarea>
+  <button id="send" class="primary">Send</button>
+</footer>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const KEY = "lifepilot-token";
+  const fromLink = new URLSearchParams(location.hash.slice(1)).get("token");   // from the pairing QR code
+  if (fromLink) { localStorage.setItem(KEY, fromLink); history.replaceState(null, "", location.pathname); }
+  const token = () => localStorage.getItem(KEY) || "";
+
+  let first = null, last = 0, busy = false;
+  const seen = new Set();
+
+  async function api(path, options = {}) {
+    const res = await fetch(path, { ...options,
+      headers: { "Authorization": "Bearer " + token(), "Content-Type": "application/json" } });
+    if (res.status === 401 || res.status === 403) { $("setup").hidden = false; throw new Error("Enter your server token above."); }
+    if (!res.ok) {
+      let detail = res.statusText;
+      try { const body = await res.json(); detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail); } catch {}
+      throw new Error(detail);
+    }
+    return res.json();
+  }
+  const showError = (e) => { $("error").textContent = e ? String(e.message || e) : ""; };
+
+  function when(ts) {
+    const d = new Date(ts), now = new Date();
+    const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return d.toDateString() === now.toDateString() ? time : d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + time;
+  }
+  const LABEL = { notice: "Reminder", call: "Call", approval: "Needs your OK" };
+
+  function bubble(m) {
+    const el = document.createElement("div");
+    el.className = `msg ${m.role} ${m.kind}`;
+    el.dataset.id = m.id;
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = (LABEL[m.kind] ? LABEL[m.kind] + " · " : "") + when(m.ts);
+    el.append(tag);
+    if (m.kind === "call" && m.text.includes("\n")) {
+      const [head, ...rest] = m.text.split("\n");
+      const det = document.createElement("details");
+      const sum = document.createElement("summary");
+      sum.textContent = head;
+      const body = document.createElement("div");
+      body.textContent = rest.join("\n");
+      det.append(sum, body);
+      el.append(det);
+    } else {
+      el.append(document.createTextNode(m.text));
+    }
+    const tools = (m.meta && m.meta.tools) || [];
+    if (tools.length) {
+      const t = document.createElement("span");
+      t.className = "tools";
+      t.textContent = "Did: " + tools.map((x) => x.name.replaceAll("_", " ") + (x.ok ? "" : x.asked ? " (waiting for your yes)" : " (not done)")).join(", ");
+      el.append(t);
+    }
+    if (m.kind === "approval" && m.status === "pending") {
+      const row = document.createElement("div");
+      row.className = "actions";
+      for (const [answer, words, cls] of [["allow_once", "Allow once", "primary"], ["always", "Always allow", ""], ["deny", "Don't", ""]]) {
+        const b = document.createElement("button");
+        b.textContent = words;
+        if (cls) b.className = cls;
+        b.addEventListener("click", async () => {
+          row.querySelectorAll("button").forEach((x) => (x.disabled = true));
+          try { await api(`/v1/approvals/${m.meta.approval}`, { method: "POST", body: JSON.stringify({ answer }) }); row.remove(); await poll(); }
+          catch (e) { showError(e); row.querySelectorAll("button").forEach((x) => (x.disabled = false)); }
+        });
+        row.append(b);
+      }
+      el.append(row);
+    }
+    return el;
+  }
+
+  function add(messages, { prepend = false } = {}) {
+    const box = $("thread");
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    const fresh = messages.filter((m) => !seen.has(m.id));
+    fresh.forEach((m) => seen.add(m.id));
+    if (prepend) {
+      const anchor = $("older").nextSibling, before = box.scrollHeight;
+      fresh.forEach((m) => box.insertBefore(bubble(m), anchor));
+      box.scrollTop += box.scrollHeight - before;
+    } else {
+      fresh.forEach((m) => box.append(bubble(m)));
+      if (atBottom || fresh.some((m) => m.role === "you")) box.scrollTop = box.scrollHeight;
+    }
+    for (const m of messages) {
+      if (first === null || m.id < first) first = m.id;
+      if (m.id > last) last = m.id;
+    }
+    quickReplies(messages.length && !prepend ? messages[messages.length - 1] : null);
+  }
+
+  function quickReplies(m) {
+    if (!m) return;
+    const q = $("quick");
+    q.replaceChildren();
+    if (m.role === "assistant" && m.kind === "chat" && m.meta && (m.meta.asked || []).length) {
+      for (const words of ["Yes", "No"]) {
+        const b = document.createElement("button");
+        b.textContent = words;
+        b.addEventListener("click", () => send(words.toLowerCase()));
+        q.append(b);
+      }
+    }
+  }
+
+  async function load() {
+    const msgs = await api("/v1/thread?limit=50");
+    $("older").hidden = msgs.length < 50;
+    add(msgs);
+    $("thread").scrollTop = $("thread").scrollHeight;
+  }
+
+  async function poll() {
+    if (!token()) return;
+    try { add(await api(`/v1/thread?after=${last}`)); } catch (e) { /* quiet; the next poll retries */ }
+  }
+
+  async function send(text) {
+    text = (text ?? $("text").value).trim();
+    if (!text || busy) return;
+    busy = true; $("send").disabled = true; showError("");
+    $("quick").replaceChildren();
+    const pending = bubble({ id: -1, role: "you", kind: "chat", ts: new Date().toISOString(), text, meta: {} });
+    pending.style.opacity = ".6";
+    $("thread").append(pending);
+    $("thread").scrollTop = $("thread").scrollHeight;
+    $("text").value = "";
+    try {
+      const res = await api("/v1/chat", { method: "POST", body: JSON.stringify({ text, door: "web" }) });
+      pending.remove();
+      add(res.messages);
+    } catch (e) {
+      pending.remove(); $("text").value = text; showError(e);
+    } finally {
+      busy = false; $("send").disabled = false; $("text").focus();
+    }
+  }
+
+  $("send").addEventListener("click", () => send());
+  $("text").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  });
+  $("older").addEventListener("click", async () => {
+    try {
+      const msgs = await api(`/v1/thread?before=${first}&limit=50`);
+      $("older").hidden = msgs.length < 50;
+      add(msgs, { prepend: true });
+    } catch (e) { showError(e); }
+  });
+  $("token").addEventListener("change", async () => {
+    localStorage.setItem(KEY, $("token").value.trim());
+    try { await start(); } catch (e) { showError(e); }
+  });
+  $("searchToggle").addEventListener("click", () => {
+    const box = $("search");
+    box.hidden = !box.hidden;
+    $("searchToggle").setAttribute("aria-expanded", String(!box.hidden));
+    if (!box.hidden) $("q").focus();
+  });
+  let timer = null;
+  $("q").addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const q = $("q").value.trim(), out = $("results");
+      if (!q) { out.replaceChildren(); return; }
+      try {
+        const hits = await api(`/v1/search?q=${encodeURIComponent(q)}`);
+        out.replaceChildren(...(hits.length ? hits : [null]).map((h) => {
+          const d = document.createElement("div");
+          if (!h) { d.textContent = "Nothing found."; return d; }
+          const s = document.createElement("small");
+          s.textContent = `${h.kind} · ${when(h.ts)}\n`;
+          d.append(s, document.createTextNode(h.text.length > 300 ? h.text.slice(0, 300) + "…" : h.text));
+          return d;
+        }));
+      } catch (e) { showError(e); }
+    }, 300);
+  });
+
+  async function start() {
+    if (!token()) { $("setup").hidden = false; return; }
+    const info = await api("/v1/chat");
+    $("setup").hidden = true; showError("");
+    $("model").textContent = info.model ? "· " + info.model : "· no model, rules only";
+    await load();
+  }
+
+  start().catch(showError);
+  setInterval(() => { if (!document.hidden) poll(); }, 5000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+})();
+</script>
+</body>
+</html>

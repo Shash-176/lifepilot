@@ -2,6 +2,8 @@
 
   serve                run the always-on server: API, heartbeat, and Telegram if configured
   bot                  run only the Telegram bot (the v0.2 way, e.g. on your PC)
+  chat "text"          say something in the conversation (the same thread as the chat page)
+  pair [--ascii]       show a QR code that opens the chat on your phone with the token filled in
   capture "text"       route a brain dump without Telegram
   now | tasks          next best task / ranked list
   go ID [MIN]          start a timebox      pause [breadcrumb]   pause the running task
@@ -58,6 +60,9 @@ def main(argv: list[str] | None = None) -> int:
         from .router.compare import compare
         print(compare(LifePilot(s), int(args[0]) if args else 30))
         return 0
+    if cmd == "pair":
+        from .pair import run as pair
+        return pair(s, args)
     if cmd == "serve":
         from .server import run as serve
         serve(s)
@@ -80,6 +85,16 @@ def _run(lp: LifePilot, s: Settings, cmd: str, args: list[str]) -> int:
         if res.next_best:
             print(f"\n👉 Next best task: {res.next_best.title} ({res.next_best.reason})")
         print(f"\n(router: {res.backend})")
+    elif cmd == "chat":
+        import asyncio
+        if not args:
+            for m in lp.conversation.thread(limit=20):
+                who = "you" if m["role"] == "you" else "LifePilot"
+                print(f"[{m['ts'][5:16].replace('T', ' ')}] {who}: {m['text']}\n")
+            return 0
+        res = asyncio.run(lp.conversation.reply(" ".join(args), door="cli"))
+        for m in res["messages"][1:]:
+            print(m["text"])
     elif cmd == "now":
         nb = lp.focus.next_best(lp.now())
         print(f"👉 #{nb.task_id} {nb.title}\nwhy: {nb.reason}" if nb else "Nothing open.")

@@ -1,0 +1,262 @@
+"""One conversation: a single running thread with LifePilot, whichever door you use.
+
+What you type on the chat page or in Telegram, what LifePilot sends you on its own (nudges,
+check-ins, the debrief), approval requests and call summaries all land in the same thread, in
+order. Every entry is an event in the ledger (`message.posted`, or the `notice.sent`,
+`approval.requested` and `call.ended` events themselves), so the thread rebuilds like any other
+view and is searchable (`search_history`).
+
+`Conversation.reply` answers one message:
+
+1. records what you said;
+2. asks the language model, with the facts of right now, the recent thread and every command as
+   a tool;
+3. runs the tools it picks through `Commands.run` (so the rules and approvals in policy.py apply),
+   for a few rounds at most;
+4. records the answer, with which tools ran.
+
+Without a model (LIFEPILOT_CHAT=off, or no key), a message is routed by the rules router like a
+capture, and a few plain questions ("what now", "my tasks", "plan", "money") get direct answers.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from .chatmodels import ChatModel, ModelError, Turn, chat_model
+from .commands import CommandError
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .core import LifePilot
+
+log = logging.getLogger(__name__)
+
+MAX_ROUNDS = 6        # model turns per reply; each may call several tools
+HISTORY = 24          # thread entries the model sees
+ENTRY_CHARS = 1500    # longer entries (call transcripts, debriefs) are cut for the model
+
+PERSONA = """You are LifePilot, {name}'s personal assistant. This is your one ongoing chat with them. The same
+thread also holds the reminders and check-ins you sent, approval requests, and summaries of your phone calls,
+so you can refer back to them naturally.
+
+Write like a capable human assistant texting: short, warm, plain sentences. Match their language
+(English, Hindi or Hinglish). No headings; a short list only when they ask for several things.
+
+How to behave:
+- Change anything only through your tools, and only what they asked for or agreed to. Never invent tasks,
+  amounts, dates or times. Times are in their time zone.
+- When they mention several things at once (a brain dump), use capture.
+- After a tool call, tell them what changed in a few words, using the tool's message.
+- Some changes need their yes first. When a tool answers with needs_confirmation, ask them in its words and stop.
+  Only after they reply yes, call it again with confirm true. Never set confirm true on your own.
+- When a tool says it asked for approval, tell them an approval is waiting in the chat.
+- If they say how you should behave from now on ("you can mark tasks done without asking"), use set_rule.
+- Use search_history when they ask about anything from before.
+- You can't move money, buy anything, or message other people. Say so plainly if asked.
+- Don't show ids or JSON unless they ask. Write money as ₹240."""
+
+
+def _yes(text: str) -> bool:
+    if text.strip().startswith(("हाँ", "हां", "जी", "ठीक")):
+        return True
+    return bool(re.match(r"\s*(yes|yeah|yep|yup|ok|okay|sure|haan|ha|han|ji|theek|thik|do it|go ahead|confirm)\b",
+                         text.lower()))
+
+
+class Conversation:
+    def __init__(self, lp: "LifePilot", model: ChatModel | None | str = "auto"):
+        self.lp = lp
+        self._model = model
+        self._lock = asyncio.Lock()
+
+    # ------------------------------------------------------------ model
+    @property
+    def model(self) -> ChatModel | None:
+        if self._model == "auto":
+            self._model = chat_model(self.lp.s)
+        return self._model  # type: ignore[return-value]
+
+    @property
+    def has_model(self) -> bool:
+        return self.model is not None
+
+    # ------------------------------------------------------------ thread
+    def post(self, role: str, text: str, *, channel: str = "main", source: str | None = None,
+             meta: dict | None = None, now: datetime | None = None, cause: int | None = None) -> int:
+        payload: dict[str, Any] = {"role": role, "text": text, "channel": channel, "source": source}
+        if meta:
+            payload["meta"] = meta
+        return self.lp.ledger.record("message.posted", "user" if role == "you" else "assistant", payload,
+                                     ts=now or self.lp.now(), cause=cause)
+
+    def thread(self, *, channel: str = "main", before: int | None = None, after: int | None = None,
+               limit: int = 50) -> list[dict[str, Any]]:
+        """Thread entries, oldest first. `before` pages back; `after` fetches what's new."""
+        q, args = "SELECT * FROM messages WHERE channel=?", [channel]
+        if before is not None:
+            q += " AND id<?"
+            args.append(before)
+        if after is not None:
+            q += " AND id>?"
+            args.append(after)
+        order = "ASC" if after is not None else "DESC"
+        rows = self.lp.ledger.query(f"{q} ORDER BY id {order} LIMIT ?", *args, limit)
+        if order == "DESC":
+            rows = list(reversed(rows))
+        out = []
+        for r in rows:
+            meta = json.loads(r["meta"]) if r["meta"] else {}
+            entry = {"id": r["id"], "ts": r["ts"], "role": r["role"], "kind": r["kind"], "text": r["text"],
+                     "source": r["source"], "meta": meta}
+            if r["kind"] == "approval":
+                a = self.lp.ledger.one("SELECT status FROM approvals WHERE id=?", meta.get("approval"))
+                entry["status"] = a["status"] if a else "expired"
+            out.append(entry)
+        return out
+
+    def _history(self, channel: str) -> list[dict[str, Any]]:
+        """The recent thread as model messages: consecutive entries from one side are joined."""
+        rows = self.lp.ledger.query("SELECT role, kind, text FROM messages WHERE channel=? ORDER BY id DESC LIMIT ?",
+                                    channel, HISTORY)
+        msgs: list[dict[str, Any]] = []
+        for r in reversed(rows):
+            role = "user" if r["role"] == "you" else "assistant"
+            text = r["text"] if len(r["text"]) <= ENTRY_CHARS else r["text"][:ENTRY_CHARS] + " …"
+            if r["kind"] != "chat":
+                text = f"[{r['kind']}] {text}"
+            if msgs and msgs[-1]["role"] == role:
+                msgs[-1]["text"] += "\n\n" + text
+            else:
+                msgs.append({"role": role, "text": text})
+        while msgs and msgs[0]["role"] != "user":   # most APIs want the person to speak first
+            msgs.pop(0)
+        return msgs
+
+    def _waiting_yes(self, channel: str) -> set[str]:
+        """Commands the last reply asked a yes for. Only those may run with confirm true now."""
+        row = self.lp.ledger.one("SELECT role, kind, meta FROM messages WHERE channel=? ORDER BY id DESC LIMIT 1",
+                                 channel)
+        if not row or row["role"] != "assistant" or row["kind"] != "chat" or not row["meta"]:
+            return set()
+        return set(json.loads(row["meta"]).get("asked", []))
+
+    def system(self, now: datetime) -> str:
+        from .voice.brief import situation
+        name = self.lp.s.user_name or "the user"
+        lines = [PERSONA.format(name=name), "",
+                 f"It is {now.strftime('%A %d %B %Y, %I:%M %p').replace(' 0', ' ')} ({self.lp.s.timezone.key})."]
+        lines += situation(self.lp, now)
+        pending = self.lp.commands.policy.pending()
+        if pending:
+            lines.append("Approvals waiting for their answer: " + "; ".join(a["summary"] for a in pending[:5]) + ".")
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------- reply
+    async def reply(self, text: str, *, channel: str = "main", door: str = "web",
+                    now: datetime | None = None) -> dict[str, Any]:
+        """Answer one message. Returns the new thread entries (yours first, then the answer)."""
+        async with self._lock:
+            now = now or self.lp.now()
+            waiting = self._waiting_yes(channel)
+            history = self._history(channel)
+            mine = self.post("you", text, channel=channel, source=door, now=now)
+            if self.model is None:
+                answer, meta = self._without_model(text, door=door, now=now, cause=mine)
+            else:
+                try:
+                    answer, meta = await self._with_model(text, history, waiting, door=door, now=now)
+                except ModelError as exc:
+                    log.warning("chat model failed: %s", exc)
+                    answer, meta = self._without_model(text, door=door, now=now, cause=mine)
+                    answer = f"{exc}, so I handled this without it.\n{answer}"
+                    meta["model_error"] = str(exc)
+            self.post("assistant", answer, channel=channel, source=door, meta=meta, now=now, cause=mine)
+            return {"messages": self.thread(channel=channel, after=mine - 1, limit=50)}
+
+    def _tool(self, name: str, args: dict[str, Any], *, door: str, utterance: str, now: datetime,
+              may_confirm: set[str]) -> dict[str, Any]:
+        args = dict(args or {})
+        if args.get("confirm") and name not in may_confirm:
+            args["confirm"] = False          # a yes counts only right after the question
+        try:
+            res = self.lp.commands.run(name, args, actor="assistant", source=f"chat:{door}",
+                                       utterance=utterance, now=now)
+        except CommandError as exc:
+            return {"ok": False, "message": f"Couldn't do that: {exc}."}
+        out: dict[str, Any] = {"ok": res.ok, "message": res.message}
+        if res.needs_confirmation:
+            out["needs_confirmation"] = True
+        if res.data:
+            out["data"] = res.data
+        return out
+
+    async def _with_model(self, text: str, history: list[dict[str, Any]], waiting: set[str], *,
+                          door: str, now: datetime) -> tuple[str, dict[str, Any]]:
+        model = self.model
+        assert model is not None
+        system = self.system(now)
+        tools = self.lp.commands.schemas()
+        msgs = history + [{"role": "user", "text": text}]
+        if msgs[0]["role"] != "user":
+            msgs.pop(0)
+        may_confirm = waiting if _yes(text) else set()
+        used: list[dict[str, Any]] = []
+        asked: list[str] = []
+        approvals: list[int] = []
+        usage = {"in": 0, "out": 0}
+        turn = Turn("")
+        for _ in range(MAX_ROUNDS):
+            turn = await asyncio.to_thread(model.respond, system, msgs, tools)
+            for k in usage:
+                usage[k] += turn.usage.get(k, 0)
+            if not turn.calls:
+                break
+            msgs.append({"role": "assistant", "text": turn.text, "calls": turn.calls, "raw": turn.raw})
+            results = []
+            for call in turn.calls:
+                r = self._tool(call.name, call.args, door=door, utterance=text, now=now, may_confirm=may_confirm)
+                results.append((call, r))
+                used.append({"name": call.name, "ok": r["ok"], "message": r["message"]}
+                            | ({"asked": True} if r.get("needs_confirmation") else {}))
+                if r.get("needs_confirmation"):
+                    if "approval_id" in r.get("data", {}):
+                        approvals.append(r["data"]["approval_id"])
+                    else:
+                        asked.append(call.name)
+            may_confirm = set()                 # one yes, one use
+            msgs.append({"role": "tool", "results": results})
+        answer = turn.text or "; ".join(u["message"] for u in used) or "Done."
+        meta: dict[str, Any] = {"model": f"{model.provider}:{model.model}", "usage": usage}
+        if used:
+            meta["tools"] = used
+        if asked:
+            meta["asked"] = sorted(set(asked))
+        if approvals:
+            meta["approvals"] = approvals
+        return answer, meta
+
+    # ------------------------------------------------------ without a model
+    _QUESTIONS = (
+        (re.compile(r"^\s*(what now|what next|what should i do|next)\b", re.I), "what_now", {}),
+        (re.compile(r"^\s*(my )?tasks\b|^\s*list\b", re.I), "list_tasks", {}),
+        (re.compile(r"^\s*(plan|today'?s plan|plan today)\b", re.I), "plan_today", {}),
+        (re.compile(r"^\s*(money|spent|spending)\b", re.I), "money_summary", {}),
+    )
+
+    def _without_model(self, text: str, *, door: str, now: datetime, cause: int) -> tuple[str, dict[str, Any]]:
+        from .core import describe
+        for pattern, name, args in self._QUESTIONS:
+            if pattern.search(text):
+                res = self.lp.commands.run(name, args, actor="user", source=f"chat:{door}", utterance=text, now=now)
+                return res.message, {"model": None, "tools": [{"name": name, "ok": res.ok, "message": res.message}]}
+        m = re.match(r"\s*(?:search|find)\s+(.+)", text, re.I)
+        if m:
+            res = self.lp.commands.run("search_history", {"query": m.group(1)}, source=f"chat:{door}", now=now)
+            return res.message, {"model": None, "tools": [{"name": "search_history", "ok": True, "message": res.message}]}
+        res = self.lp.capture(text, source=f"chat:{door}", now=now, cause=cause)
+        lines = [describe(c) for c in res.captured] or ["Got it."]
+        return "\n".join(lines), {"model": None, "captured": [c.id for c in res.captured]}

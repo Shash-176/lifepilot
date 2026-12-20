@@ -45,29 +45,52 @@ def briefing(lp: "LifePilot", *, reason: str, said: str = "", now: datetime | No
         lines.append(f"Why you are calling: {reason}.")
         if said:
             lines.append(f"The ring said: {said}")
+    lines += situation(lp, now)
+    recent = recent_thread(lp, limit=8)
+    if recent:
+        lines.append("Your latest messages with them (same thread as the chat), oldest first:")
+        lines += recent
+    return "\n".join(lines)
+
+
+def situation(lp: "LifePilot", now: datetime) -> list[str]:
+    """The facts of right now, shared by calls and the chat."""
+    out: list[str] = []
     running = lp.focus.active()
     if running:
         mins = lp.focus.session_minutes(running, now)
-        lines.append(f"They are working on “{running['title']}”: {mins} of {running['timebox_min']} min.")
+        out.append(f"They are working on “{running['title']}”: {mins} of {running['timebox_min']} min.")
         if running["breadcrumb"]:
-            lines.append(f"Their last note on it: {running['breadcrumb']}")
+            out.append(f"Their last note on it: {running['breadcrumb']}")
     ranked = lp.focus.ranked(now)[:5]
     if ranked:
-        lines.append("Open tasks, most urgent first:")
-        lines += [f"- “{s.title}” (task {s.task_id}): {s.reason}" for s in ranked]
+        out.append("Open tasks, most urgent first:")
+        out += [f"- “{s.title}” (task {s.task_id}): {s.reason}" for s in ranked]
     plan = lp.planner.plan(now)
     if plan.over_by:
         moves = ", ".join(f"“{s.title}”" for s in plan.proposal) or "nothing movable (all high priority)"
-        lines.append(f"Today is {plan.over_by} min over the time left. Movable: {moves}.")
+        out.append(f"Today is {plan.over_by} min over the time left. Movable: {moves}.")
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     spent = lp.money.summary(start, now + timedelta(seconds=1))
     if spent["count"]:
-        lines.append(f"Spent today: {rupees(spent['total_paise'])} across {spent['count']} payments.")
+        out.append(f"Spent today: {rupees(spent['total_paise'])} across {spent['count']} payments.")
     unlabelled = len(lp.money.needs_label())
     if unlabelled:
-        lines.append(f"{unlabelled} payment(s) need a label; mention it only if the call has room.")
-    lines.append(f"Interruptions used today: {lp.chief.interruptions_today(now)} of {lp.s.interruption_budget}.")
-    return "\n".join(lines)
+        out.append(f"{unlabelled} payment(s) need a label; mention it only if there's room.")
+    out.append(f"Interruptions used today: {lp.chief.interruptions_today(now)} of {lp.s.interruption_budget}.")
+    return out
+
+
+def recent_thread(lp: "LifePilot", *, limit: int = 8, chars: int = 300) -> list[str]:
+    """The last few entries of the conversation, one short line each."""
+    rows = lp.ledger.query("SELECT ts, role, kind, text FROM messages WHERE channel='main' ORDER BY id DESC LIMIT ?",
+                           limit)
+    out = []
+    for r in reversed(rows):
+        who = "They" if r["role"] == "you" else "You"
+        text = " ".join(r["text"].split())
+        out.append(f"- {r['ts'][11:16]} {who} ({r['kind']}): {text[:chars]}{'…' if len(text) > chars else ''}")
+    return out
 
 
 def run_tool(lp: "LifePilot", name: str, args: dict[str, Any] | None, *, call_id: str,

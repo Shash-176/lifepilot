@@ -48,6 +48,10 @@ class Settings:
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "qwen3.5:4b"   # fits a 4 GB graphics card; see docs/local-models.md
 
+    # The conversation (chat page, Telegram free text): auto | gemini | claude | ollama | off
+    chat: str = "auto"                 # auto = Gemini if GOOGLE_API_KEY is set, else no model (rules only)
+    chat_model: str = ""               # default per provider; Gemini: gemini-3.1-flash-lite
+
     # Voice notes -> text (faster-whisper, runs locally)
     whisper_model: str = "small"
 
@@ -70,6 +74,7 @@ class Settings:
     api_token: str = ""                # bearer token every API client must send
     host: str = "127.0.0.1"            # 0.0.0.0 inside Docker; keep it private (see docs/deploy.md)
     port: int = 8080
+    public_url: str = ""               # how the phone reaches the server, e.g. https://pc.tailnet.ts.net
 
     # Voice calls (v0.4)
     user_name: str = ""                # how the assistant addresses you
@@ -95,6 +100,8 @@ class Settings:
         s.claude_model = e("LIFEPILOT_CLAUDE_MODEL", s.claude_model)
         s.ollama_url = e("OLLAMA_URL", s.ollama_url)
         s.ollama_model = e("OLLAMA_MODEL", s.ollama_model)
+        s.chat = e("LIFEPILOT_CHAT", s.chat).lower()
+        s.chat_model = e("LIFEPILOT_CHAT_MODEL", s.chat_model)
         s.whisper_model = e("WHISPER_MODEL", s.whisper_model)
         s.shadow_mode = _bool(e("SHADOW_MODE"), s.shadow_mode)
         s.debrief_time = _parse_time(e("DEBRIEF_TIME", ""), s.debrief_time)
@@ -110,6 +117,7 @@ class Settings:
         s.api_token = e("LIFEPILOT_API_TOKEN", s.api_token)
         s.host = e("LIFEPILOT_HOST", s.host)
         s.port = int(e("LIFEPILOT_PORT", s.port))
+        s.public_url = e("LIFEPILOT_PUBLIC_URL", s.public_url).rstrip("/")
         s.user_name = e("LIFEPILOT_USER_NAME", s.user_name)
         s.google_api_key = e("GOOGLE_API_KEY", s.google_api_key)
         s.voice_model = e("LIFEPILOT_VOICE_MODEL", s.voice_model)
