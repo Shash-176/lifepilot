@@ -34,6 +34,13 @@
             </intent-filter>
         </activity>
 
+        <!-- The conversation: the server's chat page, with calls opened natively. -->
+        <activity
+            android:name=".ChatActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- The ringing and in-call screen. Shows over the lock screen like a phone call. -->
         <activity
             android:name=".CallActivity"

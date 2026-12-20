@@ -18,8 +18,8 @@ android {
         applicationId = "org.lifepilot.app"
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.4.0"
+        versionCode = 2
+        versionName = "0.6.0"
         // arm64 covers nearly every phone in use; x86_64 is for the emulator.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         buildConfigField("boolean", "HAS_FIREBASE", hasFirebase.toString())

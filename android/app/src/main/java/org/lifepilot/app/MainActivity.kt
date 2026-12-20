@@ -125,6 +125,11 @@ class MainActivity : ComponentActivity() {
                     enabled = settings.configured && !busy,
                     modifier = Modifier.fillMaxWidth().height(64.dp),
                 ) { Text("Talk to LifePilot", fontSize = 18.sp) }
+                OutlinedButton(
+                    onClick = { startActivity(Intent(this@MainActivity, ChatActivity::class.java)) },
+                    enabled = settings.configured,
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                ) { Text("Open chat, memory and routines", fontSize = 16.sp) }
 
                 Text(status)
                 Spacer(Modifier.height(16.dp))

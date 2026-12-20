@@ -41,4 +41,17 @@ class LogicTest {
         assertEquals(listOf(3L, 1L), plan.map { it.first.id })
         assertEquals(now.plusSeconds(60 + Logic.BACKUP_GRACE_SECONDS), plan[0].second)
     }
+
+    @Test fun chatAddressCarriesTheTokenInTheFragmentOnly() {
+        assertEquals("https://pc.tail.ts.net/chat#token=abc-_1", Logic.chatUrl("https://pc.tail.ts.net/", "abc-_1"))
+        assertEquals("https://pc.tail.ts.net/chat", Logic.chatUrl("https://pc.tail.ts.net", ""))
+    }
+
+    @Test fun readsTheRingingCallFromTheFragment() {
+        val p = Logic.fragmentParams("answer=call-7&reason=Gym%20at%206%20%26%20water")
+        assertEquals("call-7", p["answer"])
+        assertEquals("Gym at 6 & water", p["reason"])
+        assertTrue(Logic.fragmentParams(null).isEmpty())
+        assertTrue(Logic.fragmentParams("=x&junk").isEmpty())
+    }
 }
