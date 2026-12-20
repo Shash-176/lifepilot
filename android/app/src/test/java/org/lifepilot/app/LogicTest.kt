@@ -2,6 +2,7 @@ package org.lifepilot.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,5 +54,31 @@ class LogicTest {
         assertEquals("Gym at 6 & water", p["reason"])
         assertTrue(Logic.fragmentParams(null).isEmpty())
         assertTrue(Logic.fragmentParams("=x&junk").isEmpty())
+    }
+
+    @Test fun onlyBankAlertsLeaveThePhone() {
+        listOf(
+            "Sent Rs.55.00\nFrom HDFC Bank A/C *5678\nTo RAJU TEA\nOn 20/12/26\nRef 434512345111\nNot You? Call 18002586161",
+            "Dear UPI user A/C X1234 debited by 240.0 on date 18Dec26 trf to SHARMA KIRANA Refno 434512345678 -SBI",
+            "Rs 250.00 spent on HDFC Bank Card XX1234 at SWIGGY on 2026-12-20:13:05:11. Never share your OTP.",
+            "ICICI Bank Acct XX123 debited for Rs 240.00 on 18-Dec-26; SHARMA credited. UPI:434512345678.",
+            "Credit Alert! Rs.500.00 credited to HDFC Bank A/c XX5678 on 20-12-26 from VPA asha@okaxis",
+        ).forEach { assertTrue(it, Logic.looksLikeBankAlert(it)) }
+        listOf(
+            "123456 is your OTP for a transaction of Rs 500 at AMAZON on card XX1234",
+            "OTP for txn of Rs 500 at AMAZON on card XX1234 is 482913. Never share it.",
+            "Your verification code is 4821. Rs 1 will be debited from your account to check it",
+            "See you at 5? I paid for the tickets",
+            "Mom: send the 500 when you can",
+            "Flat 50% off today only!",
+        ).forEach { assertFalse(it, Logic.looksLikeBankAlert(it)) }
+    }
+
+    @Test fun theSameMessageHasTheSameKey() {
+        val at = 1_766_219_400_000L
+        val a = Logic.messageKey("AD-HDFCBK", "Sent Rs.55.00 To RAJU TEA", at)
+        assertEquals(a, Logic.messageKey("AD-HDFCBK", "Sent Rs.55.00 To RAJU TEA ", at + 20_000))
+        assertNotEquals(a, Logic.messageKey("AD-HDFCBK", "Sent Rs.55.00 To RAJU TEA", at + 5 * 60_000))
+        assertNotEquals(a, Logic.messageKey("AD-HDFCBK", "Sent Rs.56.00 To RAJU TEA", at))
     }
 }

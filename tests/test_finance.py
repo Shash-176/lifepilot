@@ -356,3 +356,14 @@ def test_finance_api(lp):
         assert "PDF" not in c.post("/v1/finance/import", json={"text": "hello"}).json()["detail"]
         assert c.get("/v1/finance?month=soon").status_code == 422
         assert c.get("/v1/finance?month=2026-02").json()["current"] is (now.strftime("%Y-%m") == "2026-02")
+
+
+def test_a_bank_message_sent_twice_counts_once(lp):
+    card = "Rs 250.00 spent on HDFC Bank Card XX1234 at SWIGGY on 2026-12-20:13:05:11"
+    at = datetime(2026, 12, 20, 13, 5, 40, tzinfo=IST)
+    assert lp.finance.add_sms(card, at, now=NOW) == "new"
+    assert lp.finance.add_sms(card, at.astimezone(ZoneInfo("UTC")), now=NOW) == "duplicate"     # a retry
+    assert lp.finance.add_sms(card, at + timedelta(minutes=4), now=NOW) in ("new", "maybe")     # a second spend
+    pay_in = "Credit Alert! Rs.500.00 credited to HDFC Bank A/c XX5678 on 20-12-26 from VPA asha@okaxis"
+    assert lp.finance.add_sms(pay_in, at, now=NOW) == "income"
+    assert lp.finance.add_sms(pay_in, at, now=NOW) == "duplicate"

@@ -35,6 +35,10 @@ adb install app/build/outputs/apk/debug/app-debug.apk
    and set battery use to **Unrestricted**. Phones from Xiaomi, Oppo, Vivo, Realme and Samsung
    also have their own "auto-start" or "sleeping apps" lists; keep LifePilot out of them.
 4. Tap **Talk to LifePilot** and say something like "what should I do now?".
+5. **Open chat, memory and routines** shows the same conversation as the chat page on your laptop,
+   with your memories, routines and saved outputs. Its Call button and its ring banner open the call screen.
+6. Optional: under *Money from bank alerts*, tap **Read bank payment alerts** so spending counts without
+   typing it.
 
 ## Letting the server ring the phone (Firebase)
 
@@ -79,5 +83,7 @@ reminder with what you agreed. Alarms are set again after the phone restarts.
 | Exact alarms, run at startup | Backup alarms for times you agreed |
 | Internet | Reaching your server |
 | Bluetooth connect | Using a headset on calls |
+| SMS (receive, read), only if you turn on bank alerts | Payment alerts from your bank, for the money page |
 
-The app reads nothing else on the phone in v0.4.
+Bank alerts are off until you turn them on. Then only messages that look like a payment alert leave the
+phone; one-time codes and personal texts never do. See [money.md](money.md#bank-alerts-from-your-phone).

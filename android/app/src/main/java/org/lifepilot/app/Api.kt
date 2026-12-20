@@ -82,6 +82,12 @@ class Api(private val settings: Settings) {
         }
     }
 
+    /** Bank alerts, as {"text", "received"} objects. The server answers new, duplicate, ignored and so on. */
+    fun sendBankMessages(messages: JSONArray): List<String> {
+        val res = JSONObject(send("POST", "/v1/finance/sms", JSONObject().put("messages", messages))).getJSONArray("results")
+        return (0 until res.length()).map { res.getString(it) }
+    }
+
     fun followupStatus(id: Long): String = JSONObject(send("GET", "/v1/followups/$id")).getString("status")
 
     companion object {

@@ -39,6 +39,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -52,6 +53,34 @@ class MainActivity : ComponentActivity() {
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
+    /** What the bank alerts section shows; changed by its permission answer and by catching up. */
+    private var bankOn by mutableStateOf(false)
+    private var bankNote by mutableStateOf("")
+
+    private val smsPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (BankMessages.permitted(this)) {
+            settings.bankMessages = true
+            bankOn = true
+            catchUp()
+        } else {
+            bankNote = "Android didn't allow it. If it said the setting is restricted, open App info, tap ⋮, " +
+                "choose Allow restricted settings, and try again."
+        }
+    }
+
+    private fun catchUp() {
+        bankNote = "Looking for bank alerts from the last 60 days…"
+        lifecycleScope.launch {
+            val found = withContext(Dispatchers.IO) { try { BankMessages.catchUp(this@MainActivity) } catch (_: Exception) { -1 } }
+            bankNote = when {
+                found < 0 -> "Couldn't read your messages."
+                found == 0 -> "On. No bank alerts in the last 60 days; new ones are sent as they arrive."
+                else -> "On. Found $found bank alerts. Sent so far: ${BankMessages.sentCount(this@MainActivity)}. " +
+                    "Check them on the Money page."
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
@@ -61,6 +90,8 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= 31) add(Manifest.permission.BLUETOOTH_CONNECT)
         }
         permissions.launch(wanted.toTypedArray())
+        bankOn = BankMessages.on(this)
+        if (bankOn) bankNote = "On. Sent so far: ${BankMessages.sentCount(this)}."
         setContent { MaterialTheme { Home() } }
     }
 
@@ -69,6 +100,7 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.HAS_FIREBASE) settings.pushToken = fcmToken() ?: settings.pushToken
         val api = Api(settings)
         val canRing = api.registerDevice()
+        if (BankMessages.on(this@MainActivity)) try { BankMessages.flush(this@MainActivity) } catch (_: Exception) { }
         val alarms = try { BackupAlarms.sync(this@MainActivity) } catch (_: Exception) { -1 }
         val waiting = api.pendingCalls().lastOrNull()
         if (waiting != null) CallNotifications.ring(this@MainActivity, waiting)
@@ -154,7 +186,36 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(16.dp))
                 Text("So calls always get through", fontSize = 20.sp)
                 Permissions()
+
+                Spacer(Modifier.height(16.dp))
+                Text("Money from bank alerts", fontSize = 20.sp)
+                BankAlerts()
             }
+        }
+    }
+
+    @Composable
+    private fun BankAlerts() {
+        Text("LifePilot can read your bank's payment texts, so what you spend counts without typing it. " +
+            "Only messages that look like a debit or credit alert leave this phone. One-time codes and personal " +
+            "texts never do. It can't move money.")
+        if (!bankOn) {
+            OutlinedButton(onClick = {
+                smsPermission.launch(arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS))
+            }, enabled = settings.configured) { Text("Read bank payment alerts") }
+        } else {
+            OutlinedButton(onClick = { catchUp() }) { Text("Catch up on the last 60 days") }
+            OutlinedButton(onClick = {
+                settings.bankMessages = false
+                bankOn = false
+                bankNote = "Off. To stop LifePilot from reading messages at all, remove SMS in App info, Permissions."
+            }) { Text("Stop reading bank alerts") }
+        }
+        if (bankNote.isNotEmpty()) Text(bankNote)
+        if (bankNote.startsWith("Android didn't")) {
+            OutlinedButton(onClick = {
+                startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }) { Text("Open App info") }
         }
     }
 

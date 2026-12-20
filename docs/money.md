@@ -9,7 +9,7 @@ app or move money.
 | --- | --- |
 | You | Say or type it: "paid 240 at Sharma Kirana" in the chat, Telegram or on a call |
 | Bank statement | `/money` → Import statement, or `python -m lifepilot import FILE.csv "HDFC 1234"` |
-| Bank messages | `POST /v1/finance/sms` from your phone (the app doesn't read messages yet) |
+| Bank messages | The Android app: Home → *Read bank payment alerts* (see below), or `POST /v1/finance/sms` |
 
 Every UPI app pays from a bank account, so your bank's statement covers Google Pay, PhonePe, Paytm and the
 rest in one file. Download it as **CSV**. An Excel file works after *Save As → CSV*. PDFs don't.
@@ -52,6 +52,21 @@ month". You get one message at 80% and one at 100%, outside quiet hours.
 * Small payments to one place that add up: five or more in a month, averaging ₹300 or less.
 
 These are patterns in your own numbers, not financial advice.
+
+## Bank alerts from your phone
+
+On the app's Home screen, tap **Read bank payment alerts** and allow SMS. The app then sends each new
+debit or credit alert as it arrives, and **Catch up on the last 60 days** sends the ones already in your
+inbox. A message the server has seen before is ignored, so catching up twice counts nothing twice.
+
+The phone decides what leaves it: only texts that look like a payment alert (a word like debited, credited,
+spent or sent, an account, card or UPI mention, and a number). A message about a one-time code never
+leaves, even from a bank. Personal texts never leave. If the server can't be reached, alerts wait on the
+phone and go the next time it can.
+
+Android 15 and later block SMS access for apps installed from a file until you allow it: if it says
+the setting is restricted, open **App info → ⋮ → Allow restricted settings**, then tap the button again.
+**Stop reading bank alerts** turns it off; remove the SMS permission in App info to be sure.
 
 ## Privacy
 

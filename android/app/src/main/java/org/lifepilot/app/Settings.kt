@@ -29,5 +29,10 @@ class Settings(context: Context) {
         get() = prefs.getStringSet("alarms", emptySet()) ?: emptySet()
         set(v) = prefs.edit().putStringSet("alarms", v).apply()
 
+    /** Whether you turned on reading your bank's payment alerts. */
+    var bankMessages: Boolean
+        get() = prefs.getBoolean("bank_messages", false)
+        set(v) = prefs.edit().putBoolean("bank_messages", v).apply()
+
     val configured: Boolean get() = serverUrl.isNotBlank() && token.isNotBlank()
 }

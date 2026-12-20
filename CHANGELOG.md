@@ -29,6 +29,9 @@ and each ships something usable on its own. Version 1.0 is the first one you'd u
   one payment stays one payment across feeds, monthly budgets with alerts at 80% and 100%, recurring and
   unusual payments, month comparison, and a `/money` page. Commands `money_insights`, `recurring_payments`,
   `set_budget`, `clear_budget`, `exclude_payment`, `same_payment`; `python -m lifepilot import FILE`.
+* Android app 0.6.0: an *Open chat, memory and routines* screen (the server's chat page, with native calls),
+  and opt-in bank alerts: payment texts are sent as they arrive, with a 60-day catch-up. Only alerts leave the
+  phone; one-time codes never do. The server ignores a message it has already seen.
 * Merchant names match whole words, so "Coca Cola" is no longer a cab ride.
 * Background jobs: `start_job`, `list_jobs`, `cancel_job`; outputs (`save_output`, `list_outputs`,
   `read_output`, Outputs panel); `web_search` (Gemini with Google Search, suggestions shown) and

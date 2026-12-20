@@ -75,4 +75,29 @@ object Logic {
             else java.net.URLDecoder.decode(part.substring(0, i), "UTF-8") to
                 java.net.URLDecoder.decode(part.substring(i + 1), "UTF-8")
         }.toMap()
+
+    private val MOVED = Regex("""\b(debited|credited|spent|sent|paid|received|withdrawn|deducted|transferred|debit|credit)\b""",
+        RegexOption.IGNORE_CASE)
+    private val ACCOUNT = Regex("""\b(a/?c|acct|account|card|upi|vpa|imps|neft)\b|\b[x*]{1,}\d{3,}|@\w""", RegexOption.IGNORE_CASE)
+    private val NUMBER = Regex("""\d""")
+    private val CODE_WORD = Regex("""\b(otp|one[- ]time password|verification code|passcode|cvv)\b""", RegexOption.IGNORE_CASE)
+    private val SHARE_WARNING = Regex("""\b(never|do not|don't|dont|not to)\s+share\b[^.\n]*""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Whether a text message looks like a bank's payment alert. Only these ever leave the phone, so
+     * personal messages stay on it. A message about a one-time code never leaves, alert or not;
+     * only a "never share your OTP" warning is allowed.
+     */
+    fun looksLikeBankAlert(body: String): Boolean {
+        if (CODE_WORD.containsMatchIn(SHARE_WARNING.replace(body, ""))) return false
+        return MOVED.containsMatchIn(body) && ACCOUNT.containsMatchIn(body) && NUMBER.containsMatchIn(body)
+    }
+
+    /** The same message seen twice (as it arrived, and again from the inbox) has the same key. */
+    fun messageKey(sender: String, body: String, sentAtMillis: Long): String {
+        val minute = sentAtMillis / 60_000
+        val bytes = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("$sender|$minute|${body.trim()}".toByteArray())
+        return bytes.take(12).joinToString("") { "%02x".format(it) }
+    }
 }

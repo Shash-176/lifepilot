@@ -15,7 +15,7 @@ import calendar
 import hashlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import TYPE_CHECKING, Any
 
@@ -186,7 +186,13 @@ class Finance:
     def add_sms(self, text: str, received: datetime, *, now: datetime | None = None) -> str:
         """One bank message. Only the payment is kept, never the message. Returns `add`'s answer, or ignored."""
         r = parse_sms(text, received)
-        return self.add(r, source="sms", now=now or self.lp.now()) if r else "ignored"
+        if r is None:
+            return "ignored"
+        # The same message sent again (the phone retrying, or catching up on its inbox) is one payment.
+        # Two identical card alerts a few minutes apart are two: the minute it arrived is in the key.
+        minute = received.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+        key = "sms:" + hashlib.sha256(f"{minute}|{' '.join(text.split())}".encode()).hexdigest()[:24]
+        return self.add(r, source="sms", now=now or self.lp.now(), key=key)
 
     # ------------------------------------------------------------------ corrections
     def _txn(self, txn_id: int):

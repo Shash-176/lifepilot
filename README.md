@@ -290,9 +290,9 @@ Simplest: a Task Scheduler entry that runs `.venv\Scripts\python.exe -m lifepilo
 * **One memory, many agents.** Every change is an event in `events` with an actor and a `cause`, so any
   decision can be traced back to the words that caused it. Views (`tasks`, `transactions`, `ideas`, …) are
   disposable: `python -m lifepilot rebuild` replays the ledger.
-* **Money is read-only and private.** Nothing here moves money or logs in to payment apps. The Android app
-  will parse bank SMS on the phone and send only transaction records; the UPI-reference dedupe they need is
-  already in place.
+* **Money is read-only and private.** Nothing here moves money or logs in to payment apps. If you turn on
+  bank alerts, the Android app sends only messages that look like a payment alert, and the server keeps the
+  payment, not the message.
 * **Commands, not free-form writes.** A language model will only ever change your life through the typed,
   validated commands, and every change it makes can be traced back to the words that caused it.
 * **Explainable by default.** Every item and every interruption carries a one-line *why*.
