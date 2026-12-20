@@ -73,19 +73,25 @@ class UptimeLog:
 class UptimeReport:
     since: datetime
     until: datetime
+    log_started: datetime | None
     coverage: float                    # share of the window with the server up
     on_ac: float | None                # share of beats taken on mains power
     gaps: list[tuple[datetime, datetime]] = field(default_factory=list)
 
     def text(self) -> str:
-        lines = [f"Server up {self.coverage:.0%} of the time since {self.since:%d %b %H:%M}."]
+        start = self.since
+        note = ""
+        if self.log_started and self.log_started > self.since:
+            start, note = self.log_started, " (when the uptime log began)"
+        lines = [f"Server up {self.coverage:.0%} of the time since {start:%a %d %b %H:%M}{note}."]
         if self.on_ac is not None:
             lines.append(f"Plugged in for {self.on_ac:.0%} of that.")
         if self.gaps:
             lines.append(f"{len(self.gaps)} gap(s):")
             for a, b in self.gaps[-15:]:
                 mins = int((b - a).total_seconds() // 60)
-                lines.append(f"  {a:%a %d %b %H:%M} to {b:%H:%M} ({mins} min)")
+                end = f"{b:%H:%M}" if b.date() == a.date() else f"{b:%a %d %b %H:%M}"
+                lines.append(f"  {a:%a %d %b %H:%M} to {end} ({mins} min)")
         else:
             lines.append("No gaps.")
         return "\n".join(lines)
@@ -95,12 +101,15 @@ def report(log: UptimeLog, now: datetime, days: int = 7) -> UptimeReport:
     since = now - timedelta(days=days)
     beats = log.read(since)
     if not beats:
-        return UptimeReport(since, now, 0.0, None, [(since, now)])
-    window = (now - since).total_seconds()
+        return UptimeReport(since, now, None, 0.0, None, [(since, now)])
     first = beats[0][0]
+    started = log.read(datetime.min.replace(tzinfo=since.tzinfo))[0][0]
+    # Time before the log existed isn't downtime: measure from whichever is later.
+    start = max(since, started)
+    window = max((now - start).total_seconds(), 1.0)
     gaps: list[tuple[datetime, datetime]] = []
-    if first - since > timedelta(minutes=GAP_MIN):
-        gaps.append((since, first))
+    if first - start > timedelta(minutes=GAP_MIN):
+        gaps.append((start, first))
     for (a, _), (b, _) in zip(beats, beats[1:]):
         if b - a > timedelta(minutes=GAP_MIN):
             gaps.append((a, b))
@@ -109,4 +118,4 @@ def report(log: UptimeLog, now: datetime, days: int = 7) -> UptimeReport:
     down = sum((b - a).total_seconds() for a, b in gaps)
     known = [s for _, s in beats if s != "unknown"]
     on_ac = (sum(s == "ac" for s in known) / len(known)) if known else None
-    return UptimeReport(since, now, max(0.0, 1 - down / window), on_ac, gaps)
+    return UptimeReport(since, now, started, max(0.0, 1 - down / window), on_ac, gaps)

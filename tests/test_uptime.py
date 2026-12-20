@@ -17,11 +17,11 @@ def test_beats_are_spaced_and_gaps_reported(tmp_path):
     lines = (tmp_path / "uptime.log").read_text().splitlines()
     assert len(lines) < 10 * 60 // BEAT_MIN + 2          # one line per BEAT_MIN, not per minute
     r = report(log, start + timedelta(hours=10), days=1)
-    assert len([g for g in r.gaps if g[0] > start]) == 1  # the hour down (plus the time before the log began)
-    a, b = [g for g in r.gaps if g[0] > start][0]
+    assert len(r.gaps) == 1          # only the hour down: time before the log began doesn't count
+    a, b = r.gaps[0]
     assert timedelta(minutes=55) <= b - a <= timedelta(minutes=70)
     assert 0.75 < r.on_ac < 0.85
-    assert "gap" in r.text()
+    assert 0.85 < r.coverage < 0.92 and "when the uptime log began" in r.text()
 
 
 def test_empty_log_is_all_down(tmp_path):

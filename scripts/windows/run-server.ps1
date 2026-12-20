@@ -13,8 +13,9 @@ $env:PYTHONUTF8 = "1"
 while ($true) {
     # keep the log under ~5 MB
     if ((Test-Path $log) -and ((Get-Item $log).Length -gt 5MB)) { Move-Item -Force $log "$log.1" }
-    Add-Content $log "$(Get-Date -Format s) starting LifePilot"
-    & $python -m lifepilot serve *>> $log
-    Add-Content $log "$(Get-Date -Format s) server exited with code $LASTEXITCODE; restarting in 10 s"
+    Add-Content -Encoding ascii $log "$(Get-Date -Format s) starting LifePilot"
+    # cmd's redirection keeps Python's UTF-8 output as is (PowerShell 5's *>> would write UTF-16)
+    cmd /c "`"$python`" -m lifepilot serve >> `"$log`" 2>&1"
+    Add-Content -Encoding ascii $log "$(Get-Date -Format s) server exited with code $LASTEXITCODE; restarting in 10 s"
     Start-Sleep -Seconds 10
 }
