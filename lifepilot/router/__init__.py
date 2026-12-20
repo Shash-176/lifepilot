@@ -17,7 +17,7 @@ def route(text: str, now: datetime, *, backend: str = "rules",
           memory: Callable[[str], str | None] | None = None,
           claude_model: str = "claude-opus-5-5",
           ollama_url: str = "http://localhost:11434",
-          ollama_model: str = "llama3.1") -> tuple[list[Item], str]:
+          ollama_model: str = "qwen3.5:4b") -> tuple[list[Item], str]:
     """Returns (items, backend actually used)."""
     if backend in ("claude", "ollama"):
         try:

@@ -20,6 +20,7 @@
   metrics [DAYS]       shadow-mode baseline numbers for the last DAYS days (default 7)
   backup PATH          copy the ledger to PATH safely, even while the server runs
   uptime [DAYS]        how much of the last DAYS days the server was up, and the gaps
+  compare-router [N]   replay your last N captures through rules and the local model (Ollama)
 """
 from __future__ import annotations
 
@@ -52,6 +53,10 @@ def main(argv: list[str] | None = None) -> int:
         from .uptime import UptimeLog, report
         log = UptimeLog(s.db_path.parent / "uptime.log")
         print(report(log, datetime.now(s.timezone).replace(microsecond=0), int(args[0]) if args else 7).text())
+        return 0
+    if cmd == "compare-router":
+        from .router.compare import compare
+        print(compare(LifePilot(s), int(args[0]) if args else 30))
         return 0
     if cmd == "serve":
         from .server import run as serve

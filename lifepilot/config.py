@@ -46,7 +46,7 @@ class Settings:
     router: str = "rules"
     claude_model: str = "claude-opus-5-5"
     ollama_url: str = "http://localhost:11434"
-    ollama_model: str = "llama3.1"
+    ollama_model: str = "qwen3.5:4b"   # fits a 4 GB graphics card; see docs/local-models.md
 
     # Voice notes -> text (faster-whisper, runs locally)
     whisper_model: str = "small"
