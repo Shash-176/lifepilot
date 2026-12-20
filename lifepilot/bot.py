@@ -544,7 +544,7 @@ class TelegramNotifier:
                 await _send_next_label(chat_id, _Ctx(self.app))
             return
         text = f"{n.text}\nwhy: {n.reason}" if n.reason else n.text
-        if n.kind == "routine":
+        if n.kind in ("routine", "job"):
             await bot.send_message(chat_id, n.text, disable_notification=(n.rung == "silent note"))
             return
         if n.kind == "chief":

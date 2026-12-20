@@ -61,6 +61,10 @@ How to behave:
   sentence and say you'll remember it. Don't save passing moods or one-off plans (those are tasks or
   reminders). Fix out-of-date memories with update_memory; forget one when they ask.
 - Use what you remember naturally, without reciting it.
+- For bigger asks that take many steps or research ("plan my exam week", "compare gyms near me"), use
+  start_job and tell them you'll message when it's done. Small things, just do now. To keep something they'll
+  want later (a plan, a list, a draft), use save_output.
+- For current facts (prices, hours, news) use web_search if you have it, and say where it came from.
 - For anything on a schedule ("every weekday at 9", "every 2 hours") use create_routine; for a one-off
   ("remind me at 5", "call me tomorrow at 8") use remind_me. list_routines shows what's set.
 - You can't move money, buy anything, or send messages to other people. With Gmail connected you can write
@@ -222,7 +226,8 @@ class Conversation:
                                 may_confirm=may_confirm)
 
     async def _loop(self, system: str, msgs: list[dict[str, Any]], *, source: str, utterance: str,
-                    now: datetime, may_confirm: set[str]) -> tuple[str, dict[str, Any]]:
+                    now: datetime, may_confirm: set[str], rounds: int = MAX_ROUNDS,
+                    stop=None) -> tuple[str, dict[str, Any]]:
         """Ask the model, run the tools it picks, repeat until it answers in words (or MAX_ROUNDS)."""
         model = self.model
         assert model is not None
@@ -233,8 +238,11 @@ class Conversation:
         asked: list[str] = []
         approvals: list[int] = []
         usage = {"in": 0, "out": 0}
+        suggestions: list[str] = []
         turn = Turn("")
-        for _ in range(MAX_ROUNDS):
+        for _ in range(rounds):
+            if stop is not None and stop():
+                break
             turn = await asyncio.to_thread(model.respond, system, msgs, tools)
             for k in usage:
                 usage[k] += turn.usage.get(k, 0)
@@ -243,8 +251,16 @@ class Conversation:
             msgs.append({"role": "assistant", "text": turn.text, "calls": turn.calls, "raw": turn.raw})
             results = []
             for call in turn.calls:
-                r = self._tool(call.name, call.args, source=source, utterance=utterance, now=now,
-                               may_confirm=may_confirm)
+                spec = self.lp.commands.specs.get(call.name)
+                if spec is not None and spec.slow:      # network-bound and read-only: off the event loop
+                    r = await asyncio.to_thread(self._tool, call.name, call.args, source=source, utterance=utterance,
+                                                now=now, may_confirm=may_confirm)
+                else:
+                    r = self._tool(call.name, call.args, source=source, utterance=utterance, now=now,
+                                   may_confirm=may_confirm)
+                html = r.get("data", {}).pop("suggestions_html", None) if isinstance(r.get("data"), dict) else None
+                if html:
+                    suggestions.append(html)
                 results.append((call, r))
                 used.append({"name": call.name, "ok": r["ok"], "message": r["message"]}
                             | ({"asked": True} if r.get("needs_confirmation") else {}))
@@ -263,6 +279,8 @@ class Conversation:
             meta["asked"] = sorted(set(asked))
         if approvals:
             meta["approvals"] = approvals
+        if suggestions:
+            meta["search_suggestions"] = suggestions[-3:]   # Google asks for these next to grounded results
         return answer, meta
 
     async def task(self, instruction: str, *, source: str, name: str = "a scheduled job",

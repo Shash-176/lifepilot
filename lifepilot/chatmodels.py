@@ -114,6 +114,36 @@ class Gemini:
         return Turn(text.strip(), calls, raw=content, usage=usage)
 
 
+    def search(self, query: str) -> dict[str, Any]:
+        """A web search, answered by Gemini with Google Search grounding, in its own request.
+
+        Returns the answer, its sources, and Google's search-suggestions HTML, which Google's terms ask
+        apps to show next to grounded results (the chat page does, in a sandboxed frame).
+        """
+        t = self.types
+        cfg: dict[str, Any] = {"tools": [t.Tool(google_search=t.GoogleSearch())]}
+        if self.model.startswith("gemini-3"):
+            cfg["thinking_config"] = t.ThinkingConfig(thinking_level="low")
+        try:
+            resp = self.client.models.generate_content(
+                model=self.model, contents=f"Search the web and answer briefly, with facts and dates: {query}",
+                config=t.GenerateContentConfig(**cfg))
+        except Exception as exc:  # noqa: BLE001
+            raise ModelError(_gemini_error(exc)) from exc
+        cand = resp.candidates[0] if resp.candidates else None
+        parts = (cand.content.parts or []) if cand and cand.content else []
+        text = "".join(p.text for p in parts if getattr(p, "text", None) and not getattr(p, "thought", False))
+        gm = getattr(cand, "grounding_metadata", None)
+        sources, html = [], None
+        if gm:
+            for ch in gm.grounding_chunks or []:
+                if ch.web and ch.web.uri:
+                    sources.append({"title": ch.web.title or ch.web.domain or "", "url": ch.web.uri})
+            if gm.search_entry_point and gm.search_entry_point.rendered_content:
+                html = gm.search_entry_point.rendered_content
+        return {"answer": text.strip(), "sources": sources[:8], "suggestions_html": html}
+
+
 def _gemini_error(exc: Exception) -> str:
     code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
     if code == 429:

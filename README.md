@@ -155,6 +155,12 @@ in your own Google Cloud project) and LifePilot reads your calendar and inbox, f
 around meetings, adds focus blocks and writes email drafts you send yourself. It never sends mail or
 invites anyone. See [docs/google.md](docs/google.md).
 
+## Background jobs (v0.6)
+
+Bigger asks ("plan my exam week", "compare three gyms near me", "draft replies to my unread mail")
+run as background jobs: LifePilot works on them alone, with web search, saves the result to Outputs
+on the chat page, and messages you when it's done. See [docs/jobs.md](docs/jobs.md).
+
 ## Run it on your laptop as the server (recommended from v0.5)
 
 See [docs/laptop-server.md](docs/laptop-server.md): one PowerShell script keeps a plugged-in Windows

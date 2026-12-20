@@ -25,6 +25,9 @@ and each ships something usable on its own. Version 1.0 is the first one you'd u
   `check_inbox`, `read_email`, `draft_email` (drafts only, never sends); calendar in the morning brief,
   the chat and calls; the planner subtracts meetings from the time you have; `google-connect` CLI.
   Tools needing Google are offered only once it's connected.
+* Background jobs: `start_job`, `list_jobs`, `cancel_job`; outputs (`save_output`, `list_outputs`,
+  `read_output`, Outputs panel); `web_search` (Gemini with Google Search, suggestions shown) and
+  `read_webpage` (public addresses only); `/v1/jobs`, `/v1/outputs`.
 * Tests run in an empty folder, so a real data/ folder is never touched.
 * Calls start talking as soon as you connect (they were silent), connect 5 seconds faster, and a tool
   call the voice model repeats runs once.

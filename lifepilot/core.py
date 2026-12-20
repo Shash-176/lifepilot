@@ -15,6 +15,7 @@ from .commands import Commands
 from .config import Settings
 from .ledger import Ledger
 from .google_api import Google, brief_lines as google_brief_lines
+from .jobs import Jobs
 from .memory import Memory
 from .routines import Routines
 from .router import Item, route
@@ -55,6 +56,7 @@ class LifePilot:
         self.conversation = Conversation(self)   # the model loads on first use
         self.routines = Routines(self)
         self.memory = Memory(self)
+        self.jobs = Jobs(self)
         self.google = Google(self.s)               # Calendar and Gmail, once you connect them
         self.planner.busy = lambda a, b: self.google.busy_minutes(a, b) if self.google.connected else 0
         self.brief_hooks: list = [lambda now: google_brief_lines(self.google, now)]
