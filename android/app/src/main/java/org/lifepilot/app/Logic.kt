@@ -59,4 +59,20 @@ object Logic {
         followups.map { it to it.due.plusSeconds(BACKUP_GRACE_SECONDS) }
             .filter { (_, at) -> at.isAfter(now) && at.isBefore(now.plusSeconds(horizonHours * 3600)) }
             .sortedBy { it.second }
+
+    /**
+     * The chat page's address. The token rides in the #fragment: the page reads it and clears it,
+     * and a fragment is never sent to the server or written to its logs.
+     */
+    fun chatUrl(server: String, token: String): String =
+        server.trimEnd('/') + "/chat" + if (token.isBlank()) "" else "#token=" + java.net.URLEncoder.encode(token, "UTF-8")
+
+    /** "answer=12&reason=Gym%20time" from an address's #fragment, decoded. */
+    fun fragmentParams(fragment: String?): Map<String, String> =
+        (fragment ?: "").split("&").mapNotNull { part ->
+            val i = part.indexOf('=')
+            if (i <= 0) null
+            else java.net.URLDecoder.decode(part.substring(0, i), "UTF-8") to
+                java.net.URLDecoder.decode(part.substring(i + 1), "UTF-8")
+        }.toMap()
 }
