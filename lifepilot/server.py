@@ -21,10 +21,14 @@ import logging
 from datetime import datetime
 from typing import Any
 
+from importlib import resources
+
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .calls import CallManager, CallNotifier, FcmPusher
 from .commands import CommandError
 from .config import Settings
 from .core import LifePilot, describe
@@ -39,6 +43,35 @@ class CaptureIn(BaseModel):
     source: str = "api"
 
 
+class DeviceIn(BaseModel):
+    device: str = Field(min_length=4, max_length=100)   # stable per install, chosen by the app
+    platform: str = Field(pattern="^(android|web)$")
+    name: str | None = Field(default=None, max_length=100)
+    push_token: str | None = Field(default=None, max_length=4096)
+
+
+class RateIn(BaseModel):
+    worth_it: bool
+
+
+class OfferIn(BaseModel):
+    sdp: str = Field(max_length=100_000)
+    type: str
+    pc_id: str | None = None
+    restart_pc: bool | None = None
+
+
+class IceIn(BaseModel):
+    candidate: str
+    sdp_mid: str
+    sdp_mline_index: int
+
+
+class IcePatchIn(BaseModel):
+    pc_id: str
+    candidates: list[IceIn]
+
+
 class CommandIn(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     utterance: str | None = Field(default=None, max_length=4000)  # the words that led to it
@@ -47,17 +80,21 @@ class CommandIn(BaseModel):
 
 
 def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
-              notifier: Notifier | None = None, heartbeat_s: float | None = 60.0,
-              extra_startup=None, extra_shutdown=None) -> FastAPI:
+              notifier: Notifier | None = None, calls: CallManager | None = None,
+              heartbeat_s: float | None = 60.0, extra_startup=None, extra_shutdown=None) -> FastAPI:
     """Build the app. `heartbeat_s=None` turns the background heartbeat off (tests)."""
     scheduler = scheduler or Scheduler(lp)
     notifier = notifier or LogNotifier()
+    calls = calls or CallManager(lp)
+    live_calls: set[asyncio.Task] = set()
+    webrtc: dict[str, Any] = {}
 
     async def heartbeat(stop: asyncio.Event) -> None:
         while not stop.is_set():
             try:
                 for notice in scheduler.due():
                     await notifier.deliver(notice)
+                calls.expire()
             except Exception:  # noqa: BLE001 - keep beating whatever happens
                 log.exception("heartbeat failed")
             with contextlib.suppress(asyncio.TimeoutError):
@@ -75,11 +112,14 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             stop.set()
             if task:
                 await task
+            for t in list(live_calls):
+                t.cancel()
             if extra_shutdown:
                 await extra_shutdown()
 
     app = FastAPI(title="LifePilot", version=__version__, lifespan=lifespan)
-    app.state.lp, app.state.scheduler = lp, scheduler
+    app.state.lp, app.state.scheduler, app.state.calls = lp, scheduler, calls
+    app.state.pusher_ready = False
 
     def auth(request: Request) -> None:
         header = request.headers.get("authorization", "")
@@ -165,7 +205,106 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
 
     @app.get("/v1/metrics", dependencies=[Depends(auth)])
     async def metrics(days: int = 7) -> dict:
-        return baseline(lp, days=min(max(days, 1), 365))
+        m = baseline(lp, days=min(max(days, 1), 365))
+        m["calls"] = calls.stats(m["from"])
+        return m
+
+    # ----------------------------------------------------------- devices and calls
+    @app.post("/v1/devices", dependencies=[Depends(auth)])
+    async def register_device(body: DeviceIn) -> dict:
+        calls.register_device(body.device, body.platform, name=body.name, push_token=body.push_token)
+        return {"ok": True, "can_ring": bool(body.push_token) and app.state.pusher_ready}
+
+    @app.get("/v1/devices", dependencies=[Depends(auth)])
+    async def devices() -> list[dict]:
+        return [{"device": d["id"], "name": d["name"], "platform": d["platform"],
+                 "push": bool(d["push_token"]), "registered": d["registered"]} for d in calls.devices()]
+
+    @app.get("/v1/calls", dependencies=[Depends(auth)])
+    async def list_calls(limit: int = 20) -> list[dict]:
+        calls.expire()
+        rows = lp.ledger.query("SELECT * FROM calls ORDER BY offered DESC LIMIT ?", min(max(limit, 1), 200))
+        return [dict(r) for r in rows]
+
+    @app.get("/v1/calls/pending", dependencies=[Depends(auth)])
+    async def pending_calls() -> list[dict]:
+        """Rings still waiting: for a phone that missed the push."""
+        return calls.pending()
+
+    @app.post("/v1/calls", dependencies=[Depends(auth)])
+    async def start_call() -> dict:
+        """You start a call (the app's talk button): returns a call id to connect with."""
+        offer = calls.offer("you called", direction="incoming")
+        return {"call_id": offer.call_id}
+
+    def call_or_404(call_id: str):
+        c = calls.get(call_id)
+        if c is None:
+            raise HTTPException(status_code=404, detail="no such call")
+        return c
+
+    @app.post("/v1/calls/{call_id}/decline", dependencies=[Depends(auth)])
+    async def decline_call(call_id: str) -> dict:
+        call_or_404(call_id)
+        try:
+            calls.declined(call_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/v1/calls/{call_id}/rate", dependencies=[Depends(auth)])
+    async def rate_call(call_id: str, body: RateIn) -> dict:
+        call_or_404(call_id)
+        calls.rate(call_id, body.worth_it)
+        return {"ok": True}
+
+    def webrtc_handler():
+        if "handler" not in webrtc:
+            try:
+                from pipecat.transports.smallwebrtc.connection import IceServer
+                from pipecat.transports.smallwebrtc.request_handler import SmallWebRTCRequestHandler
+            except ImportError as exc:
+                raise HTTPException(status_code=501, detail="voice calls need: pip install lifepilot[voice-agent]") from exc
+            webrtc["handler"] = SmallWebRTCRequestHandler(
+                ice_servers=[IceServer(urls=u) for u in lp.s.ice_servers])
+        return webrtc["handler"]
+
+    @app.post("/v1/calls/{call_id}/webrtc", dependencies=[Depends(auth)])
+    async def call_offer(call_id: str, body: OfferIn) -> dict:
+        """Answer a call: the app sends its WebRTC offer, the concierge joins and starts talking."""
+        c = call_or_404(call_id)
+        if c["status"] in ("ended", "declined"):
+            raise HTTPException(status_code=409, detail=f"call is {c['status']}")
+        if not lp.s.google_api_key:
+            raise HTTPException(status_code=501, detail="set GOOGLE_API_KEY to enable voice calls")
+        handler = webrtc_handler()
+        from pipecat.transports.smallwebrtc.request_handler import SmallWebRTCRequest
+
+        from .voice.concierge import run_call
+
+        async def on_connection(connection) -> None:
+            t = asyncio.create_task(run_call(connection, lp, calls, call_id))
+            live_calls.add(t)
+            t.add_done_callback(live_calls.discard)
+
+        answer = await handler.handle_web_request(
+            SmallWebRTCRequest(sdp=body.sdp, type=body.type, pc_id=body.pc_id, restart_pc=body.restart_pc),
+            on_connection)
+        return answer
+
+    @app.patch("/v1/calls/{call_id}/webrtc", dependencies=[Depends(auth)])
+    async def call_ice(call_id: str, body: IcePatchIn) -> dict:
+        call_or_404(call_id)
+        from pipecat.transports.smallwebrtc.request_handler import IceCandidate, SmallWebRTCPatchRequest
+        await webrtc_handler().handle_patch_request(SmallWebRTCPatchRequest(
+            pc_id=body.pc_id, candidates=[IceCandidate(c.candidate, c.sdp_mid, c.sdp_mline_index)
+                                          for c in body.candidates]))
+        return {"ok": True}
+
+    @app.get("/call", response_class=HTMLResponse, include_in_schema=False)
+    async def call_page() -> str:
+        """A browser test phone: talk to the concierge before the Android app is installed."""
+        return resources.files("lifepilot.static").joinpath("call.html").read_text(encoding="utf-8")
 
     @app.get("/v1/events", dependencies=[Depends(auth)])
     async def events(after: int = 0, limit: int = 100) -> list[dict]:
@@ -196,7 +335,15 @@ def run(settings: Settings) -> None:
         raise SystemExit("Set LIFEPILOT_API_TOKEN in .env first (any long random string). "
                          "Try: python -c \"import secrets; print(secrets.token_urlsafe(32))\"")
     lp = LifePilot(settings)
-    notifiers: list[Notifier] = [LogNotifier()]
+    calls = CallManager(lp)
+    pusher = None
+    if settings.fcm_service_account:
+        try:
+            pusher = FcmPusher(settings.fcm_service_account, settings.fcm_project_id or None)
+            log.info("Phone ringing is on (Firebase project %s).", pusher.project)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Phone ringing is off: couldn't load the Firebase key (%s).", exc)
+    notifiers: list[Notifier] = [LogNotifier(), CallNotifier(calls, pusher)]
     startup = shutdown = None
     if settings.telegram_token and settings.telegram_user_id:
         from .bot import TelegramNotifier, build_app
@@ -213,8 +360,9 @@ def run(settings: Settings) -> None:
             await tg.updater.stop()
             await tg.stop()
             await tg.shutdown()
-    app = build_api(lp, token=settings.api_token, notifier=FanOut(*notifiers),
+    app = build_api(lp, token=settings.api_token, notifier=FanOut(*notifiers), calls=calls,
                     extra_startup=startup, extra_shutdown=shutdown)
+    app.state.pusher_ready = pusher is not None
     log.info("LifePilot %s serving on %s:%s. Shadow mode: %s.", __version__, settings.host, settings.port,
              settings.shadow_mode)
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")

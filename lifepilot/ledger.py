@@ -91,6 +91,27 @@ CREATE TABLE IF NOT EXISTS followups (
     status TEXT NOT NULL DEFAULT 'pending',  -- pending | done | cancelled
     created TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY,             -- chosen by the app, stable per install
+    name TEXT,
+    platform TEXT NOT NULL,          -- android | web
+    push_token TEXT,                 -- FCM registration token, if any
+    registered TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS calls (
+    id TEXT PRIMARY KEY,             -- call id (random, shared with the phone)
+    reason TEXT NOT NULL,            -- why LifePilot is calling, or "you called"
+    direction TEXT NOT NULL,         -- outgoing (LifePilot rang you) | incoming (you started it)
+    task INTEGER,
+    notice INTEGER,                  -- the notice.sent event that led to it
+    status TEXT NOT NULL,            -- ringing | answered | declined | missed | ended
+    offered TEXT NOT NULL,
+    answered TEXT,
+    ended TEXT,
+    duration_s INTEGER,
+    rating INTEGER                   -- 1 worth it, 0 not worth it, NULL not rated
+);
 CREATE TABLE IF NOT EXISTS predictions (
     id INTEGER PRIMARY KEY,
     agent TEXT NOT NULL,
@@ -103,9 +124,9 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 """
 
-PROJECTION_VERSION = 3  # bump when PROJECTIONS change; old views are rebuilt from the ledger
+PROJECTION_VERSION = 4  # bump when PROJECTIONS change; old views are rebuilt from the ledger
 
-PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "predictions")
+PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "devices", "calls", "predictions")
 
 
 @dataclass
@@ -207,6 +228,27 @@ class Ledger:
         elif t in ("followup.fired", "followup.cancelled"):
             x("UPDATE followups SET status=? WHERE id=?",
               ("done" if t == "followup.fired" else "cancelled", p["followup"]))
+        elif t == "device.registered":
+            x("INSERT INTO devices(id,name,platform,push_token,registered) VALUES (?,?,?,?,?) "
+              "ON CONFLICT(id) DO UPDATE SET name=excluded.name, platform=excluded.platform, "
+              "push_token=excluded.push_token, registered=excluded.registered, active=1",
+              (p["device"], p.get("name"), p["platform"], p.get("push_token"), ev.ts))
+        elif t == "device.removed":
+            x("UPDATE devices SET active=0 WHERE id=?", (p["device"],))
+        elif t == "call.offered":
+            x("INSERT INTO calls(id,reason,direction,task,notice,status,offered) VALUES (?,?,?,?,?,?,?)",
+              (p["call"], p["reason"], p.get("direction", "outgoing"), p.get("task"), p.get("notice"),
+               "ringing", ev.ts))
+        elif t == "call.answered":
+            x("UPDATE calls SET status='answered', answered=? WHERE id=?", (ev.ts, p["call"]))
+        elif t in ("call.declined", "call.missed"):
+            x("UPDATE calls SET status=?, ended=? WHERE id=? AND status='ringing'",
+              (t.split(".")[1], ev.ts, p["call"]))
+        elif t == "call.ended":
+            x("UPDATE calls SET status='ended', ended=?, duration_s=? WHERE id=?",
+              (ev.ts, p.get("duration_s"), p["call"]))
+        elif t == "call.rated":
+            x("UPDATE calls SET rating=? WHERE id=?", (int(p["rating"]), p["call"]))
         elif t == "prediction.made":
             x("INSERT INTO predictions(id,agent,subject,action,reason,created) VALUES (?,?,?,?,?,?)",
               (ev.id, p["agent"], p.get("subject"), p["action"], p["reason"], ev.ts))

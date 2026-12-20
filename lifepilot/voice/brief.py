@@ -1,0 +1,92 @@
+"""What the concierge knows when a call starts, and how its tool calls reach the agents.
+
+Kept free of any voice library so it can be tested and reused by other voice stacks.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from ..agents.money import rupees
+from ..commands import CommandError
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ..core import LifePilot
+
+PERSONA = """You are LifePilot, {name}'s personal assistant, speaking on a phone call.
+You sound like a calm, warm human assistant who knows their day. Speak in short, natural sentences,
+one or two at a time, and leave room for them to answer. Match their language: English, Hindi or Hinglish.
+
+How to behave:
+- Start by saying in one sentence why you called, then ask one question.
+- Listen to their situation before suggesting anything. Accept their reasons; never lecture or guilt them.
+- Offer at most two options at a time (for example: "20 more minutes, or switch now?").
+- Change anything only through your tools, and only what they agreed to. Never invent tasks, amounts or times.
+- After a tool call, confirm the change in a few words using the tool's message.
+- Dropping a task needs their clear yes. Call drop_task once without confirm; ask; call again with confirm true.
+- If you agree to check back, call schedule_followup.
+- When the matter is settled, say a short goodbye and call end_call. Keep most calls under two minutes.
+- Never read out ids, JSON, or long lists. Say amounts like "two hundred forty rupees".
+- Money is read-only: you can log or label payments, never move money."""
+
+
+def briefing(lp: "LifePilot", *, reason: str, said: str = "", now: datetime | None = None,
+             name: str = "the user") -> str:
+    """The system instruction for one call: persona plus the facts of right now."""
+    now = now or lp.now()
+    lines = [PERSONA.format(name=name), "", f"It is {now.strftime('%A %d %B, %I:%M %p').replace(' 0', ' ')}."]
+    if reason == "you called":
+        lines.append("They called you. Ask how you can help.")
+    else:
+        lines.append(f"Why you are calling: {reason}.")
+        if said:
+            lines.append(f"The ring said: {said}")
+    running = lp.focus.active()
+    if running:
+        mins = lp.focus.session_minutes(running, now)
+        lines.append(f"They are working on “{running['title']}”: {mins} of {running['timebox_min']} min.")
+        if running["breadcrumb"]:
+            lines.append(f"Their last note on it: {running['breadcrumb']}")
+    ranked = lp.focus.ranked(now)[:5]
+    if ranked:
+        lines.append("Open tasks, most urgent first:")
+        lines += [f"- “{s.title}” (task {s.task_id}): {s.reason}" for s in ranked]
+    plan = lp.planner.plan(now)
+    if plan.over_by:
+        moves = ", ".join(f"“{s.title}”" for s in plan.proposal) or "nothing movable (all high priority)"
+        lines.append(f"Today is {plan.over_by} min over the time left. Movable: {moves}.")
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    spent = lp.money.summary(start, now + timedelta(seconds=1))
+    if spent["count"]:
+        lines.append(f"Spent today: {rupees(spent['total_paise'])} across {spent['count']} payments.")
+    unlabelled = len(lp.money.needs_label())
+    if unlabelled:
+        lines.append(f"{unlabelled} payment(s) need a label; mention it only if the call has room.")
+    lines.append(f"Interruptions used today: {lp.chief.interruptions_today(now)} of {lp.s.interruption_budget}.")
+    return "\n".join(lines)
+
+
+def run_tool(lp: "LifePilot", name: str, args: dict[str, Any] | None, *, call_id: str,
+             utterance: str | None = None) -> dict[str, Any]:
+    """Run one agent command on the concierge's behalf. Errors come back as words the model can say."""
+    try:
+        res = lp.commands.run(name, args or {}, actor="concierge", source=f"call:{call_id}", utterance=utterance)
+    except CommandError as exc:
+        return {"ok": False, "message": f"Couldn't do that: {exc}."}
+    out = {"ok": res.ok, "message": res.message}
+    if res.needs_confirmation:
+        out["needs_confirmation"] = True
+    if res.data:
+        out["data"] = res.data
+    return out
+
+
+END_CALL = {"name": "end_call",
+            "description": "Hang up after saying goodbye, once the matter is settled.",
+            "input_schema": {"type": "object", "properties": {
+                "outcome": {"type": "string", "description": "One line on what was agreed"}},
+                "required": [], "additionalProperties": False}}
+
+
+def tool_definitions(lp: "LifePilot") -> list[dict[str, Any]]:
+    return lp.commands.schemas() + [END_CALL]
