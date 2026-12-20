@@ -145,6 +145,25 @@ CREATE TABLE IF NOT EXISTS messages (
     meta TEXT                        -- JSON: tools used, a question waiting for a yes, call or approval id
 );
 CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, id);
+CREATE TABLE IF NOT EXISTS routines (
+    id INTEGER PRIMARY KEY,          -- = id of the routine.created event
+    name TEXT NOT NULL,
+    action TEXT NOT NULL,            -- remind | call | check_in | morning_brief | weekly_review
+    text TEXT,                       -- what to say, ask about, or do
+    at TEXT,                         -- HH:MM, for a time of day
+    days TEXT,                       -- weekdays it runs on, 0=Mon: "0,1,2,3,4"
+    every_min INTEGER,               -- or every N minutes...
+    win_start TEXT,                  -- ...inside this window
+    win_end TEXT,
+    once TEXT,                       -- YYYY-MM-DD for a one-off
+    enabled INTEGER NOT NULL DEFAULT 1,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    builtin TEXT,                    -- morning | checkin | weekly for the starting routines
+    created TEXT NOT NULL,
+    last_run TEXT,
+    next_run TEXT,
+    runs INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS predictions (
     id INTEGER PRIMARY KEY,
     agent TEXT NOT NULL,
@@ -157,10 +176,10 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 """
 
-PROJECTION_VERSION = 6  # bump when PROJECTIONS change; old views are rebuilt from the ledger
+PROJECTION_VERSION = 7  # bump when PROJECTIONS change; old views are rebuilt from the ledger
 
 PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "devices", "calls",
-                     "rules", "approvals", "predictions", "messages", "messages_fts")
+                     "rules", "approvals", "predictions", "messages", "messages_fts", "routines")
 
 # Full-text search over the conversation. Marks (M*) count as letters so Hindi words stay whole.
 FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, "
@@ -337,6 +356,25 @@ class Ledger:
         elif t == "notice.sent":
             self._message(ev, "assistant", "notice", p["text"], source=p.get("kind"),
                           meta={k: p[k] for k in ("rung", "reason", "task_id") if p.get(k) is not None})
+        elif t == "routine.created":
+            x("INSERT INTO routines(id,name,action,text,at,days,every_min,win_start,win_end,once,builtin,created,"
+              "next_run) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              (ev.id, p["name"], p["action"], p.get("text"), p.get("at"), p.get("days"), p.get("every_min"),
+               p.get("start"), p.get("end"), p.get("once"), p.get("builtin"), ev.ts, p.get("next_run")))
+        elif t == "routine.changed":
+            cols = {"name": "name", "text": "text", "enabled": "enabled", "at": "at", "days": "days",
+                    "every_min": "every_min", "start": "win_start", "end": "win_end", "once": "once",
+                    "next_run": "next_run"}
+            sets = [(cols[k], int(v) if k == "enabled" else v) for k, v in p.items() if k in cols]
+            if sets:
+                x(f"UPDATE routines SET {', '.join(c + '=?' for c, _ in sets)} WHERE id=?",
+                  (*[v for _, v in sets], p["routine"]))
+        elif t == "routine.deleted":
+            x("UPDATE routines SET deleted=1, next_run=NULL WHERE id=?", (p["routine"],))
+        elif t == "routine.fired":
+            x("UPDATE routines SET last_run=?, next_run=?, runs=runs+?, "
+              "enabled=CASE WHEN ? IS NULL THEN 0 ELSE enabled END WHERE id=?",
+              (ev.ts, p.get("next_run"), 0 if p.get("missed") else 1, p.get("next_run"), p["routine"]))
         elif t == "prediction.made":
             x("INSERT INTO predictions(id,agent,subject,action,reason,created) VALUES (?,?,?,?,?,?)",
               (ev.id, p["agent"], p.get("subject"), p["action"], p["reason"], ev.ts))

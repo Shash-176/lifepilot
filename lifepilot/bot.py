@@ -544,6 +544,9 @@ class TelegramNotifier:
                 await _send_next_label(chat_id, _Ctx(self.app))
             return
         text = f"{n.text}\nwhy: {n.reason}" if n.reason else n.text
+        if n.kind == "routine":
+            await bot.send_message(chat_id, n.text, disable_notification=(n.rung == "silent note"))
+            return
         if n.kind == "chief":
             await bot.send_message(chat_id, text, reply_markup=_task_buttons(n.task_id) if n.task_id else None,
                                    disable_notification=(n.rung == "silent note"))
@@ -581,7 +584,7 @@ async def job_heartbeat(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Once a minute: tether, chief check-ins, follow-ups and the debrief, all from the scheduler."""
     sched: Scheduler = ctx.application.bot_data["scheduler"]
     notifier = TelegramNotifier(ctx.application, ctx.job.chat_id)
-    for n in sched.due():
+    for n in await sched.tick():
         await notifier.deliver(n)
 
 
@@ -600,6 +603,8 @@ def build_app(settings: Settings, *, lp: LifePilot | None = None, jobs: bool = T
     app = Application.builder().token(settings.telegram_token).build()
     app.bot_data["lp"] = lp or LifePilot(settings)
     app.bot_data["scheduler"] = Scheduler(app.bot_data["lp"])
+    if jobs:
+        app.bot_data["lp"].routines.ensure_builtins()
 
     if settings.telegram_user_id is None:
         async def whoami(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:

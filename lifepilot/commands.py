@@ -24,6 +24,7 @@ from .agents.focus import _human
 from .agents.money import rupees
 from .router.rules import parse_due
 from .router.schema import CATEGORIES, Item
+from .routines import ACTIONS, MIN_EVERY
 
 if TYPE_CHECKING:  # pragma: no cover
     from .core import LifePilot
@@ -178,6 +179,7 @@ class Commands:
             "add_task": f"Add the task “{args.get('title', '')}”",
             "log_payment": f"Log a payment of {rupees(args.get('amount_rupees', 0))}"
                            + (f" to {args['merchant']}" if args.get("merchant") else ""),
+            "delete_routine": f"Delete the routine “{(self.lp.routines.get(args.get('routine_id', 0)) or {'name': '?'})['name']}”",
             "set_rule": f"From now on, {args.get('decision')} for {args.get('command', '').replace('_', ' ')}"
                         f" ({args.get('who', 'assistant')})",
         }
@@ -290,6 +292,37 @@ class Commands:
                  "tasks, ideas, notes and payments. Use it for 'what did I say about…' or 'when did I pay…'.",
                  {"query": {"type": "string", "description": "A few words to look for"}},
                  ["query"], self._search, writes=False),
+            Spec("create_routine", "Set up something to happen on a schedule, e.g. 'every weekday at 9 call me to "
+                 "plan the day', 'remind me to stretch every 2 hours from 10 to 6', 'every Friday at 5 check which "
+                 "deadlines are at risk next week'. action: remind (send a message), call (ring their phone), "
+                 "check_in (you run the text as an instruction with your tools and message the result), "
+                 "morning_brief, weekly_review.",
+                 {"name": {"type": "string", "description": "Short name, e.g. 'Plan the day'"},
+                  "action": {"type": "string", "enum": list(ACTIONS)},
+                  "text": {"type": "string", "description": "What to say, ask about, or do"},
+                  "at": {"type": "string", "description": "Time of day, e.g. '9am' or '18:30'"},
+                  "days": {"type": "string", "description": "daily, weekdays, weekends, or days like 'mon,wed,fri'"},
+                  "every_minutes": {"type": "integer", "minimum": MIN_EVERY, "description": "Instead of at"},
+                  "between": {"type": "string", "description": "Window for every_minutes, e.g. '10am-6pm'"}},
+                 ["name", "action"], self._create_routine),
+            Spec("remind_me", "A one-off reminder at a time, as a message or a phone call.",
+                 {"text": {"type": "string", "description": "What to remind them of"},
+                  "at": {"type": "string", "description": "When: ISO 8601 or words like 'tomorrow 9am', 'at 5pm'"},
+                  "call": {"type": "boolean", "description": "Ring their phone instead of a message"}},
+                 ["text", "at"], self._remind_me),
+            Spec("change_routine", "Change a routine: its time, days, words, name, or pause (enabled false) / resume it.",
+                 {"routine_id": {"type": "integer"}, "name": {"type": "string"}, "text": {"type": "string"},
+                  "at": {"type": "string"}, "days": {"type": "string"},
+                  "every_minutes": {"type": "integer", "minimum": MIN_EVERY}, "between": {"type": "string"},
+                  "enabled": {"type": "boolean"}},
+                 ["routine_id"], self._change_routine),
+            Spec("delete_routine", "Delete a routine for good. Needs confirm: true after the person says yes.",
+                 {"routine_id": {"type": "integer"}}, ["routine_id"], self._delete_routine, destructive=True),
+            Spec("list_routines", "The routines: what runs when.", {}, [], self._list_routines, writes=False),
+            Spec("morning_brief", "Today's brief: deadlines, plan, follow-ups, yesterday's spending.",
+                 {}, [], self._morning_brief, writes=False),
+            Spec("weekly_review", "The last seven days: done, slipped, money, ideas.",
+                 {}, [], self._weekly_review, writes=False),
             Spec("what_now", "The one task to do next, and why.", {}, [], self._what_now, writes=False),
             Spec("list_tasks", "Open tasks, best first.", {}, [], self._list_tasks, writes=False),
             Spec("plan_today", "Today's plan: what fits before the end of the day and what doesn't.",
@@ -455,6 +488,87 @@ class Commands:
             text = " ".join(h["text"].split())
             lines.append(f"{day} {h['kind']}: {text[:160]}{'…' if len(text) > 160 else ''}")
         return Result(True, f"Found {len(hits)}:\n" + "\n".join(lines), data={"hits": hits})
+
+    # ------------------------------------------------------------ routines
+    def _schedule(self, a, now):
+        from .routines import ScheduleError, schedule_from
+        try:
+            return schedule_from(a, now, self._when)
+        except ScheduleError as exc:
+            raise CommandError(str(exc)) from exc
+
+    def _create_routine(self, a, *, now, actor, cause) -> Result:
+        from .routines import ScheduleError
+        if a["action"] in ("remind", "call", "check_in") and not a.get("text"):
+            raise CommandError(f"a {a['action'].replace('_', '-')} routine needs text: what to say or do")
+        sched = self._schedule(a, now)
+        try:
+            rid = self.lp.routines.create(a["name"], a["action"], sched, text=a.get("text", ""), actor=actor,
+                                          now=now, cause=cause)
+        except ScheduleError as exc:
+            raise CommandError(str(exc)) from exc
+        r = self.lp.routines.get(rid)
+        first = datetime.fromisoformat(r["next_run"])
+        return Result(True, f"Set: {a['name']}, {sched.describe()}. First one {self._say(first, now)}.",
+                      {"routine_id": rid, "next_run": r["next_run"]})
+
+    def _remind_me(self, a, *, now, actor, cause) -> Result:
+        from .routines import Schedule, ScheduleError
+        when = self._when(a["at"], now)
+        if when <= now:
+            raise CommandError("that time has already passed")
+        sched = Schedule(at=when.time().replace(second=0, microsecond=0), once=when.date())
+        try:
+            rid = self.lp.routines.create(a["text"][:60], "call" if a.get("call") else "remind", sched,
+                                          text=a["text"], actor=actor, now=now, cause=cause)
+        except ScheduleError as exc:
+            raise CommandError(str(exc)) from exc
+        how = "I'll call you" if a.get("call") else "I'll remind you"
+        return Result(True, f"{how} {self._say(when, now)}: {a['text']}.", {"routine_id": rid})
+
+    def _routine(self, rid: int):
+        r = self.lp.routines.get(rid)
+        if r is None:
+            raise CommandError(f"there's no routine #{rid}")
+        return r
+
+    def _change_routine(self, a, *, now, actor, cause) -> Result:
+        from .routines import Schedule
+        r = self._routine(a["routine_id"])
+        sched = None
+        if any(k in a for k in ("at", "days", "every_minutes", "between")):
+            old = Schedule.from_row(r)
+            merged = {"at": a.get("at") or (old.at.strftime("%H:%M") if old.at and "every_minutes" not in a else None),
+                      "days": a.get("days") or ",".join(("mon", "tue", "wed", "thu", "fri", "sat", "sun")[d]
+                                                        for d in old.days),
+                      "every_minutes": a.get("every_minutes") or (old.every_min if "at" not in a else None),
+                      "between": a.get("between") or (f"{old.start:%H:%M}-{old.end:%H:%M}"
+                                                      if old.start and old.end and "at" not in a else None)}
+            sched = self._schedule(merged, now)
+        self.lp.routines.change(r["id"], schedule=sched, name=a.get("name"), text=a.get("text"),
+                                enabled=a.get("enabled"), actor=actor, now=now, cause=cause)
+        r = self.lp.routines.get(r["id"])
+        return Result(True, f"Updated: {self.lp.routines.describe(r).split(' ', 1)[1]}.", {"routine_id": r["id"]})
+
+    def _delete_routine(self, a, *, now, actor, cause) -> Result:
+        r = self._routine(a["routine_id"])
+        self.lp.routines.delete(r["id"], actor=actor, now=now, cause=cause)
+        return Result(True, f"Deleted the routine “{r['name']}”.")
+
+    def _list_routines(self, a, *, now, actor, cause) -> Result:
+        rows = self.lp.routines.all()
+        if not rows:
+            return Result(True, "No routines yet.", {"routines": []})
+        return Result(True, "\n".join(self.lp.routines.describe(r) for r in rows),
+                      {"routines": [dict(r) for r in rows]})
+
+    def _morning_brief(self, a, *, now, actor, cause) -> Result:
+        from .routines import morning_brief
+        return Result(True, morning_brief(self.lp, now))
+
+    def _weekly_review(self, a, *, now, actor, cause) -> Result:
+        from .routines import weekly_review
+        return Result(True, weekly_review(self.lp, now))
 
     def _what_now(self, a, *, now, actor, cause) -> Result:
         nb = self.lp.focus.next_best(now)

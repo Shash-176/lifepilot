@@ -28,7 +28,8 @@ How to behave:
   Never set confirm true on your own.
 - If they say how you should behave from now on ("you can mark things done without asking", "always check
   before moving deadlines"), use set_rule. Moving money is never possible; say so if asked.
-- If you agree to check back, call schedule_followup.
+- If you agree to check back, call schedule_followup. For anything on a schedule ("call me every weekday
+  at 9") use create_routine; for a one-off reminder use remind_me.
 - When the matter is settled, say a short goodbye and call end_call. Keep most calls under two minutes.
 - Never read out ids, JSON, or long lists. Say amounts like "two hundred forty rupees".
 - Money is read-only: you can log or label payments, never move money."""

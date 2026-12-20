@@ -133,6 +133,15 @@ chat page or with `GET /v1/search?q=`. See [docs/conversation.md](docs/conversat
   without one (rules routing plus a few plain questions).
 * Routes: `POST /v1/chat`, `GET /v1/chat`, `GET /v1/thread`, `GET /v1/search`, `GET /chat`.
 
+## Routines (v0.6)
+
+LifePilot does things on a schedule without being asked each time: a morning brief at 8, an
+afternoon check-in at 2 (it looks at the day and asks one question only if something needs a
+decision), and a weekly review on Sundays at 7. Add your own in the chat or on a call: "every
+weekday at 9 call me to plan the day", "remind me to stretch every 2 hours from 10 to 6", "every
+Friday at 5 check which deadlines are at risk next week", "remind me at 5 to call mom". Change, pause
+or delete them the same way. `GET /v1/routines` lists them. See [docs/routines.md](docs/routines.md).
+
 ## Run it on your laptop as the server (recommended from v0.5)
 
 See [docs/laptop-server.md](docs/laptop-server.md): one PowerShell script keeps a plugged-in Windows

@@ -206,4 +206,4 @@ def test_api_read_endpoints(client):
     assert "debrief" in client.get("/v1/debrief").json()["text"].lower()
     assert client.get("/v1/metrics?days=7").json()["tasks"]["created"] == 1
     assert client.get("/v1/notices").json() == []
-    assert client.get("/v1/events?limit=5").json()[0]["type"] == "capture.received"
+    assert "capture.received" in [e["type"] for e in client.get("/v1/events?limit=10").json()]

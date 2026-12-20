@@ -8,7 +8,9 @@ to test: give it a time and it says what's due. It runs:
 * the chief of staff, every `CHECK_EVERY_MIN` minutes (in shadow mode the chief only
   records predictions, so nothing is delivered);
 * follow-ups you agreed to ("check back at 6"), as soon as they're due;
-* the night debrief, once a day at `DEBRIEF_TIME`.
+* the night debrief, once a day at `DEBRIEF_TIME`;
+* routines (routines.py): reminders, calls, briefs and check-ins on your schedule. Check-ins
+  need the language model, so they run in `tick`, the async version of `due`.
 
 Every delivered notice is written to the ledger as `notice.sent`, so the phone app can
 fetch what it missed and the chief can count interruptions honestly.
@@ -31,7 +33,7 @@ DEBRIEF_GRACE = timedelta(hours=2)  # a server that starts later than this skips
 
 @dataclass
 class Notice:
-    kind: str                     # tether | chief | followup | debrief
+    kind: str                     # tether | chief | followup | debrief | routine
     rung: str                     # silent note | chime | soft chime | banner | voice note | call-style ring
     text: str                     # what you'd hear or read
     reason: str = ""              # the why receipt
@@ -72,6 +74,21 @@ class Scheduler:
     def __init__(self, lp: "LifePilot"):
         self.lp = lp
         self._last_check: datetime | None = None
+        self._jobs: list = []        # check-in routines waiting for `tick` to run them
+
+    async def tick(self, now: datetime | None = None) -> list[Notice]:
+        """`due`, plus the check-ins that need the language model. The heartbeat calls this."""
+        now = now or self.lp.now()
+        out = self.due(now)
+        jobs, self._jobs = self._jobs, []
+        for r in jobs:
+            text, _meta = await self.lp.conversation.task(r["text"], source=f"routine:{r['id']}",
+                                                          name=f"your routine “{r['name']}”", now=now)
+            if text is None and not self.lp.conversation.has_model and r["builtin"] is None:
+                text = f"⏰ {r['text']}"          # without a model, your own check-in is a plain reminder
+            if text:
+                out += self._send([Notice("routine", "banner", text, f"your routine “{r['name']}”")], now)
+        return out
 
     def due(self, now: datetime | None = None) -> list[Notice]:
         now = now or self.lp.now()
@@ -98,9 +115,30 @@ class Scheduler:
             self.lp.ledger.record("debrief.sent", "chief", {"date": now.date().isoformat()}, ts=now)
             out.append(Notice("debrief", "silent note", self.lp.debrief(now), "it's debrief time"))
 
-        for notice in out:
+        out += self._routines(now)
+        return self._send(out, now)
+
+    def _send(self, notices: list[Notice], now: datetime) -> list[Notice]:
+        for notice in notices:
             notice.id = self.lp.ledger.record("notice.sent", "chief", {
                 k: v for k, v in notice.as_dict().items() if k != "id"}, ts=now)
+        return notices
+
+    def _routines(self, now: datetime) -> list[Notice]:
+        from .routines import RUNGS, morning_brief, weekly_review
+        out = []
+        for r in self.lp.routines.due(now):
+            why = f"your routine “{r['name']}”"
+            if r["action"] == "check_in":
+                self._jobs.append(r)
+            elif r["action"] == "morning_brief":
+                out.append(Notice("routine", RUNGS["morning_brief"], morning_brief(self.lp, now), why))
+            elif r["action"] == "weekly_review":
+                out.append(Notice("routine", RUNGS["weekly_review"], weekly_review(self.lp, now), why))
+            elif r["action"] == "call":
+                out.append(Notice("routine", RUNGS["call"], r["text"] or r["name"], why))
+            else:
+                out.append(Notice("routine", RUNGS["remind"], f"⏰ {r['text'] or r['name']}", why))
         return out
 
     def _debrief_due(self, now: datetime) -> bool:

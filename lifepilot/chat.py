@@ -56,6 +56,8 @@ How to behave:
 - When a tool says it asked for approval, tell them an approval is waiting in the chat.
 - If they say how you should behave from now on ("you can mark tasks done without asking"), use set_rule.
 - Use search_history when they ask about anything from before.
+- For anything on a schedule ("every weekday at 9", "every 2 hours") use create_routine; for a one-off
+  ("remind me at 5", "call me tomorrow at 8") use remind_me. list_routines shows what's set.
 - You can't move money, buy anything, or message other people. Say so plainly if asked.
 - Don't show ids or JSON unless they ask. Write money as ₹240."""
 
@@ -65,6 +67,16 @@ def _yes(text: str) -> bool:
         return True
     return bool(re.match(r"\s*(yes|yeah|yep|yup|ok|okay|sure|haan|ha|han|ji|theek|thik|do it|go ahead|confirm)\b",
                          text.lower()))
+
+
+def _with_user(history: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """History plus one more user message, joined to the last one if that was the person's too."""
+    msgs = [dict(m) for m in history]
+    if msgs and msgs[-1]["role"] == "user":
+        msgs[-1]["text"] += "\n\n" + text
+    else:
+        msgs.append({"role": "user", "text": text})
+    return msgs
 
 
 class Conversation:
@@ -177,14 +189,13 @@ class Conversation:
             self.post("assistant", answer, channel=channel, source=door, meta=meta, now=now, cause=mine)
             return {"messages": self.thread(channel=channel, after=mine - 1, limit=50)}
 
-    def _tool(self, name: str, args: dict[str, Any], *, door: str, utterance: str, now: datetime,
+    def _tool(self, name: str, args: dict[str, Any], *, source: str, utterance: str, now: datetime,
               may_confirm: set[str]) -> dict[str, Any]:
         args = dict(args or {})
         if args.get("confirm") and name not in may_confirm:
             args["confirm"] = False          # a yes counts only right after the question
         try:
-            res = self.lp.commands.run(name, args, actor="assistant", source=f"chat:{door}",
-                                       utterance=utterance, now=now)
+            res = self.lp.commands.run(name, args, actor="assistant", source=source, utterance=utterance, now=now)
         except CommandError as exc:
             return {"ok": False, "message": f"Couldn't do that: {exc}."}
         out: dict[str, Any] = {"ok": res.ok, "message": res.message}
@@ -196,14 +207,19 @@ class Conversation:
 
     async def _with_model(self, text: str, history: list[dict[str, Any]], waiting: set[str], *,
                           door: str, now: datetime) -> tuple[str, dict[str, Any]]:
+        msgs = _with_user(history, text)
+        may_confirm = waiting if _yes(text) else set()
+        return await self._loop(self.system(now), msgs, source=f"chat:{door}", utterance=text, now=now,
+                                may_confirm=may_confirm)
+
+    async def _loop(self, system: str, msgs: list[dict[str, Any]], *, source: str, utterance: str,
+                    now: datetime, may_confirm: set[str]) -> tuple[str, dict[str, Any]]:
+        """Ask the model, run the tools it picks, repeat until it answers in words (or MAX_ROUNDS)."""
         model = self.model
         assert model is not None
-        system = self.system(now)
         tools = self.lp.commands.schemas()
-        msgs = history + [{"role": "user", "text": text}]
-        if msgs[0]["role"] != "user":
+        while msgs and msgs[0]["role"] != "user":
             msgs.pop(0)
-        may_confirm = waiting if _yes(text) else set()
         used: list[dict[str, Any]] = []
         asked: list[str] = []
         approvals: list[int] = []
@@ -218,7 +234,8 @@ class Conversation:
             msgs.append({"role": "assistant", "text": turn.text, "calls": turn.calls, "raw": turn.raw})
             results = []
             for call in turn.calls:
-                r = self._tool(call.name, call.args, door=door, utterance=text, now=now, may_confirm=may_confirm)
+                r = self._tool(call.name, call.args, source=source, utterance=utterance, now=now,
+                               may_confirm=may_confirm)
                 results.append((call, r))
                 used.append({"name": call.name, "ok": r["ok"], "message": r["message"]}
                             | ({"asked": True} if r.get("needs_confirmation") else {}))
@@ -238,6 +255,29 @@ class Conversation:
         if approvals:
             meta["approvals"] = approvals
         return answer, meta
+
+    async def task(self, instruction: str, *, source: str, name: str = "a scheduled job",
+                   now: datetime | None = None) -> tuple[str | None, dict[str, Any]]:
+        """Run an instruction in the background (a routine's check-in). Returns the message to send, or
+        None when there's nothing worth saying. Changes that need a yes become approval cards."""
+        if self.model is None:
+            return None, {"model": None}
+        async with self._lock:
+            now = now or self.lp.now()
+            system = self.system(now) + (
+                f"\n\nRight now you are running {name} on your own; they didn't just write to you. "
+                "Do what it asks, using tools if needed. Then write the short message to send them. "
+                "If nothing is worth telling them, answer exactly NOTHING.")
+            msgs = _with_user(self._history("main"), f"(Scheduled: {name}) {instruction}")
+            try:
+                answer, meta = await self._loop(system, msgs, source=source, utterance=instruction, now=now,
+                                                may_confirm=set())
+            except ModelError as exc:
+                log.warning("%s failed: %s", name, exc)
+                return None, {"model_error": str(exc)}
+            if answer.strip().strip(".").upper() == "NOTHING":
+                return None, meta
+            return answer, meta
 
     # ------------------------------------------------------ without a model
     _QUESTIONS = (

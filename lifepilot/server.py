@@ -130,7 +130,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         while not stop.is_set():
             try:
                 uptime.beat(lp.now())
-                for notice in scheduler.due():
+                for notice in await scheduler.tick():
                     await notifier.deliver(notice)
                 calls.expire()
                 lp.commands.policy.expire()
@@ -152,6 +152,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         stop = asyncio.Event()
+        lp.routines.ensure_builtins()
         task = asyncio.create_task(heartbeat(stop)) if heartbeat_s else None
         watcher = asyncio.create_task(watch_control(stop)) if request_exit else None
         if extra_startup:
@@ -439,6 +440,12 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     @app.get("/v1/search", dependencies=[Depends(auth)])
     async def search(q: str, limit: int = 20) -> list[dict]:
         return lp.ledger.search(q, limit=min(max(limit, 1), 100))
+
+    @app.get("/v1/routines", dependencies=[Depends(auth)])
+    async def routines() -> list[dict]:
+        """What runs on a schedule. Create, change and delete them with the *_routine commands."""
+        from .routines import Schedule
+        return [dict(r) | {"schedule": Schedule.from_row(r).describe()} for r in lp.routines.all()]
 
     @app.get("/chat", response_class=HTMLResponse, include_in_schema=False)
     async def chat_page() -> str:

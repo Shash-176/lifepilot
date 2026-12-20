@@ -14,6 +14,7 @@ from .chat import Conversation
 from .commands import Commands
 from .config import Settings
 from .ledger import Ledger
+from .routines import Routines
 from .router import Item, route
 
 
@@ -50,6 +51,8 @@ class LifePilot:
         self.coach = Coach(self.ledger)
         self.commands = Commands(self)
         self.conversation = Conversation(self)   # the model loads on first use
+        self.routines = Routines(self)
+        self.brief_hooks: list = []                # extra morning-brief lines, e.g. from a calendar
 
     def now(self) -> datetime:
         return datetime.now(self.s.timezone).replace(microsecond=0)

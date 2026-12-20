@@ -58,6 +58,9 @@ class Settings:
     # Chief of staff
     shadow_mode: bool = True  # agents only predict; you grade them
     debrief_time: time = time(22, 0)
+    morning_time: time = time(8, 0)      # the starting routines; change them later in the chat
+    checkin_time: time = time(14, 0)
+    weekly_time: time = time(19, 0)      # Sundays
     quiet_start: time = time(23, 0)
     quiet_end: time = time(7, 30)
     interruption_budget: int = 4  # max proactive pings per day
@@ -107,6 +110,9 @@ class Settings:
         s.whisper_model = e("WHISPER_MODEL", s.whisper_model)
         s.shadow_mode = _bool(e("SHADOW_MODE"), s.shadow_mode)
         s.debrief_time = _parse_time(e("DEBRIEF_TIME", ""), s.debrief_time)
+        s.morning_time = _parse_time(e("MORNING_TIME", ""), s.morning_time)
+        s.checkin_time = _parse_time(e("CHECKIN_TIME", ""), s.checkin_time)
+        s.weekly_time = _parse_time(e("WEEKLY_TIME", ""), s.weekly_time)
         s.quiet_start = _parse_time(e("QUIET_START", ""), s.quiet_start)
         s.quiet_end = _parse_time(e("QUIET_END", ""), s.quiet_end)
         s.interruption_budget = int(e("INTERRUPTION_BUDGET", s.interruption_budget))

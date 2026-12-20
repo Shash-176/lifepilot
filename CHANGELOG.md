@@ -15,6 +15,12 @@ and each ships something usable on its own. Version 1.0 is the first one you'd u
 * `python -m lifepilot pair`: a QR code that opens the chat on your phone with the token filled in.
 * `scripts/windows/update-server.ps1`: pull, install new packages, restart.
 * Approvals for tasks that are already closed now expire instead of failing when answered.
+* Routines: reminders, calls, check-ins (the assistant works on its own with its tools), a morning brief
+  and a weekly review, on a time, an interval in a window, or once. Starting routines: morning brief,
+  afternoon check-in, weekly review. Commands `create_routine`, `remind_me`, `change_routine`,
+  `delete_routine`, `list_routines`, `morning_brief`, `weekly_review`; `GET /v1/routines`.
+* Calls start talking as soon as you connect (they were silent), connect 5 seconds faster, and a tool
+  call the voice model repeats runs once.
 
 ## v0.4.0 — First ring
 LifePilot can call you, and you can call it.
