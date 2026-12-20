@@ -54,7 +54,7 @@ def browser():
             blocked.append(url)
             raise WebError("own network")
         return url
-    b = Browser(Settings(browser_channel=""), check=check)
+    b = Browser(Settings(browser_channel="auto"), check=check)
     b.blocked = blocked
     yield b
     b.close()
@@ -82,7 +82,7 @@ def test_it_refuses_secrets_private_addresses_and_stale_numbers(browser, site):
         browser.type(2, "4111 1111 1111 1111")
     with pytest.raises(BrowserError, match="no element 9"):
         browser.click(9)
-    real = Browser(Settings(browser_channel=""))
+    real = Browser(Settings(browser_channel="auto"))
     with pytest.raises(BrowserError, match="own network"):
         real.open("http://192.168.1.1/")
 
@@ -93,7 +93,7 @@ def test_the_commands_drive_it(site, monkeypatch):
 
     from lifepilot.core import LifePilot
     from lifepilot.ledger import Ledger
-    lp = LifePilot(Settings(use_activitywatch=False, browser_channel=""), Ledger(":memory:"))
+    lp = LifePilot(Settings(use_activitywatch=False, browser_channel="auto"), Ledger(":memory:"))
     lp._browser = Browser(lp.s, check=lambda u: u)
     now = datetime(2026, 12, 21, 15, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
     try:
