@@ -26,7 +26,23 @@ you when it's done. Open outputs from `/chat` → Outputs (with Copy), or ask "s
   (this computer, your router, Tailscale devices), including after redirects, so a web page or an email
   can't steer it into your network. Pages that need JavaScript come back thin.
 
+## The laptop browser
+
+For pages that need clicking and typing (a site's own search, a timetable, checking availability),
+jobs and the chat can drive LifePilot's own browser on the laptop: `browser_open`, `browser_click`,
+`browser_type` and `browser_back`. Each step returns the page's text and its links, buttons and fields,
+numbered.
+
+* It's a separate, empty profile, signed in nowhere, so it can't act on your accounts.
+* Public addresses only, checked for every request the page makes, not just the first.
+* It won't type into password, card, OTP or PIN fields, downloads are off, and it never logs in, buys,
+  books or pays.
+* On Windows it drives Microsoft Edge, which is already installed, so nothing is downloaded to C:.
+  Set `LIFEPILOT_BROWSER` to `chrome` or `msedge` to choose, or empty for Playwright's own Chromium.
+  It closes after five idle minutes.
+
 ## API
 
 `GET /v1/jobs`, `GET /v1/outputs`, `GET /v1/outputs/{id}`; commands `start_job`, `list_jobs`,
-`cancel_job`, `save_output`, `list_outputs`, `read_output`, `web_search`, `read_webpage`.
+`cancel_job`, `save_output`, `list_outputs`, `read_output`, `web_search`, `read_webpage`,
+`browser_open`, `browser_click`, `browser_type`, `browser_back`.

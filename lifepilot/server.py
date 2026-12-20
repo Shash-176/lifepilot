@@ -139,6 +139,8 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
                     await notifier.deliver(notice)
                 calls.expire()
                 lp.commands.policy.expire()
+                if lp._browser is not None:
+                    await asyncio.to_thread(lp._browser.close_if_idle)
             except Exception:  # noqa: BLE001 - keep beating whatever happens
                 log.exception("heartbeat failed")
             with contextlib.suppress(asyncio.TimeoutError):

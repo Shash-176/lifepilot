@@ -57,9 +57,18 @@ class LifePilot:
         self.routines = Routines(self)
         self.memory = Memory(self)
         self.jobs = Jobs(self)
+        self._browser = None
         self.google = Google(self.s)               # Calendar and Gmail, once you connect them
         self.planner.busy = lambda a, b: self.google.busy_minutes(a, b) if self.google.connected else 0
         self.brief_hooks: list = [lambda now: google_brief_lines(self.google, now)]
+
+    @property
+    def browser(self):
+        """LifePilot's own browser (browser.py), started on first use."""
+        if self._browser is None:
+            from .browser import Browser
+            self._browser = Browser(self.s)
+        return self._browser
 
     def now(self) -> datetime:
         return datetime.now(self.s.timezone).replace(microsecond=0)
