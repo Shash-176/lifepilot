@@ -107,6 +107,12 @@ New routes: `POST/GET /v1/devices`, `GET /v1/calls`, `GET /v1/calls/pending`, `P
 
 Voice calls need `GOOGLE_API_KEY` (Gemini, free tier available) and `pip install -e ".[server,voice-agent]"`.
 
+## Run it on your laptop as the server (recommended from v0.5)
+
+See [docs/laptop-server.md](docs/laptop-server.md): one PowerShell script keeps a plugged-in Windows
+laptop awake, starts LifePilot at boot and publishes it to your phone through Tailscale.
+`python -m lifepilot uptime 7` shows whether it stayed up.
+
 ## Run it on a server (recommended from v0.3)
 
 See [docs/deploy.md](docs/deploy.md): clone, set `LIFEPILOT_API_TOKEN` in `.env`, `docker compose up -d`,

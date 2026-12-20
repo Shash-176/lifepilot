@@ -19,6 +19,7 @@
   run NAME [k=v ...]   run a typed command, e.g. run move_task task_id=12 due="tomorrow 9am"
   metrics [DAYS]       shadow-mode baseline numbers for the last DAYS days (default 7)
   backup PATH          copy the ledger to PATH safely, even while the server runs
+  uptime [DAYS]        how much of the last DAYS days the server was up, and the gaps
 """
 from __future__ import annotations
 
@@ -44,6 +45,13 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "bot":
         from .bot import run
         run(s)
+        return 0
+    if cmd == "uptime":
+        from datetime import datetime
+
+        from .uptime import UptimeLog, report
+        log = UptimeLog(s.db_path.parent / "uptime.log")
+        print(report(log, datetime.now(s.timezone).replace(microsecond=0), int(args[0]) if args else 7).text())
         return 0
     if cmd == "serve":
         from .server import run as serve

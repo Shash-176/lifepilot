@@ -33,7 +33,9 @@ from .commands import CommandError
 from .config import Settings
 from .core import LifePilot, describe
 from .metrics import baseline
+from . import uptime as uptime_mod
 from .scheduler import FanOut, LogNotifier, Notifier, Scheduler
+from .uptime import UptimeLog
 
 log = logging.getLogger(__name__)
 
@@ -94,9 +96,12 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     live_calls: set[asyncio.Task] = set()
     webrtc: dict[str, Any] = {}
 
+    uptime = UptimeLog(lp.s.db_path.parent / "uptime.log")
+
     async def heartbeat(stop: asyncio.Event) -> None:
         while not stop.is_set():
             try:
+                uptime.beat(lp.now())
                 for notice in scheduler.due():
                     await notifier.deliver(notice)
                 calls.expire()
@@ -327,6 +332,13 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     async def call_page() -> str:
         """A browser test phone: talk to the concierge before the Android app is installed."""
         return resources.files("lifepilot.static").joinpath("call.html").read_text(encoding="utf-8")
+
+    @app.get("/v1/uptime", dependencies=[Depends(auth)])
+    async def uptime_report(days: int = 7) -> dict:
+        """How much of the last days the server was up, and when it wasn't (the v0.5 laptop gate)."""
+        r = uptime_mod.report(uptime, lp.now(), min(max(days, 1), 90))
+        return {"coverage": round(r.coverage, 4), "on_ac": None if r.on_ac is None else round(r.on_ac, 4),
+                "gaps": [{"from": a.isoformat(), "to": b.isoformat()} for a, b in r.gaps], "text": r.text()}
 
     @app.get("/v1/events", dependencies=[Depends(auth)])
     async def events(after: int = 0, limit: int = 100) -> list[dict]:
