@@ -1,6 +1,7 @@
-"""LifePilot v0.2.0 command line: `python -m lifepilot <command>`.
+"""LifePilot command line: `python -m lifepilot <command>`.
 
-  bot                  run the Telegram bot (the normal way to use LifePilot)
+  serve                run the always-on server: API, heartbeat, and Telegram if configured
+  bot                  run only the Telegram bot (the v0.2 way, e.g. on your PC)
   capture "text"       route a brain dump without Telegram
   now | tasks          next best task / ranked list
   go ID [MIN]          start a timebox      pause [breadcrumb]   pause the running task
@@ -15,6 +16,9 @@
   grade ID good|bad    grade a shadow prediction
   events [N]           show the last N ledger events
   rebuild              replay the ledger into fresh views
+  run NAME [k=v ...]   run a typed command, e.g. run move_task task_id=12 due="tomorrow 9am"
+  metrics [DAYS]       shadow-mode baseline numbers for the last DAYS days (default 7)
+  backup PATH          copy the ledger to PATH safely, even while the server runs
 """
 from __future__ import annotations
 
@@ -40,6 +44,10 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "bot":
         from .bot import run
         run(s)
+        return 0
+    if cmd == "serve":
+        from .server import run as serve
+        serve(s)
         return 0
 
     lp = LifePilot(s)
@@ -125,6 +133,39 @@ def _run(lp: LifePilot, s: Settings, cmd: str, args: list[str]) -> int:
             print(f"{e.id:>5} {e.ts} {e.type:<18} {e.actor:<7} {e.payload}")
     elif cmd == "rebuild":
         print(f"replayed {lp.ledger.rebuild()} events")
+    elif cmd == "run":
+        if not args:
+            for spec in lp.commands.specs.values():
+                print(f"{spec.name:<18} {spec.description}")
+            return 0
+        kv = dict(a.split("=", 1) for a in args[1:] if "=" in a)
+        typed = {}
+        for k, v in kv.items():
+            sch = lp.commands.specs[args[0]].params.get(k, {}) if args[0] in lp.commands.specs else {}
+            if sch.get("type") == "number":
+                typed[k] = float(v)
+            elif sch.get("type") == "boolean":
+                typed[k] = v.lower() in ("1", "true", "yes", "y")
+            else:
+                typed[k] = v
+        res = lp.commands.run(args[0], typed, source="cli")
+        print(res.message)
+    elif cmd == "backup":
+        if not args:
+            print("usage: backup PATH")
+            return 2
+        import sqlite3
+        from pathlib import Path
+        Path(args[0]).parent.mkdir(parents=True, exist_ok=True)
+        dest = sqlite3.connect(args[0])
+        with dest:
+            lp.ledger.db.backup(dest)
+        dest.close()
+        print(f"backed up to {args[0]}")
+    elif cmd == "metrics":
+        import json
+        from .metrics import baseline
+        print(json.dumps(baseline(lp, days=int(args[0]) if args else 7), indent=2, ensure_ascii=False))
     else:
         print(f"unknown command {cmd!r}\n{__doc__}")
         return 2

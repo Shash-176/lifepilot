@@ -35,10 +35,11 @@ class MoneyAgent:
             "note": item.text, "reason": item.why()}, ts=now, cause=cause)
         return eid, True
 
-    def label(self, txn_id: int, category: str, now: datetime, *, remember: bool = True) -> None:
+    def label(self, txn_id: int, category: str, now: datetime, *, remember: bool = True,
+              actor: str = "user", cause: int | None = None) -> None:
         if category not in CATEGORIES:
             raise ValueError(f"unknown category {category!r}; pick one of {', '.join(CATEGORIES)}")
-        cause = self.ledger.record("txn.labeled", "user", {"txn": txn_id, "category": category}, ts=now)
+        cause = self.ledger.record("txn.labeled", actor, {"txn": txn_id, "category": category}, ts=now, cause=cause)
         t = self.ledger.one("SELECT merchant FROM transactions WHERE id=?", txn_id)
         if remember and t and t["merchant"]:
             self.ledger.record("merchant.learned", "money", {

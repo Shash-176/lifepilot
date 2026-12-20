@@ -1,6 +1,12 @@
 # LifePilot
 
-A personal agentic life manager. One capture door, one life ledger, many agents behind it.
+A proactive, voice-first personal assistant. It notices when a deadline is slipping or a task has
+run long, calls you through its own Android app, talks it through with you, and rewrites your plan
+from what you agree. One assistant on the outside, specialised agents and one life ledger behind it.
+
+> **Where it is now (v0.3, Spine):** an always-on server with a typed command API, a heartbeat,
+> and Telegram as the text door. The Android app with the in-app call arrives in v0.4. See the
+> [roadmap](#roadmap).
 
 **Capture → Route → Remember → Act → Learn**
 
@@ -54,6 +60,38 @@ and it answers:
 | Estimate multiplier per kind | Learns that, say, coding takes you 1.3× and quick calls 1.0×, and plans with that. Shown in the debrief | `agents/focus.py` |
 | Voice-note rung | With Piper (and ffmpeg) installed, the voice-note rung arrives as a spoken Telegram voice note; otherwise as text | `speech.py` |
 | Metrics | Debrief shows focused minutes and your median overrun past a timebox | `core.py` |
+
+## What's in v0.3 (Spine)
+
+| Piece | What it does | Where |
+| --- | --- | --- |
+| Typed commands | Every change from outside the core goes through one of 18 commands (`add_task`, `start_task`, `extend_timebox`, `move_task`, `complete_task`, `drop_task`, `log_payment`, `label_payment`, `capture_idea`, `schedule_followup`, ...). Each has a JSON schema, so the v0.4 voice concierge can call them as tools. Each is recorded as `command.received` with the door it came through and the words that led to it, and every event it writes points back to that, so `/v1/why/<event>` traces a change back to what you said. Dropping a task needs `confirm: true` | `lifepilot/commands.py` |
+| Server | `python -m lifepilot serve`: FastAPI under `/v1` with a bearer token, the heartbeat, and the Telegram door in one process | `lifepilot/server.py` |
+| Heartbeat | One scheduler for every door: focus tether, chief check-ins, follow-ups you agreed to, the night debrief. Every delivered notice is logged, so an offline phone can catch up from `/v1/notices` | `lifepilot/scheduler.py` |
+| Follow-ups | "Check back at 6 about the assignment" is a ledger event the heartbeat fires once | `commands.py`, `ledger.py` |
+| Shadow baseline | Forgotten and late tasks, median overrun, prediction grades, auto-categorised payments and revived ideas over any window: `python -m lifepilot metrics 7` or `/v1/metrics` | `lifepilot/metrics.py` |
+| Docker | `docker compose up -d` on any always-on Linux box; data in a volume; `backup` command | `Dockerfile`, `docs/deploy.md` |
+
+### The API
+
+All `/v1` routes need `Authorization: Bearer <LIFEPILOT_API_TOKEN>`. Interactive docs at `/docs`.
+
+| Route | |
+| --- | --- |
+| `GET /health` | up, version, shadow mode (no token needed) |
+| `POST /v1/capture` | route a brain dump, like a Telegram message |
+| `GET /v1/commands` | tool definitions for every command |
+| `POST /v1/commands/{name}` | run one: `{"args": {...}, "utterance": "...", "source": "app"}` |
+| `GET /v1/now` | running task, next best task, interruption budget, quiet hours |
+| `GET /v1/tasks` · `/v1/plan` · `/v1/money?period=week` · `/v1/debrief` | views |
+| `GET /v1/notices?after=ID` | what LifePilot sent you since a notice id |
+| `GET /v1/metrics?days=7` | the shadow-mode baseline |
+| `GET /v1/events?after=ID` · `/v1/why/{event_id}` | the raw ledger, and the cause chain behind an event |
+
+## Run it on a server (recommended from v0.3)
+
+See [docs/deploy.md](docs/deploy.md): clone, set `LIFEPILOT_API_TOKEN` in `.env`, `docker compose up -d`,
+and reach it from your phone through Tailscale. Telegram moves to the server too if you set its token there.
 
 ## Run it on your PC (Windows)
 
@@ -148,17 +186,36 @@ Simplest: a Task Scheduler entry that runs `.venv\Scripts\python.exe -m lifepilo
 * **One memory, many agents.** Every change is an event in `events` with an actor and a `cause`, so any
   decision can be traced back to the words that caused it. Views (`tasks`, `transactions`, `ideas`, …) are
   disposable: `python -m lifepilot rebuild` replays the ledger.
-* **Money is read-only and private.** Nothing here moves money or logs in to payment apps. Phase 3 adds the
-  Android SMS listener and statement imports; the UPI-reference dedupe they need is already in place.
+* **Money is read-only and private.** Nothing here moves money or logs in to payment apps. The Android app
+  will parse bank SMS on the phone and send only transaction records; the UPI-reference dedupe they need is
+  already in place.
+* **Commands, not free-form writes.** A language model will only ever change your life through the typed,
+  validated commands, and every change it makes can be traced back to the words that caused it.
 * **Explainable by default.** Every item and every interruption carries a one-line *why*.
 
 ## Roadmap
 
-1. **Foundations** (this): capture door, router, ledger, debrief, shadow mode ✅
-2. **Focus Pilot**: timeboxes, focus tether, breadcrumbs, replanning, ActivityWatch, deep-work shield ✅ (energy map still to come)
-3. **Money Agent**: Android SMS parser, Paytm / PhonePe / bank statement import, limits, days-left budgets
-4. **Idea Muse**: embeddings for linking, context resurfacing, weekly idea collisions, idea heat
-5. **Voice and learning**: Android call-style ring, real calls for critical items (Pipecat), trust dial, Sunday newsletter
+Revised in v0.3 so that the proactive voice call comes first instead of last. Each phase has a
+gate that real use must pass before the next one starts.
+
+1. **Foundations** (v0.1): capture door, router, ledger, debrief, shadow mode ✅
+2. **Focus Pilot** (v0.2): timeboxes, tether, breadcrumbs, replanning, ActivityWatch, deep-work shield ✅
+3. **Spine** (v0.3, this): typed commands, API server, heartbeat, follow-ups, baseline metrics, Docker ✅
+   Gate: server up 7 days straight, shadow baseline recorded.
+4. **First ring** (v0.4): Android app (Kotlin) with a real incoming-call screen (Core-Telecom + CallStyle,
+   FCM push, backup alarms) and a live voice concierge (Pipecat) that calls the commands as tools.
+   Gate: ring reliability, voice latency and negotiation experiments pass.
+5. **Personal alpha** (v0.5): the chief rings you; morning and night calls; negotiation and follow-ups;
+   bank SMS money feed on the phone; capture widget. Four weeks of daily use against the baseline.
+6. **Beta** (v0.6): one-command self-host, bring-your-own model key, Hindi, Usage Access signal,
+   idea resurfacing during calls, consent and export screens, Play closed test.
+7. **Public** (v1.0): Play Store listing and docs. Later: real phone calls as a fallback for critical
+   items, idea embeddings, days-left budgets, habits, Wear OS.
+
+## License
+
+The server and everything in this repository is [AGPL-3.0-or-later](LICENSE). The Android app
+(from v0.4, in `android/`) will be Apache-2.0. See [LICENSING.md](LICENSING.md) for why.
 
 ## Tests
 

@@ -10,6 +10,7 @@ from .agents.money import MoneyAgent, rupees
 from .agents.muse import IdeaMuse
 from .agents.planner import Planner
 from .agents.tether import Nudge, Tether
+from .commands import Commands
 from .config import Settings
 from .ledger import Ledger
 from .router import Item, route
@@ -46,14 +47,16 @@ class LifePilot:
         self.tether = Tether(self.ledger, self.focus, self.s)
         self.planner = Planner(self.focus, self.s)
         self.coach = Coach(self.ledger)
+        self.commands = Commands(self)
 
     def now(self) -> datetime:
         return datetime.now(self.s.timezone).replace(microsecond=0)
 
     # ------------------------------------------------------------ capture
-    def capture(self, text: str, *, source: str = "text", now: datetime | None = None) -> CaptureResult:
+    def capture(self, text: str, *, source: str = "text", now: datetime | None = None,
+                cause: int | None = None) -> CaptureResult:
         now = now or self.now()
-        cid = self.ledger.record("capture.received", "user", {"text": text, "source": source}, ts=now)
+        cid = self.ledger.record("capture.received", "user", {"text": text, "source": source}, ts=now, cause=cause)
         items, backend = route(
             text, now, backend=self.s.router, memory=self.ledger.merchant_category,
             claude_model=self.s.claude_model, ollama_url=self.s.ollama_url, ollama_model=self.s.ollama_model)

@@ -1,0 +1,100 @@
+# Run LifePilot on an always-on server
+
+From v0.3, LifePilot runs as one small server that keeps working when your laptop is off.
+Your phone (and Telegram, and later the Android app) talk to it over HTTPS.
+
+What you need:
+
+* Any always-on Linux machine with about 1 GB of RAM: a free-tier cloud VM, a small VPS,
+  or a Raspberry Pi at home. The server is light; the heavy lifting (speech, models) happens
+  in cloud APIs or is optional.
+* Docker with the compose plugin.
+* A Tailscale account (free for personal use) so your phone can reach the server privately.
+
+## 1. Get the code and settings onto the server
+
+```bash
+git clone https://github.com/Shash-176/lifepilot.git
+cd lifepilot
+cp .env.example .env
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"   # copy the output
+nano .env
+```
+
+In `.env`, set at least:
+
+* `LIFEPILOT_API_TOKEN` to the random string you just printed. Every client must send it.
+* `TELEGRAM_BOT_TOKEN` and `TELEGRAM_USER_ID` if you want the Telegram door on the server.
+  Stop the bot on your PC first: one bot token can only be polled by one process.
+* `LIFEPILOT_TZ` if you aren't in India.
+
+Keep `SHADOW_MODE=true` for the first week or two. The chief only predicts, and
+`python -m lifepilot metrics` (or `GET /v1/metrics`) builds the baseline the later phases are
+measured against.
+
+## 2. Start it
+
+```bash
+docker compose up -d --build
+docker compose logs -f          # Ctrl+C to stop watching
+curl -s localhost:8080/health   # {"ok": true, ...}
+```
+
+The ledger lives in the `lifepilot-data` Docker volume, so rebuilding or upgrading the
+container keeps your data. `restart: unless-stopped` brings it back after a reboot.
+
+## 3. Reach it from your phone, privately
+
+The compose file only listens on `127.0.0.1`, so nothing is exposed to the internet.
+Install Tailscale on the server and on your phone, sign both into the same account, then on
+the server:
+
+```bash
+sudo tailscale serve --bg 8080
+```
+
+Tailscale prints an `https://<server>.<tailnet>.ts.net` address that works from your phone,
+with a real certificate. A Cloudflare Tunnel is an alternative if you prefer it.
+Avoid opening port 8080 on the firewall.
+
+## 4. Try the API
+
+```bash
+TOKEN=...   # your LIFEPILOT_API_TOKEN
+URL=http://localhost:8080
+curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+     -d '{"text":"submit DBMS assignment by 5pm, paid 240 at Sharma Kirana"}' $URL/v1/capture
+curl -s -H "Authorization: Bearer $TOKEN" $URL/v1/now
+curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+     -d '{"args":{"minutes":20},"utterance":"give me 20 more minutes"}' $URL/v1/commands/extend_timebox
+```
+
+Interactive API docs are at `/docs` on the server.
+
+## 5. Back up
+
+```bash
+docker compose exec lifepilot python -m lifepilot backup /data/backups/lifepilot-$(date +%F).db
+docker compose cp lifepilot:/data/backups ./backups
+```
+
+Put the first line in a daily cron job and copy the backups somewhere off the server.
+`backup` is safe while the server is running.
+
+## Upgrading
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+If a new version changes the views, they are rebuilt from the ledger on start. Nothing in
+the ledger is ever rewritten.
+
+## Without Docker
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -e ".[server]"
+python -m lifepilot serve        # listens on 127.0.0.1:8080 by default
+```

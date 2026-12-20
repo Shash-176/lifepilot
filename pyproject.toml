@@ -1,12 +1,13 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "lifepilot"
-version = "0.2.0"
+version = "0.3.0"
 description = "A personal agentic life manager: one capture door, one life ledger, many agents."
 readme = "README.md"
+license = "AGPL-3.0-or-later"
 requires-python = ">=3.10"
 dependencies = [
     "python-telegram-bot[job-queue]>=21.0",
@@ -16,8 +17,10 @@ dependencies = [
 [project.optional-dependencies]
 claude = ["anthropic>=0.75"]
 voice = ["faster-whisper>=1.0"]
-dev = ["pytest>=8"]
-all = ["anthropic>=0.75", "faster-whisper>=1.0", "pytest>=8"]
+server = ["fastapi>=0.115", "uvicorn[standard]>=0.30"]
+dev = ["pytest>=8", "fastapi>=0.115", "httpx>=0.27"]
+all = ["anthropic>=0.75", "faster-whisper>=1.0", "fastapi>=0.115", "uvicorn[standard]>=0.30",
+       "pytest>=8", "httpx>=0.27"]
 
 [tool.setuptools.packages.find]
 include = ["lifepilot*"]

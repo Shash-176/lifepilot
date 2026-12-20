@@ -83,6 +83,14 @@ CREATE TABLE IF NOT EXISTS notes (
     text TEXT NOT NULL,
     created TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS followups (
+    id INTEGER PRIMARY KEY,          -- = id of the followup.scheduled event
+    about TEXT NOT NULL,             -- what to check on, in plain words
+    task INTEGER,                    -- related task, if any
+    due TEXT NOT NULL,               -- when to check in (ISO)
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending | done | cancelled
+    created TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS predictions (
     id INTEGER PRIMARY KEY,
     agent TEXT NOT NULL,
@@ -95,9 +103,9 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 """
 
-PROJECTION_VERSION = 2  # bump when PROJECTIONS change; old views are rebuilt from the ledger
+PROJECTION_VERSION = 3  # bump when PROJECTIONS change; old views are rebuilt from the ledger
 
-PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "predictions")
+PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "predictions")
 
 
 @dataclass
@@ -193,6 +201,12 @@ class Ledger:
             x("UPDATE ideas SET heat=heat+1 WHERE id=?", (p["idea"],))
         elif t == "note.captured":
             x("INSERT INTO notes(id,text,created) VALUES (?,?,?)", (ev.id, p["text"], ev.ts))
+        elif t == "followup.scheduled":
+            x("INSERT INTO followups(id,about,task,due,created) VALUES (?,?,?,?,?)",
+              (ev.id, p["about"], p.get("task"), p["due"], ev.ts))
+        elif t in ("followup.fired", "followup.cancelled"):
+            x("UPDATE followups SET status=? WHERE id=?",
+              ("done" if t == "followup.fired" else "cancelled", p["followup"]))
         elif t == "prediction.made":
             x("INSERT INTO predictions(id,agent,subject,action,reason,created) VALUES (?,?,?,?,?,?)",
               (ev.id, p["agent"], p.get("subject"), p["action"], p["reason"], ev.ts))

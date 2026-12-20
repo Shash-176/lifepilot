@@ -3,6 +3,20 @@
 LifePilot is built phase by phase. Each phase is a minor version, tagged in git (`v0.1.0`, `v0.2.0`, …),
 and each ships something usable on its own. Version 1.0 is the first one you'd use every day for all four problems.
 
+## v0.3.0 — Spine
+The first step of the voice-first roadmap: everything the phone app and the voice concierge will need.
+- Typed commands (`lifepilot/commands.py`): 18 commands with JSON schemas, usable as model tools.
+  Each is recorded as `command.received` with its door and the words behind it; every event it writes
+  points back to it. Destructive commands need confirmation.
+- API server (`python -m lifepilot serve`): FastAPI under `/v1`, bearer-token auth, cause-chain lookup.
+- One heartbeat for every door (`lifepilot/scheduler.py`): tether, chief, follow-ups, debrief. Notices are
+  logged so a phone can catch up. The Telegram bot now uses it too.
+- Follow-ups: "check back at 6" is a ledger event fired once by the heartbeat.
+- Shadow-mode baseline metrics (`metrics` command, `/v1/metrics`).
+- Docker image, compose file, deploy guide for an always-on server, and a safe `backup` command.
+- Agents accept an actor and a cause, so changes made on someone's behalf stay explainable.
+- Licensed AGPL-3.0-or-later (server); the Android app will be Apache-2.0.
+
 ## v0.2.0 — Phase 2: Focus Pilot
 - Timeboxes: start, pause, resume, extend; time worked adds up across sessions.
 - Focus tether: soft chime → banner → voice note → call-style ring, tight when a deadline waits, patient when not, capped in quiet hours.
@@ -22,6 +36,7 @@ and each ships something usable on its own. Version 1.0 is the first one you'd u
 - Night debrief, money minute, shadow mode with grading and trust scores.
 
 ## Planned
-- v0.3.0 — Money Agent: Android SMS listener, Paytm / PhonePe / bank statement import, limits, days-left budgets.
-- v0.4.0 — Idea Muse: embeddings, context resurfacing, weekly idea collisions, idea heat.
-- v0.5.0 — Voice and learning: Android call-style ring, real calls for critical items, trust dial, Sunday newsletter.
+- v0.4.0 — First ring: Android app with an in-app incoming call and a live voice concierge.
+- v0.5.0 — Personal alpha: proactive calls, morning and night calls, SMS money feed, capture widget.
+- v0.6.0 — Beta: one-command self-host, own model key, Hindi, idea resurfacing, consent screens.
+- v1.0.0 — Public release on Play.
