@@ -1,8 +1,8 @@
 # Your Windows laptop as LifePilot's server
 
 LifePilot can run on the laptop you already have, so there's no cloud server to pay for.
-The phone reaches it privately through Tailscale. While the laptop is off or away, the phone
-covers the gap with backup alarms.
+The phone reaches it privately through Tailscale. While the laptop is asleep or away, the phone
+still brings your reminders and calls for the next two days by itself.
 
 ## Set up (about 15 minutes)
 
@@ -60,6 +60,6 @@ The phone app and `/v1/uptime` show the same numbers.
 
 | Situation | What happens |
 | --- | --- |
-| Lid closed on battery, or carried in a bag | Windows sleeps, and so does LifePilot. Backup alarms on the phone still ring. |
+| Lid closed on battery, or carried in a bag | Windows sleeps, and so does LifePilot. Reminders and calls for the next two days still come: the phone keeps them itself. Talking and the chat need the laptop. |
 | Power cut | The laptop keeps running on battery, but the Wi-Fi router goes down. A small router UPS fixes this. |
 | Windows Update restart | The task starts the server again at boot. |

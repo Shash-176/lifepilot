@@ -48,6 +48,7 @@ These work when you talk or type in the phone app:
 | "Play some Arijit Singh." "Next." "Quieter." | Your music app plays, and does as it's told |
 | "Take me to the airport." | Your maps app starts directions |
 | "Torch on." "Put my phone on vibrate." "How's my battery?" | Done straight away |
+| "Don't disturb me until five." "I'm back." | Quiet until then ([what still comes](android.md#dont-disturb-me-until-five)) |
 | "Turn on Bluetooth." | The right settings page opens. Android lets only you flip that switch |
 
 Your contacts and notifications stay on the phone. LifePilot sends it the name you said, and the phone does the looking

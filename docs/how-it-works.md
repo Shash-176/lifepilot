@@ -37,8 +37,8 @@ and it answers:
 | Focus Pilot | Ranks open tasks by deadline slack, priority, snoozes and quick wins; picks the one next best task; learns your estimate multiplier from timed tasks; breadcrumbs | `agents/focus.py` |
 | Money Agent | Logs payments, dedupes by UPI reference (or same amount + account within 3 min), learns merchants once ("Arjun is food" → never asks again), summaries by day/week/month | `agents/money.py` |
 | Idea Muse | Keeps ideas word for word, links related ones, search | `agents/muse.py` |
-| Chief of staff | The only agent that may interrupt. Weighs deadline risk, quiet hours, a daily interruption budget and a 60 min cooldown, and picks a rung on the ladder (silent note → chime → voice note → call-style ring) | `agents/chief.py` |
-| Shadow mode + Coach | On by default: the chief only *predicts* what it would do. You grade predictions with 👍/👎; `/trust` shows each agent's score | `agents/chief.py` |
+| Chief of staff | The only agent that may interrupt. Speaks up about a deadline while there's still time to act: plan for it, it's getting tight, now or never, and once after it was due. Each step comes once, louder than the last (silent note → chime → voice note → call-style ring), within your quiet hours and a daily budget. What happens at its time, like a class, comes an hour and ten minutes ahead instead | `agents/chief.py` |
+| Practice mode | `SHADOW_MODE=true`: the chief only writes down what it would have said. You grade that with 👍/👎; `/trust` shows each agent's score | `agents/chief.py` |
 | Night debrief | Every night at `DEBRIEF_TIME`: done, overdue, coming up, money today, the money minute (label buttons), ideas, predictions to grade | `core.py` |
 
 ### Focus
@@ -63,7 +63,7 @@ and it answers:
 | Server | `python -m lifepilot serve`: FastAPI under `/v1` with a bearer token, the heartbeat, and the Telegram door in one process | `lifepilot/server.py` |
 | Heartbeat | One scheduler for every door: focus tether, chief check-ins, follow-ups you agreed to, the night debrief. Every delivered notice is logged, so an offline phone can catch up from `/v1/notices` | `lifepilot/scheduler.py` |
 | Follow-ups | "Check back at 6 about the assignment" is a ledger event the heartbeat fires once | `commands.py`, `ledger.py` |
-| Shadow baseline | Forgotten and late tasks, median overrun, prediction grades, auto-categorised payments and revived ideas over any window: `python -m lifepilot metrics 7` or `/v1/metrics` | `lifepilot/metrics.py` |
+| Baseline | Forgotten and late tasks, median overrun, prediction grades, auto-categorised payments and revived ideas over any window: `python -m lifepilot metrics 7` or `/v1/metrics` | `lifepilot/metrics.py` |
 | Docker | `docker compose up -d` on any always-on Linux box; data in a volume; `backup` command | `Dockerfile`, `docs/deploy.md` |
 
 ### Talking
@@ -76,8 +76,9 @@ and it answers:
 | Everything else | The voice model gets the tools a talk needs most, plus `anything_else`, which hands the request to the chat model with all of them | `lifepilot/voice/talk.py` |
 | Your phone or browser | Steps such as opening an app travel to the device you're talking through, which does them with its own permissions and answers in words | `lifepilot/phone.py`, `PhoneActions.kt` |
 | Calls | `call.offered/answered/declined/missed/ended/rated` in the log, with the transcript. An unanswered ring stops after 60 seconds | `lifepilot/calls.py` |
-| Ringing | A high-priority push through Firebase with only a call id and a reason. Without it, the app picks up waiting calls when it's opened | `lifepilot/calls.py`, `PushService.kt` |
-| Backup alarms | The phone keeps alarms for times you agreed to, and uses them only if the server can't be reached then | `BackupAlarms.kt` |
+| Reaching the phone | The app keeps one question open (`GET /v1/reach`), answered the moment there's a notice or a call. The answer also carries what's planned for two days, and the phone sets its own alarms for that, so it comes with the laptop asleep too. Both ways carry the same key, and whichever is second is dropped | `lifepilot/reach.py`, `Reach.kt`, `Alarms.kt` |
+| Push | Optional: the same through Firebase, with only a call id and a reason | `lifepilot/calls.py`, `PushService.kt` |
+| Quiet | "Don't disturb me until five." Nothing of its own, reminders without a sound, and one message afterwards with what came in | `lifepilot/quiet.py`, `Quiet.kt` |
 | "Hey Jarvis" | A small model that listens on the phone itself | `WakeWord.kt`, `Features.kt` |
 
 ### Apps and other agents
@@ -108,21 +109,21 @@ All `/v1` routes need `Authorization: Bearer <LIFEPILOT_API_TOKEN>`. Interactive
 
 | Route | |
 | --- | --- |
-| `GET /health` | up, version, shadow mode (no token needed) |
+| `GET /health` | up, version, practice mode (no token needed) |
 | `POST /v1/capture` | route a brain dump, like a Telegram message |
 | `GET /v1/commands` | tool definitions for every command |
 | `POST /v1/commands/{name}` | run one: `{"args": {...}, "utterance": "...", "source": "app"}` |
 | `GET /v1/now` | running task, next best task, interruption budget, quiet hours |
 | `GET /v1/tasks` · `/v1/plan` · `/v1/money?period=week` · `/v1/debrief` | views |
 | `GET /v1/notices?after=ID` | what LifePilot sent you since a notice id |
-| `GET /v1/metrics?days=7` | the shadow-mode baseline |
+| `GET /v1/metrics?days=7` | how it's going: forgotten and late tasks, overruns, grades |
 | `GET /v1/home` | the home screen: what matters now, and things to say |
 | `POST /v1/talk` | start a talk; then `POST`/`PATCH /v1/calls/{id}/webrtc` carries the sound |
 | `GET /v1/calls` · `/v1/calls/pending` · `POST /v1/calls/{id}/decline` · `/rate` | calls from LifePilot |
 | `POST /v1/chat` · `GET /v1/thread` · `/v1/search?q=` | the conversation |
 | `GET /v1/connections` | connected apps and agents, and what else could be ([connections.md](connections.md)) |
 | `GET /v1/approvals` · `/v1/rules` | what waits for your yes, and your standing rules |
-| `POST`/`GET /v1/devices` · `GET /v1/followups` | what the phone app uses to be rung and to set backup alarms |
+| `GET /v1/reach` · `POST`/`GET /v1/devices` | how the phone app hears of notices, calls and what's planned |
 | `POST /v1/pair` | the token, for a device that's plainly yours ([laptop-server.md](laptop-server.md#who-gets-in)) |
 | `GET /v1/events?after=ID` · `/v1/why/{event_id}` | the raw ledger, and the cause chain behind an event |
 

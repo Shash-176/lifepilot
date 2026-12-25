@@ -69,7 +69,7 @@ people change most:
 | `LIFEPILOT_USER_NAME` | | what it calls you |
 | `LIFEPILOT_LANGUAGE` | `auto` | `auto` follows you; or `english`, `hindi`, `hinglish` |
 | `LIFEPILOT_VOICE` | `Charon` | another Gemini Live voice |
-| `SHADOW_MODE` | `true` | practice mode: its own suggestions are written down, not sent. Reminders and routines still are |
+| `SHADOW_MODE` | `false` | `true` is practice: its own suggestions are only written down, for you to grade. Reminders and routines still come |
 | `QUIET_START` / `QUIET_END` | `23:00` / `07:30` | only a deadline at real risk breaks through |
 | `INTERRUPTION_BUDGET` | `4` | how many times a day it may start by itself |
 | `DEBRIEF_TIME`, `DAY_END` | `22:00` | the night debrief, and when planning stops |
@@ -89,3 +89,6 @@ pip install -e ".[dev]"
 pytest
 cd android && ./gradlew testDebugUnitTest
 ```
+
+`python -m exam` puts 45 everyday requests to your real models, each with a made-up person, day and phone, and marks what
+came of them. `--aloud` speaks them. `--rehearse` runs it without a model.

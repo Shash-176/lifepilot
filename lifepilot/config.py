@@ -60,7 +60,7 @@ class Settings:
     whisper_model: str = "small"
 
     # Chief of staff
-    shadow_mode: bool = True  # agents only predict; you grade them
+    shadow_mode: bool = False  # practice: its own suggestions are only written down, for you to grade
     debrief_time: time = time(22, 0)
     morning_time: time = time(8, 0)      # the starting routines; change them later in the chat
     checkin_time: time = time(14, 0)

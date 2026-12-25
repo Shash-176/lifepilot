@@ -21,11 +21,12 @@ From a terminal (JDK 17 or newer and the Android SDK installed):
 
 ```bash
 cd android
-./gradlew assembleDebug          # Windows: gradlew.bat assembleDebug
-adb install app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+./gradlew assembleRelease        # Windows: gradlew.bat assembleRelease
+adb install app/build/outputs/apk/release/app-arm64-v8a-release.apk
 ```
 
-`app-x86_64-debug.apk` is the same app for an emulator on a PC. You don't need a cable to install it: send the APK file
+`app-x86_64-release.apk` is the same app for an emulator on a PC, and `assembleDebug` builds one that's larger, slower and
+easier to look into. You don't need a cable to install it: send the APK file
 to the phone, open it there, and allow installing from that app when Android asks. A newer APK installs over the old one
 and keeps your settings, as long as both were built on the same computer.
 
@@ -42,6 +43,8 @@ and keeps your settings, as long as both were built on the same computer.
 | --- | --- |
 | Ring like a phone call | LifePilot can call you, on the lock screen too |
 | Stay awake in the background | Without this, battery saving can hold a call back for hours |
+| Reach me while the app is closed | Reminders and calls on the minute. On from the start. See [below](#how-it-reaches-your-phone) |
+| Silence the whole phone when I ask for quiet | See [below](#dont-disturb-me-until-five) |
 | Your assistant app | Hold the power button, or swipe up from a corner, and talk. It also lets LifePilot open apps while you're in another one |
 | Contacts and calls | "Call Mom." Names are looked up on the phone and stay there |
 | Notifications | "Any messages?" Read only when you ask. One-time codes are left out |
@@ -58,26 +61,59 @@ LifePilot out of them, or calls may not come through.
 
 **Chat**, **Apps** and **Money** at the top are the same pages as on your laptop.
 
-## Letting the server ring the phone (Firebase)
+## How it reaches your phone
 
-Without Firebase the app still works, but LifePilot can only ring when you open the app
-(it checks for a waiting call each time) and through backup alarms. To get real rings:
+Reminders, questions and calls arrive the minute they're due, with the app closed. That works in two ways at once, and
+neither needs an account or a key:
 
-1. Create a free project at <https://console.firebase.google.com>, add an Android app with
-   package name `org.lifepilot.app`, download `google-services.json` and put it in `android/app/`.
-   It is git-ignored. Rebuild the app.
-2. In the Firebase console, *Project settings → Service accounts → Generate new private key*.
-   Put that JSON on the server, outside the repository, and set `FCM_SERVICE_ACCOUNT` to its path.
-   Restart the server and reopen the app: it should say "LifePilot can ring this phone."
+* **Your laptop tells it.** The app keeps one question open to your laptop, which is answered the moment there's
+  something for you.
+* **It knows ahead.** The app also gets what's planned for the next two days and sets its own alarms for that. When one
+  goes off it asks your laptop first. If the laptop is asleep or out of reach, the phone reminds you or rings by itself.
 
-Firebase Cloud Messaging is free. The push carries only a call id and a short reason; the
-conversation itself goes straight between your phone and your server.
+Nothing comes twice, whichever way was first. Android shows a small notification, "LifePilot can reach you", for as long
+as an app stays in touch like this. You can hide it (press and hold it), or switch all of this off in the app's settings
+under **Reach me while the app is closed**.
+
+After the phone restarts it works again by itself, before you open the app. What was due while the phone was off is said
+once it's on.
+
+### Under a notification
+
+| Button | What it does |
+| --- | --- |
+| **Done** | Marks the task as done |
+| **Later** | Brings the task up again in half an hour |
+| **In 10 minutes** | The same reminder again, also with the laptop asleep |
+| **Reply** | Type or say an answer: "done", "move it to tomorrow". LifePilot answers in the same place |
+| **Yes**, **No** | When it asked you something |
+| **Call back** | After a call you missed |
+
+### "Don't disturb me until five"
+
+LifePilot then brings up nothing of its own, and your reminders come without a sound. A call you asked for ("call me at
+half past four") still rings, like an alarm you set. With **Silence the whole phone when I ask for quiet** turned on in the
+app's settings, the phone's own Do Not Disturb goes on as well, and off again afterwards.
+
+### Push, if you want it as well
+
+Some phones close every app they can. If calls come late even with LifePilot on the phone's "never sleeping" list, Google's
+push service can wake it. It's free:
+
+1. Create a project at <https://console.firebase.google.com>, add an Android app with package name `org.lifepilot.app`,
+   download `google-services.json` and put it in `android/app/`. It is git-ignored. Rebuild the app.
+2. In the Firebase console, *Project settings → Service accounts → Generate new private key*. Put that JSON on the server,
+   outside the repository, set `FCM_SERVICE_ACCOUNT` to its path, and restart the server.
+
+The push carries only a call id and a short reason. The conversation itself goes straight between your phone and your
+server.
 
 ## How a call works
 
 1. Something needs you: a time you agreed on, a routine, or a deadline that's slipping. The server records
-   `call.offered` and sends a high-priority push.
-2. The phone shows an incoming call, full screen when locked, and rings for up to 60 seconds.
+   `call.offered`, and the phone hears of it at once.
+2. The phone shows an incoming call, full screen when locked, and rings for up to 60 seconds. If nobody answers, it says
+   what it called about, with **Call back**, and tries once more a few minutes later.
 3. **Answer** starts a foreground service that holds the microphone and registers the call with Android (Core-Telecom),
    so headsets and other calls behave as usual. A talk you start yourself isn't a phone call: it only quiets your music
    and gives it back afterwards.
@@ -85,20 +121,14 @@ conversation itself goes straight between your phone and your server.
    with why it called, and changes your plan through the same commands as everything else.
 5. Afterwards the app asks whether the call was worth it. That's how you can tell if it calls too often.
 
-## Backup alarms
-
-Each time the app connects it fetches your agreed follow-ups for the next two days and sets a
-local alarm two minutes after each. When an alarm fires, the app asks the server first; if the
-server is reachable it stays quiet (the server rings you itself), and if not it shows a
-reminder with what you agreed. Alarms are set again after the phone restarts.
-
 ## Permissions, and why
 
 | Permission | Why |
 | --- | --- |
 | Microphone, foreground service (microphone, phone call), manage own calls, wake lock | Talking, and listening for "Hey Jarvis" if you turn that on |
 | Notifications, full-screen intent | Ringing like a call, including over the lock screen |
-| Exact alarms, run at startup | Backup alarms for times you agreed |
+| Exact alarms, run at startup, foreground service (special use) | Reminders and calls on the minute, with the app closed |
+| Do Not Disturb access, only if you allow it in Android's settings | "Don't disturb me until five" for the whole phone |
 | Ignore battery optimisation (asked once) | Ringing on time |
 | Internet, network state | Reaching your server |
 | Bluetooth connect | Using a headset |
@@ -118,7 +148,7 @@ to start):
 ```bash
 export ANDROID_I_WANT_MY_TCG=yes
 emulator -avd <name> -accel off -no-window -no-snapshot -gpu swiftshader_indirect
-adb install app/build/outputs/apk/debug/app-x86_64-debug.apk
+adb install app/build/outputs/apk/release/app-x86_64-release.apk
 ```
 
 `http://10.0.2.2:<port>` is the PC's own localhost, as the emulator sees it. The checks that need a phone are in

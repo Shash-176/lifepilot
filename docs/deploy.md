@@ -27,9 +27,8 @@ In `.env`, set at least:
   Stop the bot on your PC first: one bot token can only be polled by one process.
 * `LIFEPILOT_TZ` if you aren't in India.
 
-Keep `SHADOW_MODE=true` for the first week or two. The chief only predicts, and
-`python -m lifepilot metrics` (or `GET /v1/metrics`) builds the baseline the later phases are
-measured against.
+LifePilot speaks up by itself when a deadline gets tight, at most `INTERRUPTION_BUDGET` times a day. If you'd rather see
+first what it would say, set `SHADOW_MODE=true`: its suggestions are then only written down, and you grade them.
 
 ## 2. Start it
 

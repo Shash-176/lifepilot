@@ -146,6 +146,7 @@ def test_estimate_multiplier_learns(lp):
 
 # ------------------------------------------------------------------- chief
 def test_chief_rings_when_deadline_at_risk_and_records_shadow_prediction(lp):
+    lp.s.shadow_mode = True
     lp.capture("submit the DBMS assignment by 5pm today (40 min)", now=NOW)
     at = NOW.replace(hour=16, minute=10)
     (d,) = lp.check(at)
@@ -170,6 +171,7 @@ def test_interruption_budget(lp):
 
 
 def test_grading_builds_trust(lp):
+    lp.s.shadow_mode = True
     lp.capture("submit the DBMS assignment by 5pm today (40 min)", now=NOW)
     lp.check(NOW.replace(hour=16, minute=10))
     (p,) = lp.coach.ungraded()

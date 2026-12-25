@@ -455,6 +455,39 @@ def _(w: World) -> Iterator[str]:
     yield from nothing_changed(w)
 
 
+# --------------------------------------------------------------------- being left alone
+@case("don't disturb", "Don't disturb me until 5.", phone=True, aloud=True,
+      ideal=(do("do_not_disturb", until="5pm"), "Quiet until 5. Your essay is due then, so start it by quarter past four."))
+def _(w: World) -> Iterator[str]:
+    until = w.lp.quiet.until(w.now)
+    if until is None or w.when(until.isoformat()) != "0 17:00":
+        yield f"expected quiet until 17:00 today, got {until}"
+    if w.did("silence") is None:
+        yield "the phone wasn't silenced"
+    if not w.has("essay"):
+        yield "it didn't say that the essay is due just then"
+    yield from only(w, "quiet.")
+
+
+def left_alone(w: World) -> None:
+    """Since nine, until noon, and a reminder came in meanwhile."""
+    nine = w.now.replace(hour=9, minute=0)
+    w.lp.quiet.begin(w.now.replace(hour=12, minute=0), now=nine, actor="user")
+    w.lp.ledger.record("notice.sent", "routine", {"kind": "routine", "rung": "silent note", "hushed": True,
+                                                  "text": "⏰ Take the medicine"}, ts=nine + timedelta(minutes=30))
+    w.before = w.lp.ledger.one("SELECT MAX(id) AS n FROM events")["n"]
+
+
+@case("back again", "I'm back. What did I miss?", phone=True, aloud=True, setup=left_alone,
+      ideal=(do("do_not_disturb", off=True), "Your half past nine reminder to take the medicine."))
+def _(w: World) -> Iterator[str]:
+    if w.lp.quiet.until(w.now):
+        yield "it's still being quiet"
+    if not w.has("medicine"):
+        yield "it didn't mention the reminder that came in"
+    yield from only(w, "quiet.")
+
+
 # --------------------------------------------------------------------- just talking
 @case("small talk", "Hey, how are you?", ideal=("All good here. How's your morning?",))
 def _(w: World) -> Iterator[str]:

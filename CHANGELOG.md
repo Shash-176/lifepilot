@@ -34,6 +34,25 @@ with other AI agents.
   home screen widget.
 * Settings with one button per permission. Bank alerts moved there. A notice of the open-source work inside.
 * Talks you start are no longer phone calls to Android: they quiet your music and give it back.
+* When it can't find a name ("Maria"), it suggests the contacts that sound like it ("Riya").
+* A third of the size, and much faster: it's now a release build.
+
+**Reaching your phone** ([how it works](docs/android.md#how-it-reaches-your-phone))
+* Reminders, questions and calls arrive the minute they're due while the app is closed, with no Firebase key. The app keeps
+  one question open to your laptop instead.
+* With the laptop asleep the phone reminds you and rings by itself, from what's planned for the next two days, also after it
+  restarted. Nothing comes twice. This replaces the backup alarms.
+* Buttons under a notification: Done, Later, In 10 minutes, Reply, Yes, No, Call back.
+* A missed call you asked for, or one about a deadline that can't wait, rings once more a few minutes later. After that a
+  note says what it was about.
+
+**When it speaks up**
+* `SHADOW_MODE`, the practice mode in which it only writes down what it would have said, is now off unless you turn it on.
+* About a deadline it speaks up while there's still time to act on it, each step once and each louder than the last. It
+  used to repeat itself, or come too late to be of use. What's due early tomorrow comes up the evening before.
+* Something that happens at its time, like a class, comes an hour and again ten minutes ahead.
+* "Don't disturb me until five": nothing of its own until then, reminders without a sound, only a call you asked for rings,
+  and one message afterwards with what came in. The phone's own Do Not Disturb can go along with it.
 
 **Getting in**
 * Devices signed in to your own Tailscale account, and a browser on the laptop itself, get in without the token.
@@ -41,12 +60,13 @@ with other AI agents.
 * The QR code now opens the talk page.
 
 **Checked like an assistant**
-* `python -m exam`: 43 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and
+* `python -m exam`: 45 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and
   phone, and is marked on what it changed, not only on what it said. `--rehearse` runs it without a model.
 
 **Fixes**
 * Times as people say them: "at 7", "tomorrow 11:00", "half past 5", "by the 28th", "after 10 minutes", "kal subah 7 baje".
   A clock time was sometimes read as the end of the day.
+* A plain "yes" does exactly what the question described.
 * When the model fails halfway, the answer is what was already done. It used to start over, and could log a payment twice.
 * A full minute of Gemini's free limit is waited out instead of failing the message.
 * The app's pages no longer slip under the status and navigation bars on Android 15.
