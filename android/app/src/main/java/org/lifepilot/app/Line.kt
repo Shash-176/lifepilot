@@ -49,7 +49,7 @@ object Line {
                     val entries = withContext(Dispatchers.IO) { Api(app).chat(text, PhoneActions(app).can()) }
                     change { it.written(entries) }
                 } catch (e: Exception) {
-                    change { it.copy(trouble = Api.words(e)) }
+                    change { it.copy(trouble = Api.words(e, app)) }
                 }
             }
             change { if (it.open) it else it.copy(phase = Phase.Idle) }

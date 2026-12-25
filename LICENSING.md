@@ -7,6 +7,9 @@ LifePilot is free software.
 | Server, agents, ledger, Telegram door, CLI | `lifepilot/`, `tests/`, everything else in this repository unless marked otherwise | [GNU AGPL-3.0-or-later](LICENSE) |
 | Android app | `android/` | Apache-2.0, with its own `LICENSE` file in that folder |
 
+What the app is built from, with its licences, is listed in the app itself and in `android/app/src/main/assets/licences.txt`.
+The recordings in `exam/voices/` were made with SVOX Pico (Apache-2.0).
+
 Why two licenses:
 
 * **AGPL for the server** means anyone may use, change and self-host LifePilot, but if they run a

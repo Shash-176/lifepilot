@@ -150,16 +150,16 @@ class MainActivity : TalkActivity() {
                 val said = home
                 val notes = said?.glance.orEmpty() + if (left > 0) listOf("Set up this phone: $left left" to SETTINGS) else emptyList()
                 val why = trouble.takeIf { !view.open }
-                TalkScreen(view.copy(trouble = view.trouble.ifEmpty { why?.let { Api.words(it) }.orEmpty() }), this,
+                TalkScreen(view.copy(trouble = view.trouble.ifEmpty { why?.let { Api.words(it, this) }.orEmpty() }), this,
                     hello(said?.name.orEmpty()), notes, said?.say.orEmpty(), fix = why?.let { fix(it) })
             }
         }
     }
 
-    /** The button that goes with a trouble: connect again when the phone isn't let in, Tailscale when nothing answers. */
+    /** The button that goes with a trouble: connect again when the phone isn't let in, the connection when nothing answers. */
     private fun fix(why: Exception): Pair<String, () -> Unit>? = when {
         why is ApiException && why.code == 401 -> "Connect again" to { connecting = settings.serverUrl }
-        why is IOException && why !is ApiException -> SetUp.tailscale(this)
+        why is IOException && why !is ApiException -> SetUp.forReaching(this)
         else -> null
     }
 

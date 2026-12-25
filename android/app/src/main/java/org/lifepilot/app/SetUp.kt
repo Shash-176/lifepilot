@@ -66,8 +66,10 @@ object SetUp {
             Notices.on(context), "Allow") { Notices.openSetting(it) })
     }
 
-    /** A button that opens Tailscale, or gets it, for when the laptop can't be reached. */
-    fun tailscale(from: Activity): Pair<String, () -> Unit> {
+    /** The button that may help when the laptop can't be reached: the phone's own connection first, then Tailscale. */
+    fun forReaching(from: Activity): Pair<String, () -> Unit> {
+        if (!Api.online(from)) return "Internet settings" to {
+            open(from, Intent(AndroidSettings.Panel.ACTION_INTERNET_CONNECTIVITY), Intent(AndroidSettings.ACTION_WIRELESS_SETTINGS)) }
         val app = from.packageManager.getLaunchIntentForPackage(TAILSCALE)
         val store = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$TAILSCALE"))
         return (if (app != null) "Open Tailscale" else "Get Tailscale") to { open(from, app ?: store) }

@@ -3,6 +3,8 @@ package org.lifepilot.app
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.view.View
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -242,6 +244,11 @@ private fun Suggestions(html: String) = AndroidView(factory = { context ->
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (request.url.scheme == "https") context.startActivity(Intent(Intent.ACTION_VIEW, request.url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return true
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                view.visibility = View.GONE              // unhandled, this would stop the whole app
                 return true
             }
         }

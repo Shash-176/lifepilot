@@ -4,8 +4,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -21,6 +23,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +32,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -57,6 +62,10 @@ fun ConnectScreen(asked: String, cancel: (() -> Unit)?, connected: (String, Stri
     var trouble by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val writing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val scroll = rememberScrollState()
+    LaunchedEffect(writing, scroll.maxValue) { if (writing) scroll.scrollTo(scroll.maxValue) }      // the button stays in sight
 
     fun connect() {
         val server = Logic.checkServerUrl(address).getOrElse { trouble = it.message.orEmpty(); return }
@@ -72,16 +81,15 @@ fun ConnectScreen(asked: String, cancel: (() -> Unit)?, connected: (String, Stri
                     typed.isEmpty() -> needsToken = true
                     else -> trouble = "That isn't the right token. Copy everything after the = sign on that line."
                 }
-            } catch (e: Exception) { trouble = Api.words(e) }
+            } catch (e: Exception) { trouble = Api.words(e, context) }
             busy = false
         }
     }
 
     Surface(Modifier.fillMaxSize(), color = Look.bg, contentColor = Look.ink) {
         Box(Modifier.safeDrawingPadding().imePadding(), Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
-                Arrangement.spacedBy(16.dp)) {
-                Ring(if (busy) Phase.Connecting else Phase.Idle, false, Modifier.size(112.dp).align(Alignment.CenterHorizontally))
+            Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(scroll).padding(24.dp), Arrangement.spacedBy(16.dp)) {
+                if (!writing) Ring(if (busy) Phase.Connecting else Phase.Idle, false, Modifier.size(112.dp).align(Alignment.CenterHorizontally))
                 Text("Connect to your laptop", Modifier.semantics { heading() }, fontSize = 25.sp, lineHeight = 31.sp, fontWeight = FontWeight.SemiBold)
                 Text("LifePilot runs on your laptop. Enter its address: this phone gets in by itself when both are signed in to your Tailscale.",
                     color = Look.dim, fontSize = 16.sp, lineHeight = 23.sp)

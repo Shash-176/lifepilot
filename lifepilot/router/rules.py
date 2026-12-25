@@ -8,10 +8,11 @@ always works, even with no internet and no API key.
 from __future__ import annotations
 
 import re
-from datetime import datetime, time, timedelta
+from datetime import datetime
 from typing import Callable
 
 from .schema import Item
+from .when import parse_due
 
 # ---------------------------------------------------------------- vocabulary
 TASK_VERBS = {
@@ -128,156 +129,11 @@ MERCHANT_RE = re.compile(
 )
 PURPOSE_RE = re.compile(r"\bfor\s+(?P<p>[a-z][a-z ]{1,30}?)(?=\s+(?:at|to|on|from|via)\b|[,.;!]|$)", re.I)
 
-TIME_RE = re.compile(
-    r"\b(?:by|at|before|till|until|around|@)?\s*(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)\b"
-    r"|\b(?:by|at|before|till|until|around|@)\s*(?P<h2>\d{1,2}):(?P<m2>\d{2})\b",
-    re.I,
-)
-WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-WEEKDAY_RE = re.compile(r"\b(?:(?:by|on|this|next|before)\s+)*(?P<next>next\s+)?(?P<d>mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day|nesday|sday|rsday|urday)?\b", re.I)
-MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-DATE_RE = re.compile(
-    r"\b(?:by|on|before)?\s*(?:(?P<d1>\d{1,2})(?:st|nd|rd|th)?\s+(?P<mo1>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
-    r"|(?P<mo2>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(?P<d2>\d{1,2})(?:st|nd|rd|th)?"
-    r"|(?P<d3>\d{1,2})/(?P<mo3>\d{1,2})(?:/(?P<y3>\d{2,4}))?)\b",
-    re.I,
-)
-REL_RE = re.compile(r"\bin\s+(?P<n>\d+|an?|half an)\s*(?P<u>min|mins|minutes|hour|hours|hr|hrs|day|days|week|weeks)\b", re.I)
 EST_RE = re.compile(
     r"(?:~|about|around|takes?|for)?\s*\(?\s*(?P<n>\d+(?:\.\d)?)\s*(?P<u>min|mins|minutes|m|h|hr|hrs|hour|hours)\s*\)?(?=\W|$)",
     re.I,
 )
-DAY_WORDS = re.compile(
-    r"\b(?:by\s+|before\s+|due\s+)?(?P<w>today|tonight|tomorrow|tmrw|tmr|day after tomorrow|"
-    r"this evening|this morning|this afternoon|end of (?:the )?day|eod|this weekend|next week|end of (?:the )?week)\b",
-    re.I,
-)
 SPLIT_RE = re.compile(r"(\s*(?:(?<!\d),|,(?!\d))\s*(?:and\s+|then\s+|also\s+)?|\s+and\s+(?:also\s+|then\s+)?|\s+then\s+|\s+also\s+)", re.I)
-
-
-# -------------------------------------------------------------------- dates
-def _at(day: datetime, t: time) -> datetime:
-    return day.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
-
-
-def parse_due(text: str, now: datetime) -> tuple[datetime | None, str | None, str]:
-    """Return (due, label, text-with-the-date-words-removed)."""
-    rest = text
-    day: datetime | None = None
-    label_day: str | None = None
-    default_t = time(23, 59)
-
-    m = DAY_WORDS.search(rest)
-    if m:
-        w = m.group("w").lower()
-        if w in ("today", "end of day", "end of the day", "eod"):
-            day, label_day = now, "today"
-        elif w == "tonight" or w == "this evening":
-            day, label_day, default_t = now, "tonight" if w == "tonight" else "this evening", time(21, 0)
-        elif w == "this morning":
-            day, label_day, default_t = now, "this morning", time(12, 0)
-        elif w == "this afternoon":
-            day, label_day, default_t = now, "this afternoon", time(17, 0)
-        elif w in ("tomorrow", "tmrw", "tmr"):
-            day, label_day = now + timedelta(days=1), "tomorrow"
-        elif w == "day after tomorrow":
-            day, label_day = now + timedelta(days=2), "day after tomorrow"
-        elif w == "this weekend":
-            day = now + timedelta(days=(5 - now.weekday()) % 7)
-            label_day = "this weekend"
-        elif w in ("end of week", "end of the week"):
-            day = now + timedelta(days=(6 - now.weekday()) % 7)
-            label_day = "end of the week"
-        elif w == "next week":
-            day = now + timedelta(days=7 - now.weekday())
-            label_day = "next week"
-        rest = rest[:m.start()] + rest[m.end():]
-
-    if day is None:
-        m = WEEKDAY_RE.search(rest)
-        if m:
-            target = [w[:3] for w in WEEKDAYS].index(m.group("d").lower()[:3])
-            ahead = (target - now.weekday()) % 7
-            if ahead == 0 or m.group("next"):
-                ahead = ahead or 7
-                if m.group("next") and ahead < 7:
-                    ahead += 7 if ahead <= 0 else 0
-            day = now + timedelta(days=ahead)
-            label_day = WEEKDAYS[target].capitalize()
-            rest = rest[:m.start()] + rest[m.end():]
-
-    if day is None:
-        m = DATE_RE.search(rest)
-        if m:
-            try:
-                if m.group("d3"):
-                    d, mo = int(m.group("d3")), int(m.group("mo3"))
-                    y = int(m.group("y3")) if m.group("y3") else now.year
-                    y = y + 2000 if y < 100 else y
-                else:
-                    d = int(m.group("d1") or m.group("d2"))
-                    mo = MONTHS.index((m.group("mo1") or m.group("mo2")).lower()[:3]) + 1
-                    y = now.year
-                cand = now.replace(year=y, month=mo, day=d)
-                if cand.date() < now.date() and not m.group("y3"):
-                    cand = cand.replace(year=y + 1)
-                day, label_day = cand, cand.strftime("%d %b").lstrip("0")
-                rest = rest[:m.start()] + rest[m.end():]
-            except ValueError:
-                pass
-
-    if day is None:
-        m = REL_RE.search(rest)
-        if m:
-            n_s = m.group("n").lower()
-            n = 0.5 if n_s == "half an" else 1 if n_s in ("a", "an") else int(n_s)
-            u = m.group("u").lower()
-            delta = (timedelta(minutes=n) if u.startswith("min") else
-                     timedelta(hours=n) if u.startswith("h") else
-                     timedelta(weeks=n) if u.startswith("week") else timedelta(days=n))
-            due = now + delta
-            rest = rest[:m.start()] + rest[m.end():]
-            return due.replace(second=0, microsecond=0), _label(due, now, None), _tidy(rest)
-
-    t: time | None = None
-    m = TIME_RE.search(rest)
-    if m:
-        if m.group("h"):
-            h, mi, ap = int(m.group("h")), int(m.group("m") or 0), m.group("ap").lower()
-            h = h % 12 + (12 if ap == "pm" else 0)
-        else:
-            h, mi = int(m.group("h2")), int(m.group("m2"))
-        if h < 24 and mi < 60:
-            t = time(h, mi)
-            rest = rest[:m.start()] + rest[m.end():]
-
-    if day is None and t is None:
-        return None, None, _tidy(rest)
-    if day is None:
-        due = _at(now, t)
-        if due < now:  # "by 5pm" said at 6pm means tomorrow
-            due += timedelta(days=1)
-        return due, _label(due, now, None), _tidy(rest)
-    due = _at(day, t or default_t)
-    return due, _label(due, now, label_day if t is None else None), _tidy(rest)
-
-
-def _label(due: datetime, now: datetime, day_word: str | None) -> str:
-    if day_word:
-        return day_word
-    clock = due.strftime("%I:%M %p").lstrip("0").lower()
-    if due.date() == now.date():
-        return f"today {clock}"
-    if due.date() == (now + timedelta(days=1)).date():
-        return f"tomorrow {clock}"
-    return due.strftime("%a %d %b ") + clock
-
-
-def _tidy(s: str) -> str:
-    s = re.sub(r"\s+", " ", s)
-    s = re.sub(r"\s+([,.;!?])", r"\1", s)
-    s = re.sub(r"\b(?:by|on|at|before|due|till|until)\s*$", "", s.strip(), flags=re.I)
-    return s.strip(" ,.;-")
 
 
 # ---------------------------------------------------------------- splitting

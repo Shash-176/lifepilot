@@ -166,6 +166,24 @@ def test_a_model_failure_falls_back_and_says_why(lp):
     assert me["meta"]["model_error"] and lp.ledger.one("SELECT COUNT(*) AS n FROM tasks")["n"] == 1
 
 
+def test_a_model_that_fails_halfway_does_not_do_things_twice(lp):
+    model = FakeModel(Turn("", [ToolCall("log_payment", {"amount_rupees": 450, "merchant": "Blinkit"}),
+                                ToolCall("add_task", {"title": "Buy milk"})]),
+                      ModelError("Gemini's free limit is used up for now"))
+    me = talk(lp, model, "I paid 450 to Blinkit, and buy milk")["messages"][-1]
+    assert lp.ledger.one("SELECT COUNT(*) AS n FROM transactions")["n"] == 1
+    assert lp.ledger.one("SELECT COUNT(*) AS n FROM tasks")["n"] == 1
+    assert "₹450" in me["text"] and "Buy milk" in me["text"] and "without it" not in me["text"]
+    assert me["meta"]["model_error"]
+    # a question it had got to is still a question, and a yes still answers it
+    tid = lp.ledger.one("SELECT id FROM tasks")["id"]
+    model = FakeModel(Turn("", [ToolCall("drop_task", {"task_id": tid})]), ModelError("busy"))
+    me = talk(lp, model, "drop the milk")["messages"][-1]
+    assert "Say yes to confirm" in me["text"] and me["meta"]["asked"] == ["drop_task"]
+    talk(lp, FakeModel(Turn("", [ToolCall("drop_task", {"task_id": tid, "confirm": True})]), Turn("Gone.")), "yes")
+    assert lp.ledger.one("SELECT status FROM tasks")["status"] == "dropped"
+
+
 def test_search_finds_chats_calls_tasks_and_survives_a_rebuild(lp):
     task(lp, "Renew passport")
     talk(lp, FakeModel(Turn("Noted.")), "मुझे कल डॉक्टर के पास जाना है")
@@ -274,3 +292,42 @@ def test_gemini_adapter_round_trip():
     assert model_turn.parts[0].thought_signature == b"sig"
     fr = result.parts[0].function_response
     assert (fr.name, fr.id, fr.response) == ("add_task", "f1", {"ok": True, "message": "Added"})
+
+
+def test_gemini_waits_out_a_full_minute_but_not_a_full_day(monkeypatch):
+    types = pytest.importorskip("google.genai.types")
+    from google.genai.errors import ClientError, ServerError
+
+    from lifepilot import chatmodels
+
+    def full(quota, delay):
+        return ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "You exceeded your quota.", "details": [
+            {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": quota}]},
+            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}]}})
+
+    minute = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+    day = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+    slept, answers = [], []
+    monkeypatch.setattr(chatmodels.time, "sleep", slept.append)
+
+    class Models:
+        def generate_content(self, **_):
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(role="model", parts=[types.Part(text=a)]))])
+
+    g = chatmodels.Gemini.__new__(chatmodels.Gemini)
+    g.types, g.model, g.client = types, "gemini-3.1-flash-lite", type("C", (), {"models": Models()})()
+
+    def ask(*script):
+        slept.clear()
+        answers[:] = script
+        return g.respond("sys", [{"role": "user", "text": "hi"}], []).text
+
+    assert ask(full(minute, "12s"), "Hello") == "Hello" and slept == [12.5]
+    for script, words in (((full(minute, "12s"), full(minute, "30s")), "Try again in a minute"), ((full(minute, "55s"),), "Try again in a minute"),
+                          ((full(day, "3s"),), "for today"), ((ServerError(503, {"error": {"message": "overloaded"}}),), "didn't answer")):
+        with pytest.raises(ModelError, match=words):
+            ask(*script)
+        assert not answers and len(slept) == len(script) - 1

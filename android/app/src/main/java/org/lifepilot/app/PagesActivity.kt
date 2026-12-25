@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -15,10 +16,13 @@ import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -35,6 +39,8 @@ import kotlinx.coroutines.launch
 class PagesActivity : ComponentActivity() {
     private lateinit var web: WebView
     private var chosen: ValueCallback<Array<Uri>>? = null
+    private var loaded by mutableFloatStateOf(0f)             // how far the page is, from 0 to 1
+    private var trouble by mutableStateOf<PageTrouble?>(null)
 
     /** A bank statement to import, for example. */
     private val choose = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -52,6 +58,7 @@ class PagesActivity : ComponentActivity() {
         val server = Uri.parse(prefs.serverUrl)
 
         web = WebView(this)
+        web.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)   // or a page can't tell its height
         web.setBackgroundColor(android.graphics.Color.rgb(0x0a, 0x0e, 0x14))
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
@@ -68,16 +75,22 @@ class PagesActivity : ComponentActivity() {
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (!request.isForMainFrame) return
-                view.loadDataWithBaseURL(null, UNREACHABLE, "text/html", "utf-8", null)
+                val fix = SetUp.forReaching(this@PagesActivity)
+                trouble = PageTrouble(Api.unreachable(this@PagesActivity), "Try again" to { trouble = null; view.reload() }, fix)
             }
 
             /** Android may stop the page to free memory. Unless that's handled here, it stops the whole app, talk and all. */
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                if (detail.didCrash()) finish() else recreate()
+                val page = view.url?.substringBefore('#')
+                if (!detail.didCrash()) recreate()
+                else trouble = PageTrouble("This page stopped working.", "Try again" to { recreate() },
+                    page?.let { "Open in the browser" to { browse(Uri.parse(it)); finish() } })
                 return true
             }
         }
         web.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, percent: Int) { loaded = percent / 100f }
+
             override fun onShowFileChooser(view: WebView, done: ValueCallback<Array<Uri>>, wants: FileChooserParams): Boolean {
                 chosen?.onReceiveValue(null)
                 chosen = done
@@ -86,16 +99,15 @@ class PagesActivity : ComponentActivity() {
                 return true
             }
         }
-        ViewCompat.setOnApplyWindowInsetsListener(web) { v, insets ->
-            val edge = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
-            v.setPadding(edge.left, edge.top, edge.right, edge.bottom)
-            WindowInsetsCompat.CONSUMED
-        }
         window.decorView.setBackgroundColor(android.graphics.Color.rgb(0x0a, 0x0e, 0x14))
-        setContentView(web)
+        setContent { LifePilotTheme { PageScreen(web, loaded, trouble) } }
         if (savedInstanceState == null) load(intent) else web.restoreState(savedInstanceState)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { if (web.canGoBack()) web.goBack() else finish() }
+            override fun handleOnBackPressed() {
+                if (trouble == null && web.canGoBack()) return web.goBack()
+                if (isTaskRoot) startActivity(MainActivity.show(this@PagesActivity))    // opened from a notification
+                finish()
+            }
         })
         lifecycleScope.launch {      // what you write on the chat page may need something done on the phone
             repeatOnLifecycle(Lifecycle.State.STARTED) { Line.helpWhile(this@PagesActivity) { awaitCancellation() } }
@@ -109,6 +121,7 @@ class PagesActivity : ComponentActivity() {
 
     private fun load(intent: Intent) {
         val prefs = Settings(this)
+        trouble = null
         web.loadUrl(Logic.pageUrl(prefs.serverUrl, intent.getStringExtra(PAGE) ?: "/chat", prefs.token, prefs.deviceId, PhoneActions(this).can()))
     }
 
@@ -137,8 +150,6 @@ class PagesActivity : ComponentActivity() {
     companion object {
         private const val PAGE = "page"
         private val TALKING = setOf("/", "/talk", "/call")
-        private const val UNREACHABLE = """<body style="background:#0a0e14;color:#e8eef6;font:18px/1.5 sans-serif;padding:2rem">
-            <p>LifePilot isn't reachable. Is the laptop on, and Tailscale?</p></body>"""
 
         fun intent(context: Context, page: String): Intent = Intent(context, PagesActivity::class.java).putExtra(PAGE, page)
     }

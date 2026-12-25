@@ -36,3 +36,4 @@ lifepilot = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]          # so the tests find exam/, which isn't installed

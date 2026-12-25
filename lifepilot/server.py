@@ -185,6 +185,15 @@ class CommandIn(BaseModel):
     actor: str = "user"                                            # user | concierge | …
 
 
+def voice_trouble(s: Settings) -> str | None:
+    """What voice still needs before it can work, or None."""
+    if not s.google_api_key:
+        return "set GOOGLE_API_KEY to enable voice calls"
+    if importlib.util.find_spec("pipecat") is None:
+        return "voice calls need: pip install lifepilot[voice-agent]"
+    return None
+
+
 def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
               notifier: Notifier | None = None, calls: CallManager | None = None,
               heartbeat_s: float | None = 60.0, extra_startup=None, extra_shutdown=None,
@@ -504,24 +513,16 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             SmallWebRTCRequest(sdp=body.sdp, type=body.type, pc_id=body.pc_id, restart_pc=body.restart_pc),
             on_connection)
 
-    def voice_trouble() -> str | None:
-        """What voice still needs before it can work, or None."""
-        if not lp.s.google_api_key:
-            return "set GOOGLE_API_KEY to enable voice calls"
-        if importlib.util.find_spec("pipecat") is None:
-            return "voice calls need: pip install lifepilot[voice-agent]"
-        return None
-
     @app.get("/v1/home", dependencies=[Depends(auth)])
     async def home_screen() -> dict:
         """What the talk page shows before you say anything, and whether voice is set up."""
-        return {**home(lp, lp.now()), "voice": voice_trouble() is None, "voice_needs": voice_trouble(),
+        return {**home(lp, lp.now()), "voice": voice_trouble(lp.s) is None, "voice_needs": voice_trouble(lp.s),
                 "ice": lp.s.ice_servers}
 
     @app.post("/v1/talk", dependencies=[Depends(auth)])
     async def talk(body: TalkIn) -> dict:
         """You start talking: one request, so the line is open as soon as possible."""
-        if trouble := voice_trouble():
+        if trouble := voice_trouble(lp.s):
             raise HTTPException(status_code=501, detail=trouble)
         offer = calls.offer(body.reason or YOU_STARTED, direction="incoming")
         calls.answered(offer.call_id)
@@ -537,7 +538,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         c = call_or_404(call_id)
         if c["status"] in ("ended", "declined"):
             raise HTTPException(status_code=409, detail=f"call is {c['status']}")
-        if trouble := voice_trouble():
+        if trouble := voice_trouble(lp.s):
             raise HTTPException(status_code=501, detail=trouble)
         return await join(call_id, body)
 

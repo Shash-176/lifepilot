@@ -253,11 +253,19 @@ class Conversation:
         suggestions: list[str] = []
         links: list[dict[str, str]] = []
         details: list[dict[str, str]] = []
-        turn = Turn("")
+        turn, trouble = Turn(""), ""
         for _ in range(rounds):
             if stop is not None and stop():
                 break
-            turn = await asyncio.to_thread(model.respond, system, msgs, tools)
+            try:
+                turn = await asyncio.to_thread(model.respond, system, msgs, tools)
+            except ModelError as exc:
+                if not used:
+                    raise
+                # Some of it is done already, so that's the answer. Starting over would do it twice.
+                log.warning("chat model failed after %d steps: %s", len(used), exc)
+                turn, trouble = Turn(""), str(exc)
+                break
             for k in usage:
                 usage[k] += turn.usage.get(k, 0)
             if not turn.calls:
@@ -290,8 +298,10 @@ class Conversation:
                         asked.append(call.name)
             may_confirm = set()                 # one yes, one use
             msgs.append({"role": "tool", "results": results})
-        answer = turn.text or "; ".join(u["message"] for u in used) or "Done."
+        answer = turn.text or "\n".join(u["message"] for u in used) or "Done."
         meta: dict[str, Any] = {"model": f"{model.provider}:{model.model}", "usage": usage}
+        if trouble:
+            meta["model_error"] = trouble
         if used:
             meta["tools"] = used
         if asked:

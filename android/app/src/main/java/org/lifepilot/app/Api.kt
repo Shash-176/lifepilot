@@ -1,6 +1,8 @@
 package org.lifepilot.app
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -157,12 +159,23 @@ class Api(private val settings: Settings) {
         } catch (e: ApiException) { if (e.code == 401) false else throw e }
 
         /** What went wrong, for a person. */
-        fun words(e: Throwable): String = when {
+        fun words(e: Throwable, context: Context): String = when {
             e is ApiException && e.code == 404 -> "LifePilot on the laptop is an older version. Update it, then try again."
             e is ApiException && e.code == 401 -> "LifePilot doesn't accept this phone any more. Connect it again."
             e is ApiException -> e.message ?: "That didn't work."
-            e is IOException -> "LifePilot isn't reachable. Is the laptop on, and Tailscale?"
+            e is IOException -> unreachable(context)
             else -> e.message ?: "Something went wrong."
+        }
+
+        fun unreachable(context: Context): String =
+            if (online(context)) "LifePilot isn't reachable. Is the laptop on, and Tailscale?" else "This phone has no internet connection right now."
+
+        /** Whether the phone itself has a connection. Tailscale's own doesn't count: it needs another one to work. */
+        fun online(context: Context): Boolean {
+            val net = context.getSystemService(ConnectivityManager::class.java)
+            val has = net.getNetworkCapabilities(net.activeNetwork) ?: return false
+            return listOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_CELLULAR, NetworkCapabilities.TRANSPORT_ETHERNET,
+                NetworkCapabilities.TRANSPORT_BLUETOOTH).any(has::hasTransport)
         }
     }
 }

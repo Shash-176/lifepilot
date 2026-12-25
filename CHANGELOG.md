@@ -40,7 +40,17 @@ with other AI agents.
   `LIFEPILOT_TRUST_MY_DEVICES=false` turns that off.
 * The QR code now opens the talk page.
 
+**Checked like an assistant**
+* `python -m exam`: 43 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and
+  phone, and is marked on what it changed, not only on what it said. `--rehearse` runs it without a model.
+
 **Fixes**
+* Times as people say them: "at 7", "tomorrow 11:00", "half past 5", "by the 28th", "after 10 minutes", "kal subah 7 baje".
+  A clock time was sometimes read as the end of the day.
+* When the model fails halfway, the answer is what was already done. It used to start over, and could log a payment twice.
+* A full minute of Gemini's free limit is waited out instead of failing the message.
+* The app's pages no longer slip under the status and navigation bars on Android 15.
+* The app says so when it's your phone that's offline, and a page that stops working can be opened again.
 * Background jobs, and answers from other agents, also run and arrive when only the Telegram bot is running.
 * A wrong token is noticed when you type it, not later.
 

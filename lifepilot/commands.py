@@ -17,6 +17,7 @@ word can't throw work away. See policy.py.
 from __future__ import annotations
 
 import functools
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
@@ -24,8 +25,8 @@ from typing import TYPE_CHECKING, Any, Callable
 from .agents.focus import _human
 from .agents.money import rupees
 from .finance import EVERYTHING
-from .router.rules import parse_due
 from .router.schema import CATEGORIES, Item
+from .router.when import parse_due
 from .memory import KINDS as MEMORY_KINDS
 from .phone import ACTIONS as PHONE_ACTIONS, PhoneError
 from .routines import ACTIONS, MIN_EVERY
@@ -164,6 +165,8 @@ class Commands:
         if decision == "ask" and not confirmed:
             if "task_id" in args:
                 self._task(args["task_id"])      # a missing task is an error, not a question
+            if "routine_id" in args:
+                self._routine(args["routine_id"])
             if is_live(source):
                 return Result(False, self._confirm_prompt(spec, args), needs_confirmation=True)
             aid = self.policy.request(spec, args, actor=actor, source=source, utterance=utterance, now=now)
@@ -242,8 +245,7 @@ class Commands:
                            + (f" to {args['merchant']}" if args.get("merchant") else ""),
             "delete_event": f"Delete {args.get('title') or 'the event'} from your calendar",
             "delete_routine": f"Delete the routine “{(self.lp.routines.get(args.get('routine_id', 0)) or {'name': '?'})['name']}”",
-            "set_rule": f"From now on, {args.get('decision')} for {args.get('command', '').replace('_', ' ')}"
-                        f" ({args.get('who', 'assistant')})",
+            "set_rule": self._rule_words(args),
             "use_app": f"In {args.get('app')}: {args.get('request')}",
             "ask_agent": f"Ask {args.get('agent')}: {args.get('request')}",
             "disconnect_app": f"Disconnect {args.get('app')} and forget its sign-in",
@@ -253,6 +255,13 @@ class Commands:
             "answer_notification": f"Reply to {args.get('who')}: “{args.get('text')}”",
         }
         return words.get(spec.name, f"{spec.name.replace('_', ' ').capitalize()}{title}")
+
+    @staticmethod
+    def _rule_words(args: dict[str, Any]) -> str:
+        what = "anything" if args.get("command") == "*" else f"“{args.get('command', '').replace('_', ' ')}”"
+        how = {"do": f"do {what} without asking", "ask": f"ask before {what}", "never": f"never do {what}"}
+        whose = " when you do it yourself" if args.get("who") == "you" else ""
+        return f"From now on, {how.get(args.get('decision', ''), what)}{whose}"
 
     # ------------------------------------------------------------ helpers
     def _last_event_id(self) -> int:
@@ -273,14 +282,20 @@ class Commands:
             raise CommandError("nothing is running right now; say which task")
         return t
 
-    def _when(self, value: str, now: datetime) -> datetime:
-        """ISO 8601 (from apps and models) or plain words like "tomorrow 5pm" (from people)."""
-        try:
-            dt = datetime.fromisoformat(value)
-            return dt if dt.tzinfo else dt.replace(tzinfo=self.lp.s.timezone)
-        except ValueError:
-            pass
-        due, _, _ = parse_due(value, now)
+    def _when(self, value: str, now: datetime, *, moment: bool = False, actor: str = "user") -> datetime:
+        """ISO 8601 (from apps and models) or plain words like "tomorrow 5pm" (from people). `moment` is for what
+        happens at a time, such as a reminder: a day alone is then its morning, and not its end."""
+        value = value.strip()
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d", value):
+            try:
+                dt = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", value))
+            except ValueError:
+                pass
+            else:
+                if actor == "assistant" and dt.tzinfo and not dt.utcoffset():
+                    dt = dt.replace(tzinfo=None)     # it's told the local time, and writes a Z out of habit
+                return dt.astimezone(self.lp.s.timezone) if dt.tzinfo else dt.replace(tzinfo=self.lp.s.timezone)
+        due, _, _ = parse_due(value, now, moment=moment)
         if due is None:
             raise CommandError(f"I couldn't tell when “{value}” is")
         return due
@@ -557,7 +572,7 @@ class Commands:
 
     def _add_task(self, a, *, now, actor, cause) -> Result:
         from .router.rules import task_kind
-        due = self._when(a["due"], now) if a.get("due") else None
+        due = self._when(a["due"], now, actor=actor) if a.get("due") else None
         title = a["title"].strip()
         eid = self.lp.ledger.record("task.created", "focus", {
             "title": title, "priority": a.get("priority", "medium"),
@@ -617,7 +632,7 @@ class Commands:
 
     def _move(self, a, *, now, actor, cause) -> Result:
         t = self._task(a["task_id"])
-        due = self._when(a["due"], now)
+        due = self._when(a["due"], now, actor=actor)
         self.lp.focus.reschedule(t["id"], due, now, reason=a.get("reason") or f"moved by {actor}",
                                  actor=actor, cause=cause)
         return Result(True, f"Moved “{t['title']}” to {self._say(due, now)}.",
@@ -678,7 +693,7 @@ class Commands:
 
     def _followup(self, a, *, now, actor, cause) -> Result:
         if a.get("at"):
-            due = self._when(a["at"], now)
+            due = self._when(a["at"], now, moment=True, actor=actor)
         else:
             due = now + timedelta(minutes=a.get("in_minutes", 30))
         if due <= now:
@@ -1035,7 +1050,7 @@ class Commands:
                       {"free": [{"start": g0.isoformat(), "end": g1.isoformat()} for g0, g1 in gaps]})
 
     def _add_event(self, a, *, now, actor, cause) -> Result:
-        start = self._when(a["start"], now)
+        start = self._when(a["start"], now, moment=True, actor=actor)
         end = start + timedelta(minutes=a.get("minutes", 60))
         ev = self._google(lambda: self.lp.google.add_event(a["title"], start, end, a.get("description", "")))
         self.lp.ledger.record("calendar.event_added", actor, {"event": ev["id"], "title": a["title"],
@@ -1136,7 +1151,7 @@ class Commands:
 
     def _remind_me(self, a, *, now, actor, cause) -> Result:
         from .routines import Schedule, ScheduleError
-        when = self._when(a["at"], now)
+        when = self._when(a["at"], now, moment=True, actor=actor)
         if when <= now:
             raise CommandError("that time has already passed")
         sched = Schedule(at=when.time().replace(second=0, microsecond=0), once=when.date())

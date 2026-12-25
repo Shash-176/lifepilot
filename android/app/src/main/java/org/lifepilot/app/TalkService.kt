@@ -107,7 +107,7 @@ class TalkService : Service() {
         scope.launch {
             try { open(t, say) } catch (e: Exception) {
                 Log.w(TAG, "couldn't open the line", e)
-                if (talk === t) end(Api.words(e))
+                if (talk === t) end(Api.words(e, this@TalkService))
             }
         }
     }

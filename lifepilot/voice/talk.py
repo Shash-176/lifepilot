@@ -124,6 +124,7 @@ class Talk:
         self._send, self._inject, self._now = send, inject, clock
         self.phone = Phone(can, send)
         self.turns: list[Turn] = []
+        self.tools: list[str] = []                 # the tools the voice model picked, in order
         self.listening = False                     # the voice model can hear you
         self._words: list[tuple[float, str]] = []  # what you said, with when it arrived
         self._sound = float("-inf")                # when a voice was last heard on the microphone
@@ -309,6 +310,7 @@ class Talk:
         if running is not None and (not running.done() or self._now() - at < REPEAT_WINDOW_S):
             log.info("%s: ignored a repeated %s", self.source, name)
         else:
+            self.tools.append(name)
             running = asyncio.ensure_future(self._use(name, args))
             running.add_done_callback(lambda done: self._recent.update({key: (self._now(), done)}))
             self._recent[key] = (self._now(), running)
@@ -481,6 +483,9 @@ class Talks:
             yield
         finally:
             self._on.remove(talk)
+
+    def __iter__(self) -> Iterator[Talk]:
+        return iter(self._on)
 
     def __bool__(self) -> bool:
         return any(not t.leaving for t in self._on)
