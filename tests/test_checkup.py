@@ -141,7 +141,7 @@ def test_the_web_and_the_weather(lp, monkeypatch):
 def test_it_says_when_it_keeps_quiet(lp):
     lp.s.shadow_mode = True
     said = look(lp, "reminders and calls")
-    assert said.state == "wrong" and "practice mode" in said.words and "SHADOW_MODE=false" in said.words
+    assert said.state == "wrong" and "practice mode" in said.words and "Say “turn off practice mode”" in said.words
     lp.s.shadow_mode = False
     lp.quiet.begin(NOW + timedelta(hours=2), now=NOW, actor="user")
     assert look(lp, "reminders and calls") == Check("reminders and calls", "ok", "Quiet until 5 pm, as you asked.")

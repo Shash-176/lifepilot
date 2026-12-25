@@ -127,7 +127,7 @@ class Checkup:
         s = self.lp.s
         if s.shadow_mode:
             raise Wrong("I'm in practice mode: I remind you of what you asked for, but what I'd bring up myself I only write down. "
-                        "SHADOW_MODE=false in the .env file ends that.")
+                        "Say “turn off practice mode” to end that.")
         until = self.lp.quiet.until(now)
         said = f"Quiet until {when(until, now)}, as you asked." if until else \
             f"On. From {clock(s.quiet_start)} to {clock(s.quiet_end)} I only come with what you asked for."

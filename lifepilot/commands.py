@@ -330,6 +330,7 @@ class Commands:
             "change_routine": f"Change the routine “{(self.lp.routines.get(args.get('routine_id', 0)) or {'name': '?'})['name']}”",
             "start_job": f"Start working on “{args.get('title')}”",
             "change_app": self._app_words(args),
+            "practice_mode": f"Turn practice mode {'on' if args.get('on') else 'off'}",
         }
         return words.get(spec.name, f"{spec.name.replace('_', ' ').capitalize()}{title}")
 
@@ -491,6 +492,9 @@ class Commands:
                  {"until": {"type": "string", "description": "ISO 8601 or words like '5pm'"},
                   "minutes": {"type": "integer", "minimum": 1, "description": "Only when they say how long: “for an hour”"},
                   "off": {"type": "boolean"}}, [], self._do_not_disturb, here=True),
+            Spec("practice_mode", "End practice mode (on false), or go back to it. In practice mode you only write down what "
+                 "you'd bring up yourself: “turn off practice mode”, “speak up yourself when something needs me”.",
+                 {"on": {"type": "boolean"}}, ["on"], self._practice_mode, core=False),
             Spec("change_routine", "Change a routine: its time, days, words, name, or pause (enabled false) / resume it.",
                  {"routine_id": {"type": "integer"}, "name": {"type": "string"}, "text": {"type": "string"},
                   "at": {"type": "string"}, "days": {"type": "string"},
@@ -1341,6 +1345,13 @@ class Commands:
                                                    self._silence_phone(source, until.isoformat(timespec="seconds"))))),
                       {"until": until.isoformat(timespec="seconds")} | (
                           {"next": "Tell them what falls in that time as well, while they can still change it."} if beforehand else {}))
+
+    def _practice_mode(self, a, *, now, actor, cause) -> Result:
+        if a["on"] != self.lp.s.shadow_mode:
+            self.lp.ledger.record("practice.set", actor, {"on": a["on"]}, ts=now, cause=cause)
+            self.lp.s.shadow_mode = a["on"]
+        return Result(True, "Practice mode is on. What I'd bring up myself I only write down. What you asked for still comes."
+                      if a["on"] else "Practice mode is off. From now on I speak up myself when something needs you.")
 
     def _silence_phone(self, source: str | None, until: str) -> str:
         """Asks the phone they're talking through to silence everything else, too. How that went, in words."""

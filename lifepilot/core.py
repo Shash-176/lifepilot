@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -51,6 +52,9 @@ class LifePilot:
     def __init__(self, settings: Settings | None = None, ledger: Ledger | None = None):
         self.s = settings or Settings()
         self.ledger = ledger or Ledger(self.s.db_path)
+        told = self.ledger.one("SELECT payload FROM events WHERE type='practice.set' ORDER BY id DESC LIMIT 1")
+        if told:                                 # what you've said counts, and not the .env file any more
+            self.s.shadow_mode = json.loads(told["payload"])["on"]
         self.focus = FocusPilot(self.ledger)
         self.money = MoneyAgent(self.ledger)
         self.finance = Finance(self)

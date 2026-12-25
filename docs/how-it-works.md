@@ -38,7 +38,7 @@ and it answers:
 | Money Agent | Logs payments, dedupes by UPI reference (or same amount + account within 3 min), learns merchants once ("Arjun is food" → never asks again), summaries by day/week/month | `agents/money.py` |
 | Idea Muse | Keeps ideas word for word, links related ones, search | `agents/muse.py` |
 | Chief of staff | The only agent that may interrupt. Speaks up about a deadline while there's still time to act: plan for it, it's getting tight, now or never, and once after it was due. Each step comes once, louder than the last (silent note → chime → voice note → call-style ring), within your quiet hours and a daily budget. What happens at its time, like a class, comes an hour and ten minutes ahead instead | `agents/chief.py` |
-| Practice mode | `SHADOW_MODE=true`: the chief only writes down what it would have said. You grade that with 👍/👎; `/trust` shows each agent's score | `agents/chief.py` |
+| Practice mode | `SHADOW_MODE=true`, or "turn on practice mode": the chief only writes down what it would have said. You grade that with 👍/👎; `/trust` shows each agent's score | `agents/chief.py` |
 | Night debrief | Every night at `DEBRIEF_TIME`: done, overdue, coming up, money today, the money minute (label buttons), ideas, predictions to grade | `core.py` |
 
 ### Focus

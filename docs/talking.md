@@ -89,6 +89,7 @@ uses some battery.
   for half a minute. After that you can still pick the talk up within two minutes: tap the ring, there or on another device.
 * Something off? Ask "Is everything working?", and type it if the voice is what's broken. It tries its voice, the AI
   model, the web search, the weather, your phone and your apps, and says what needs a look and what helps.
+* If it only wrote down so far what it would have brought up itself, that's practice mode. "Turn off practice mode" ends it.
 * No time to wait for an answer? "Message me when you have it, bye." What it's still looking up or doing then comes as a
   message.
 * It speaks English, Hindi or Hinglish, whichever you use. `LIFEPILOT_LANGUAGE` fixes one.

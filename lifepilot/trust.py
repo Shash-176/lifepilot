@@ -40,7 +40,7 @@ LASTS: dict[str, tuple[str, ...] | None] = {
     "remember": ("text",), "update_memory": ("text",), "forget": ("memory_id",),
     "create_routine": ("name", "text"), "change_routine": ("routine_id", "name", "text"),
     "start_job": ("title", "instructions"), "ask_agent": ("request",), "phone_call": ("who",),
-    "set_rule": None, "change_app": None,
+    "set_rule": None, "change_app": None, "practice_mode": (),
 }
 MAY_ASK = OPENS | LASTS.keys() | {"browser_click", "browser_type"}
 
@@ -181,7 +181,7 @@ class Trust:
         parts = LASTS[name]
         if parts is None:
             return False
-        said = []
+        said = ["practice"] if name == "practice_mode" else []
         for k in parts:
             if k == "memory_id":
                 said.append((self.lp.memory.get(args[k]) or {"text": "?"})["text"])

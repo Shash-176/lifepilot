@@ -86,6 +86,7 @@ with other AI agents.
 
 **When it speaks up**
 * `SHADOW_MODE`, the practice mode in which it only writes down what it would have said, is now off unless you turn it on.
+  Where it's on, "turn off practice mode" ends it.
 * About a deadline it speaks up while there's still time to act on it, each step once and each louder than the last. It
   used to repeat itself, or come too late to be of use. What's due early tomorrow comes up the evening before.
 * Something that happens at its time, like a class, comes an hour and again ten minutes ahead.

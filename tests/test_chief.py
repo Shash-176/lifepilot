@@ -118,6 +118,18 @@ def test_your_appointments_reach_you_in_practice_mode_too(lp):
     assert lp.ledger.one("SELECT COUNT(*) AS n FROM predictions")["n"] >= 2           # the essay is only practised
 
 
+def test_you_end_practice_mode_by_saying_so(lp):
+    lp.s.shadow_mode = True                                                           # from the .env file
+    said = lp.commands.run("practice_mode", {"on": False}, now=at(9))
+    assert said.message == "Practice mode is off. From now on I speak up myself when something needs you."
+    add(lp, "Submit the essay", "today 17:00", est_min=60, priority="high")
+    assert any("Submit the essay" in text for _, _, text in heard(lp, at(14), at(17)))
+    again = LifePilot(Settings(use_activitywatch=False, shadow_mode=True), lp.ledger)      # the next start
+    assert not again.s.shadow_mode
+    again.commands.run("practice_mode", {"on": True}, now=at(18))
+    assert LifePilot(Settings(use_activitywatch=False, shadow_mode=False), lp.ledger).s.shadow_mode
+
+
 def test_several_things_are_said_in_one_go(lp):
     for name in ("Buy milk", "Buy bread", "Post the letter"):
         add(lp, name, "today 12:00", est_min=20)

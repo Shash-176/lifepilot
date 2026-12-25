@@ -196,6 +196,12 @@ def _quiet(m, here):
     return Step("do_not_disturb", {"until": at}) if at and not rest else None
 
 
+@_says(r"(?:turn|switch) (?P<how>on|off) (?:the |your )?(?:practice|shadow) mode", r"(?:turn|switch) (?:the |your )?(?:practice|shadow) mode "
+       r"(?P<how>on|off)", r"(?:stop|end|leave|quit) (?:the |your )?(?:practice|shadow) mode")
+def _practice(m, here):
+    return Step("practice_mode", {"on": m.groupdict().get("how", "").lower() == "on"})
+
+
 # ------------------------------------------------------------------ reminders, calls and timers
 _EVERY = re.compile(
     r"\b(?:every ?(?P<day>day|weekday|weekend|morning|evening|night|(?:mon|tues|wednes|thurs|fri|satur|sun)day)|"
