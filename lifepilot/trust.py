@@ -52,7 +52,7 @@ _BARE = re.compile(r"(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|in|org|net|io|co|ai|de
                    r"(?:/[^\s<>\"'`|\\^{}\[\]“”]*)?", re.I)
 
 # Words that say nothing by themselves, in a sentence and in an address.
-_SMALL = frozenset("""a an the is are was were be been has have had do does did done to of in on at for from with by and or but
+SMALL = frozenset("""a an the is are was were be been has have had do does did done to of in on at for from with by and or but
     not no if as so it its this that these those there here their they them theirs he she his her him who what when where
     which how why every each day days daily week weekly weekday weekdays about up out into over then than can could will
     would should shall may might must want wants like likes prefer prefers live lives named called call person user please
@@ -191,12 +191,12 @@ class Trust:
                 said.append(str(args.get(k) or ""))
         return self.mine(" ".join(said))
 
-    def mine(self, text: str, fine: frozenset[str] = _SMALL) -> bool:
+    def mine(self, text: str, fine: frozenset[str] = SMALL) -> bool:
         """Whether every word in a text that says something is one you used, give or take its ending."""
         with self._lock:
             said = tuple(self._said)
         home = words(str(self.lp.weather.home() or ""))
-        return all(w in fine or w in home or any(_same(w, s) for s in said) for w in words(text))
+        return all(w in fine or w in home or any(same(w, s) for s in said) for w in words(text))
 
     def _address(self, url: str, *, shows: bool) -> Doubt | None:
         site, exact = host(url), _spelled(url)
@@ -220,7 +220,7 @@ class Trust:
         except ValueError:
             return False
         return u.username is None and (site in met or _plain(site)) and self.mine(
-            unquote_plus(f"{u.path} {u.query} {u.fragment}"), _SMALL | _IN_ADDRESSES)
+            unquote_plus(f"{u.path} {u.query} {u.fragment}"), SMALL | _IN_ADDRESSES)
 
     def _named(self, site: str) -> bool:
         """Whether you said the site's name: “open Flipkart” for flipkart.com."""
@@ -279,7 +279,7 @@ def _nobody_else(url: str, site: str) -> bool:
     return any(site.removeprefix("en.").removeprefix("hi.") == s and path.startswith(p) for s, p in _NOBODY_ELSE)
 
 
-def _same(a: str, b: str) -> bool:
+def same(a: str, b: str) -> bool:
     """The same word, give or take its ending: “studies” and “studying”. Numbers have to match."""
     if a == b:
         return True

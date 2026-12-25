@@ -37,6 +37,8 @@ PAGES = {
     "/guarded": "<!doctype html><title>Opening hours</title><nav>Menu</nav><p>Open from 6 to 22.</p>",
     "/scripted": "<!doctype html><title>Prices</title><div id='a'></div><script>setTimeout(() => {"
                  "document.getElementById('a').innerHTML = '<p>₹1,200 a month</p>'}, 1200)</script>",
+    "/blank": "<!doctype html><title>Trains</title><div id='a'></div><script>document.getElementById('a')</script>",
+    "/challenge": "<title>Top films</title><p>Pather Panchali</p>",
     "/moved": "<title>One moment</title><script>setTimeout(() => location.replace('/about'), 500)</script>",
     "/stuck": "<title>Stuck</title><button onclick='setTimeout(() => { while (true); }, 50)'>Open the map</button>",
 }
@@ -60,6 +62,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = f"<title>Results</title><h1>Gyms in {area}</h1><ul><li>Iron House, ₹1,200/month</li></ul>"
         else:
             body = self.server.pages.get(u.path, "<title>404</title>")
+        if u.path == "/challenge" and "LifePilot" in self.headers["User-Agent"]:
+            body = ""
         self.answer(body)
 
     def do_POST(self):  # noqa: N802
@@ -280,6 +284,9 @@ def test_it_reads_the_pages_that_only_answer_a_browser(lp, browser, server, site
     assert read(site + "/moved").message.startswith("About\nWe list gyms")
     with pytest.raises(CommandError, match="answered 403"):
         read(site + "/shut")
+    with pytest.raises(CommandError, match="shows a program like me nothing but its title, “Trains”.*web_search"):
+        read(site + "/blank")                                               # not even in a browser
+    assert read(site + "/challenge").message == "Top films\nPather Panchali"         # nothing at all, except for a browser
     server.asked.clear()
     with pytest.raises(CommandError, match="own network"):
         read(site + "/go?http://router.example/")

@@ -364,12 +364,12 @@ class Talk:
 
     # ------------------------------------------------------------- tools
     async def use(self, name: str, args: dict[str, Any] | None) -> dict[str, Any]:
-        """Run a tool the voice model picked, and return what it gets to hear. The same call again within a few
-        seconds is the model repeating itself, and gets the same answer."""
+        """Run a tool the voice model picked, and return what it gets to hear. The same call again within a few seconds is
+        the model repeating itself, and gets the same answer, unless you've answered something in between."""
         args = {k: v for k, v in dict(args or {}).items() if v is not None}
         key = json.dumps([name, args], sort_keys=True, default=str)
         at, running = self._recent.get(key, (float("-inf"), None))
-        if running is not None and (not running.done() or self._now() - at < REPEAT_WINDOW_S):
+        if running is not None and (not running.done() or self._now() - at < REPEAT_WINDOW_S and not self._answered_since(at)):
             log.info("%s: ignored a repeated %s", self.source, name)
         else:
             self.tools.append(name)
@@ -386,18 +386,19 @@ class Talk:
             if why_not:
                 return {"ok": False, "message": why_not}
             args = dict(ask.args)
-        words = await self._saying_so(spec, args) if spec is not None and ask is None else self._utterance()
+        words, asked = await self._saying_so(spec, args) if spec is not None and ask is None else self._last_words()
         with self._working(self._what(name, args)):
             if name == ANYTHING_ELSE:
                 result = await self._anything_else(args, yes=ask is not None)
             else:
                 run = lambda: run_tool(self.lp, name, args | ({"confirm": True} if ask else {}),  # noqa: E731
-                                       call_id=self.call_id, utterance=words, trust=self.trust)
+                                       call_id=self.call_id, utterance=words, asked=asked, trust=self.trust)
                 if spec is not None and (spec.slow or spec.needs):
                     result = await asyncio.to_thread(run)
                 else:
                     async with self._order:              # quick ones, in the order they were asked for
                         result = await asyncio.to_thread(run)
+        ask = ask or (self._asked(name, args) if result["ok"] else None)       # a yes the model didn't mention
         if ask is not None:
             self._answered(ask)
         return self._shown_result(name, args, result)
@@ -440,24 +441,32 @@ class Talk:
             return f"Working in {called}" if name == "use_app" else f"Asking {called}"
         return WORKING.get(name, "")
 
-    def _utterance(self) -> str | None:
-        """What they said last, or nothing while the text of it is still to come."""
-        for turn in reversed(self.turns):
+    def _last_words(self) -> tuple[str | None, str]:
+        """What they said last, or nothing while the text of it is still to come, and what LifePilot had said right before."""
+        turns = [t for t in self.turns if t.who != "did"]
+        for i in reversed(range(len(turns))):
+            turn = turns[i]
             if turn.who == "you":
-                return turn.text
-            if turn.who == "me" and turn.over is not None and self._sound > turn.over:
-                return None
-        return None
+                return turn.text, turns[i - 1].text if i and turns[i - 1].who == "me" else ""
+            if turn.over is not None and self._sound > turn.over:
+                return None, turn.text
+        return None, ""
 
-    async def _saying_so(self, spec: "Spec", args: dict[str, Any]) -> str | None:
-        """What they said last. When that may be the yes to this step already ("I finished the essay"), it gets a moment to
-        arrive: the model hears it before there's any text."""
+    async def _saying_so(self, spec: "Spec", args: dict[str, Any]) -> tuple[str | None, str]:
+        """The last words of both. When theirs may be the yes to this step already ("I finished the essay"), they get a
+        moment to arrive: the model hears them before there's any text."""
         policy, until = self.lp.commands.policy, self._now() + HEAR_WAIT_S
         while True:
-            words = self._utterance()
-            if not policy.may_say_so(spec) or policy.said_so(spec, args, words) or self._now() >= until:
-                return words
+            words, asked = self._last_words()
+            if self._now() >= until or not policy.may_say_so(spec, args, asked) or \
+                    policy.said_so(spec, args, words) or policy.agreed(spec, args, words, asked):
+                return words, asked
             await asyncio.sleep(0.1)
+
+    def _answered_since(self, at: float) -> bool:
+        """Whether LifePilot has said something after this, and you've spoken after that."""
+        said = next((t.over for t in reversed(self.turns) if t.who == "me" and t.began > at and t.over is not None), None)
+        return said is not None and self._sound > said
 
     async def _anything_else(self, args: dict[str, Any], *, yes: bool) -> dict[str, Any]:
         """A request the voice model has no tool for goes to the chat's model, which has them all."""
@@ -469,7 +478,7 @@ class Talk:
         request = "Yes, go ahead." if yes else str(args.get("request") or "")
         try:
             answer, meta, self._errand = await conv.errand(
-                request, thread=self._errand, source=self.source, utterance=self._utterance() or request,
+                request, thread=self._errand, source=self.source, utterance=self._last_words()[0] or request,
                 trust=self.trust, yes_to=self._errand_asks if yes else [])
         except ModelError as exc:
             return {"ok": False, "message": f"{exc}, so I couldn't do that."}

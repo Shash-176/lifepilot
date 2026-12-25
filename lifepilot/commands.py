@@ -93,6 +93,7 @@ class Spec:
 
 _TASK_ID = {"type": "integer", "description": "Task number, as shown in the task list"}
 _CONFIRM = {"type": "boolean", "description": "true only after the person has just said yes to this"}
+_ASKS_ITSELF = "Call it right away: it answers with the question to ask them, and does it once they've said yes."
 _PY = {"integer": int, "number": (int, float), "string": str, "boolean": bool}
 
 
@@ -177,10 +178,11 @@ class Commands:
         return [s.schema() for s in self.offered(source)]
 
     def run(self, name: str, args: dict[str, Any] | None = None, *, actor: str = "user",
-            source: str = "api", utterance: str | None = None, now: datetime | None = None,
+            source: str = "api", utterance: str | None = None, asked: str = "", now: datetime | None = None,
             trust: "Trust | None" = None) -> Result:
-        """Run a command if the rules allow it now (see policy.py). `trust` is what the conversation it comes from has
-        heard and read so far, when a model picked it."""
+        """Run a command if the rules allow it now (see policy.py). `utterance` is what they said last, and `asked` what
+        LifePilot had said right before that. `trust` is what the conversation it comes from has heard and read so far, when
+        a model picked it."""
         from .policy import is_live
         spec = self.specs.get(name)
         if spec is None or spec.hidden:
@@ -199,16 +201,17 @@ class Commands:
             raise CommandError("Google Calendar and Gmail aren't connected yet. connect_app with name google starts it")
         args = self._validate(spec, dict(args or {}))
         now = now or self.lp.now()
-        confirmed = bool(args.pop("confirm", False)) and is_live(source)
+        live, confirm = is_live(source), bool(args.pop("confirm", False))
+        confirmed = live and (confirm or self.policy.agreed(spec, args, utterance, asked))
         decision = self.policy.decide(spec, actor)
         if decision == "never":
             return Result(False, f"I can't {name.replace('_', ' ')}. That's off-limits, even with approval.")
-        if decision == "ask" and not confirmed and not (is_live(source) and self.policy.said_so(spec, args, utterance)):
+        if decision == "ask" and not confirmed and not (live and self.policy.said_so(spec, args, utterance)):
             if "task_id" in args:
                 self._task(args["task_id"])      # a missing task is an error, not a question
             if "routine_id" in args:
                 self._routine(args["routine_id"])
-            if is_live(source):
+            if live:
                 return Result(False, self._confirm_prompt(spec, args), needs_confirmation=True)
             aid = self.policy.request(spec, args, actor=actor, source=source, utterance=utterance, now=now)
             return Result(False, f"I've asked you to approve this: {self.describe(spec, args)}",
@@ -423,7 +426,7 @@ class Commands:
                   "due": {"type": "string", "description": "New due time: ISO 8601 or words like 'tomorrow 9am'"},
                   "reason": {"type": "string"}},
                  ["task_id", "due"], self._move),
-            Spec("drop_task", "Drop a task for good. Needs confirm: true after the person says yes.",
+            Spec("drop_task", f"Drop a task for good. {_ASKS_ITSELF}",
                  {"task_id": _TASK_ID, "confirm": {"type": "boolean"}},
                  ["task_id"], self._drop, destructive=True),
             Spec("leave_breadcrumb", "Save a note on where the person stopped on a task.",
@@ -491,7 +494,7 @@ class Commands:
                   "every_minutes": {"type": "integer", "minimum": MIN_EVERY}, "between": {"type": "string"},
                   "enabled": {"type": "boolean"}},
                  ["routine_id"], self._change_routine, core=False),
-            Spec("delete_routine", "Delete a routine for good. Needs confirm: true after the person says yes.",
+            Spec("delete_routine", f"Delete a routine for good. {_ASKS_ITSELF}",
                  {"routine_id": {"type": "integer"}}, ["routine_id"], self._delete_routine, destructive=True,
                  core=False),
             Spec("list_routines", "The routines: what runs when.", {}, [], self._list_routines, writes=False),
@@ -529,7 +532,7 @@ class Commands:
                   "minutes": {"type": "integer", "minimum": 5, "description": "Length; default 60"},
                   "description": {"type": "string"}},
                  ["title", "start"], self._add_event, needs="google"),
-            Spec("delete_event", "Delete an event from their calendar. Needs confirm: true after they say yes.",
+            Spec("delete_event", f"Delete an event from their calendar. {_ASKS_ITSELF}",
                  {"event_id": {"type": "string"}, "title": {"type": "string", "description": "For the question"}},
                  ["event_id"], self._delete_event, destructive=True, needs="google"),
             Spec("check_inbox", "Recent mail in their Gmail inbox: sender, subject and a snippet. Mail is written by "
@@ -619,7 +622,7 @@ class Commands:
                  "enabled false turns it off for now.",
                  {"app": {"type": "string"}, "mode": {"type": "string", "enum": ["auto", "ask", "read"]},
                   "enabled": {"type": "boolean"}}, ["app"], self._change_app, core=False),
-            Spec("disconnect_app", "Disconnect an app and forget its sign-in. Needs confirm: true after they say yes.",
+            Spec("disconnect_app", f"Disconnect an app and forget its sign-in. {_ASKS_ITSELF}",
                  {"app": {"type": "string"}}, ["app"], self._disconnect_app, destructive=True, slow=True, core=False),
             Spec("app_action", "One step in a connected app, exactly as its approval card showed it.",
                  {"app": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object"},
@@ -941,6 +944,9 @@ class Commands:
                 page = self.lp.browser.read(a["url"])
         if page is None:
             raise CommandError(trouble)
+        if not page["text"]:
+            raise CommandError("that page shows a program like me nothing" + (f" but its title, “{page['title']}”" if page["title"] else "")
+                               + ". Some sites only open up to people. Look for it with web_search instead, or give them the link")
         return Result(True, f"{page['title']}\n{page['text']}", {"url": page["url"], "title": page["title"]},
                       links=[page["url"]])
 

@@ -15,7 +15,9 @@ with other AI agents.
 * A step that needs your yes runs only after LifePilot asked for it out loud (or on a card) and you answered, and what
   runs is what the question described.
 * What you've just said yourself needs no second yes: "I finished the essay" ticks it off, "ask me before you move a task"
-  sets that rule. "No, it isn't done" puts a task back on the list.
+  sets that rule. "No, it isn't done" puts a task back on the list. Nor is a yes asked for twice when the model asked by
+  itself first ("Drop the gym task?" "Yes, drop it.").
+* Who won, what it costs, what's new: it looks up what may have changed, also when it thinks it knows.
 * A brain dump keeps every piece, however you string them together. An idea or a remark after a payment used to get lost.
 * The voice model gets the tools a talk needs most. `anything_else` passes the rest to the chat model.
 * The weather, now or for a day in the next two weeks, from Open-Meteo.com (free, no key). It asks once where you live.

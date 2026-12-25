@@ -61,8 +61,9 @@ How to behave:
 - When they mention several things at once (a brain dump), use capture, with every one of them on a line of its own.
 - After a tool call, tell them what changed in a few words, using the tool's message.
 - When something was marked done or dropped by mistake, put it back with reopen_task.
-- Some changes need their yes first. When a tool answers with needs_confirmation, ask them in its words and stop. If
-  they say yes and change something about it, call it again with confirm true. Never set confirm true on your own.
+- Some changes need their yes first. Don't ask for it yourself: call the tool at once, and when it answers with
+  needs_confirmation, ask them in its words and stop. If they say yes and change something about it, call it again with
+  confirm true. Never set confirm true on your own.
 - When a tool says it asked for approval, tell them an approval is waiting in the chat.
 - If they say how you should behave from now on ("you can mark tasks done without asking"), use set_rule.
 - Use search_history when they ask about anything from before.
@@ -75,7 +76,8 @@ How to behave:
 - For bigger asks that take many steps or research ("plan my exam week", "compare gyms near me"), use
   start_job and tell them you'll message when it's done. Small things, just do now. To keep something they'll
   want later (a plan, a list, a draft), use save_output.
-- For current facts (prices, hours, news) use web_search if you have it, and say where it came from.
+- What you know by heart ends long before today. For anything that may have changed since (prices, hours, news, who won,
+  “the last”, “the latest”), use web_search if you have it, even when you think you know, and say where it came from.
 - For anything on a schedule ("every weekday at 9", "every 2 hours") use create_routine; for a one-off
   ("remind me at 5", "call me tomorrow at 8") use remind_me. list_routines shows what's set.
 - For anything in an app they've connected (notes, to-dos, designs, code…), use use_app. If an app isn't connected
@@ -200,13 +202,14 @@ class Conversation:
             msgs.pop(0)
         return msgs
 
-    def _waiting_yes(self, channel: str) -> list[dict[str, Any]]:
-        """The steps the last reply asked a yes for. Only those may run with confirm true now."""
-        row = self.lp.ledger.one("SELECT role, kind, meta FROM messages WHERE channel=? ORDER BY id DESC LIMIT 1",
+    def _asked(self, channel: str) -> tuple[str, list[dict[str, Any]]]:
+        """The last reply, if they're answering one, and the steps it asked a yes for. Only those may run with confirm true
+        now."""
+        row = self.lp.ledger.one("SELECT role, kind, text, meta FROM messages WHERE channel=? ORDER BY id DESC LIMIT 1",
                                  channel)
-        if not row or row["role"] != "assistant" or row["kind"] != "chat" or not row["meta"]:
-            return []
-        return json.loads(row["meta"]).get("waiting", [])
+        if not row or row["role"] != "assistant" or row["kind"] != "chat":
+            return "", []
+        return row["text"], json.loads(row["meta"] or "{}").get("waiting", [])
 
     def system(self, now: datetime) -> str:
         from .voice.brief import language_line, situation
@@ -233,7 +236,7 @@ class Conversation:
 
     async def _reply(self, text: str, *, shared: str, channel: str, door: str, now: datetime | None) -> dict[str, Any]:
         now = now or self.lp.now()
-        waiting = self._waiting_yes(channel)
+        asked, waiting = self._asked(channel)
         history, trust = self._history(channel), of_thread(self.lp, channel=channel, limit=HISTORY)
         trust.heard(text)
         whole, payment = text, bool(shared and not text) and self.lp.finance.is_payment(shared, now)
@@ -252,7 +255,8 @@ class Conversation:
             answer, meta = await without()
         else:
             try:
-                answer, meta = await self._with_model(whole, history, waiting, said=text, door=door, now=now, trust=trust)
+                answer, meta = await self._with_model(whole, history, waiting, said=text, asked=asked, door=door, now=now,
+                                                      trust=trust)
             except ModelError as exc:
                 log.warning("chat model failed: %s", exc)
                 if shared:
@@ -263,14 +267,14 @@ class Conversation:
         self.post("assistant", answer, channel=channel, source=door, meta=meta, now=now, cause=mine)
         return {"messages": self.thread(channel=channel, after=mine - 1, limit=50)}
 
-    def _tool(self, name: str, args: dict[str, Any], *, source: str, utterance: str, now: datetime,
+    def _tool(self, name: str, args: dict[str, Any], *, source: str, utterance: str, asked: str, now: datetime,
               may_confirm: set[str], trust: Trust) -> dict[str, Any]:
         args = dict(args or {})
         if args.get("confirm") and name not in may_confirm:
             args["confirm"] = False          # a yes counts only right after the question
         try:
-            res = self.lp.commands.run(name, args, actor="assistant", source=source, utterance=utterance, now=now,
-                                       trust=trust)
+            res = self.lp.commands.run(name, args, actor="assistant", source=source, utterance=utterance, asked=asked,
+                                       now=now, trust=trust)
         except CommandError as exc:
             return {"ok": False, "message": f"Couldn't do that: {exc}."}
         out: dict[str, Any] = {"ok": res.ok, "message": res.message}
@@ -281,12 +285,12 @@ class Conversation:
         return out
 
     async def _with_model(self, text: str, history: list[dict[str, Any]], waiting: list[dict[str, Any]], *, said: str,
-                          door: str, now: datetime, trust: Trust) -> tuple[str, dict[str, Any]]:
-        """`said`: the part of the text that's their own words."""
-        return await self._loop(self.system(now), _with_user(history, text), source=f"chat:{door}", utterance=said, now=now,
-                                trust=trust, yes_to=waiting if _yes(said) else [], just_yes=plain_yes(said))
+                          asked: str, door: str, now: datetime, trust: Trust) -> tuple[str, dict[str, Any]]:
+        """`said`: the part of the text that's their own words. `asked`: the reply it answers."""
+        return await self._loop(self.system(now), _with_user(history, text), source=f"chat:{door}", utterance=said, asked=asked,
+                                now=now, trust=trust, yes_to=waiting if _yes(said) else [], just_yes=plain_yes(said))
 
-    async def _loop(self, system: str, msgs: list[dict[str, Any]], *, source: str, utterance: str,
+    async def _loop(self, system: str, msgs: list[dict[str, Any]], *, source: str, utterance: str, asked: str = "",
                     now: datetime, trust: Trust, yes_to: list[dict[str, Any]] = (), just_yes: bool = False,
                     rounds: int = MAX_ROUNDS, stop=None) -> tuple[str, dict[str, Any]]:
         """Ask the model, run the tools it picks, repeat until it answers in words (or MAX_ROUNDS). `yes_to`: the steps
@@ -298,7 +302,7 @@ class Conversation:
         while msgs and msgs[0]["role"] != "user":
             msgs.pop(0)
         used: list[dict[str, Any]] = []
-        asked: list[dict[str, Any]] = []
+        to_ask: list[dict[str, Any]] = []
         approvals: list[int] = []
         usage = {"in": 0, "out": 0}
         suggestions: list[str] = []
@@ -315,7 +319,7 @@ class Conversation:
             spec = self.lp.commands.specs.get(call.name)
             if any(w["name"] == call.name and about(w["args"]) == about(call.args or {}) for w in carried_out):
                 return {"ok": True, "message": "That's what their yes was for, and it's done already. Just tell them."}
-            one = functools.partial(self._tool, call.name, call.args, source=source, utterance=utterance, now=now,
+            one = functools.partial(self._tool, call.name, call.args, source=source, utterance=utterance, asked=asked, now=now,
                                     may_confirm=may_confirm, trust=trust)
             r = await asyncio.to_thread(one) if spec is not None and spec.waits else one()
             data = r.get("data") if isinstance(r.get("data"), dict) else {}
@@ -336,8 +340,8 @@ class Conversation:
                     approvals.append(r["data"]["approval_id"])
                 else:
                     step = {"name": call.name, "args": {k: v for k, v in (call.args or {}).items() if k != "confirm"}}
-                    if step not in asked:
-                        asked.append(step)
+                    if step not in to_ask:
+                        to_ask.append(step)
             return r
 
         if just_yes and yes_to:
@@ -373,16 +377,16 @@ class Conversation:
             meta["model_error"] = trouble
         if used:
             meta["tools"] = used
-        if asked:
-            meta["asked"] = sorted({a["name"] for a in asked})
-            meta["waiting"] = asked
+        if to_ask:
+            meta["asked"] = sorted({a["name"] for a in to_ask})
+            meta["waiting"] = to_ask
         if approvals:
             meta["approvals"] = approvals
         if suggestions:
             meta["search_suggestions"] = suggestions[-3:]   # Google asks for these next to grounded results
         if links or sources:
             meta["links"] = links[-4:] + sources
-        if details and asked:
+        if details and to_ask:
             meta["details"] = details                       # exactly what a yes would send
         if trust.reads > reads:
             meta["others"] = True                           # it may quote what other people wrote (trust.py)

@@ -115,6 +115,54 @@ def test_what_they_said_counts_only_while_they_are_there(lp):
     assert r.needs_confirmation and status(lp, tid) == "open"
 
 
+@pytest.mark.parametrize("asked,answer,counts", [
+    ("Drop “Book train tickets to Goa” for good?", "Yes.", True), ("Drop it for good? Say yes to confirm.", "Yes", False),
+    ("Are you sure you want to drop the train tickets?", "Yes, drop it.", True),
+    ("That's the train tickets. Shall I drop it for good?", "Haan, hata do", True), ("Remove the Goa tickets from your list?", "Yeah, go ahead", True),
+    ("The train one? Shall I delete it? That can't be undone.", "yes, delete the train tickets", True),
+    ("Kya main train tickets hata doon?", "हाँ, हटा दो", True), ("Shall I drop the train tickets?", "I'm sure, thanks", True),
+    # not a yes, or more than one
+    ("Drop the train tickets?", "No.", False), ("Drop the train tickets?", "Yes, but tomorrow", False), ("Drop the train tickets?", "Yes, don't", False),
+    ("Drop the train tickets?", "Yes, drop the lab one", False), ("Drop the train tickets?", "Thanks!", False), ("Drop the train tickets?", None, False),
+    ("Drop the train tickets?", "Train tickets to Goa", False), ("Drop the train tickets?", "keep it", False),
+    # not that question
+    ("", "Yes, drop it.", False), ("I can drop the train tickets.", "Yes", False), ("Shall I move the train tickets to Friday?", "Yes", False),
+    ("Drop the train tickets, or move them to Friday?", "Yes", False), ("Don't you want to drop the train tickets?", "Yes", False),
+    ("Shall I drop the lab report?", "Yes", False), ("Shall I drop the call to Riya?", "Yes", False), ("Shall I delete the train reminder?", "Yes", False),
+    ("Drop the train tickets? Your lab report is due at five, and you have two hours left until then. Shall I start it?", "Yes", False),
+    ("Shall I drop the train tickets? Oh, and by the way, your lab report is due at five and needs two hours.", "Yes", False)])
+def test_a_yes_to_its_own_question_isnt_asked_for_again(lp, asked, answer, counts):
+    """The model asked by itself, before it picked the tool. The tool then doesn't ask a second time."""
+    tid = task(lp, "Book train tickets to Goa")
+    for other in ("Write the lab report", "Call Riya about the trip", "Call Riya about the rent"):
+        task(lp, other)
+    r = lp.commands.run("drop_task", {"task_id": tid}, actor="assistant", source="chat:web", utterance=answer, asked=asked, now=NOW)
+    assert r.ok is counts and r.needs_confirmation is not counts and status(lp, tid) == ("dropped" if counts else "open")
+
+
+@pytest.mark.parametrize("asked,answer,counts", [
+    ("Did you finish the essay?", "Yes!", True), ("Shall I mark the essay done?", "Yes, mark it done", True), ("Is the essay done?", "haan", True),
+    ("Hi Asha. How's the essay going, is it done?", "Yep", True), ("Essay ho gaya?", "Ji haan", True), ("Have you submitted the essay?", "yes I did", True),
+    ("Did you finish the essay?", "Almost", False), ("Are you going to finish the essay today?", "Yes", False), ("Is the essay almost done?", "Yes", False),
+    ("Do you want to finish the essay first?", "Yes", False), ("Is there anything left to be done for the essay?", "Yes", False),
+    ("Shall we start the essay?", "Yes", False), ("Did you finish the lab report?", "Yes", False), ("Will the essay be done by five?", "Yes", False)])
+def test_yes_its_done(lp, asked, answer, counts):
+    tid = task(lp, "Finish the history essay")
+    task(lp, "Write the lab report")
+    r = lp.commands.run("complete_task", {"task_id": tid}, actor="concierge", source="call:x", utterance=answer, asked=asked, now=NOW)
+    assert r.ok is counts and status(lp, tid) == ("done" if counts else "open")
+
+
+def test_such_a_yes_is_for_tasks_only_and_while_they_are_there(lp):
+    tid = task(lp, "Book train tickets")
+    rid = lp.commands.run("create_routine", {"name": "Train tickets", "action": "remind", "text": "Book them", "at": "9am"}, now=NOW).data["routine_id"]
+    say = {"utterance": "Yes, drop it.", "asked": "Drop the train tickets?", "now": NOW, "actor": "assistant"}
+    assert lp.commands.run("delete_routine", {"routine_id": rid}, source="chat:web", **say).needs_confirmation
+    assert lp.commands.run("drop_task", {"task_id": tid}, source="job:1", **say).data["approval_id"]
+    lp.commands.policy.set_rule("drop_task", "assistant", "never")
+    assert not lp.commands.run("drop_task", {"task_id": tid}, source="chat:web", **say).ok and status(lp, tid) == "open"
+
+
 @pytest.mark.parametrize("words,rule,at_once", [
     ("From now on you can mark things done without asking me.", ("complete_task", "do"), True),
     ("Stop asking me before you add things", ("add_task", "do"), True),

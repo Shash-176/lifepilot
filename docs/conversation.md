@@ -23,7 +23,8 @@ rebuilds like everything else and needs no separate storage.
    approvals apply: it can't move money, dropping work needs your yes, and so does marking it done unless you
    just said that it is.
 4. A yes counts only right after LifePilot asked for it, and only for the command it asked about. The
-   model can't confirm on your behalf.
+   model can't confirm on your behalf. If it asked in its own words before it picked the command ("Drop the gym task?"),
+   your yes counts for that task, and it isn't asked for again.
 5. The answer is recorded with which tools ran.
 
 Calls read the latest thread entries when they start, so a call knows what you typed before it.

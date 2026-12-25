@@ -76,9 +76,9 @@ def html_to_text(html: str) -> tuple[str, str]:
 
 
 def readable(html: str, url: str, max_chars: int = MAX_CHARS) -> dict:
-    """What a page says. `thin` means that there's next to nothing without its scripts."""
+    """What a page says. `thin` means that there's next to nothing without its scripts, or nothing at all."""
     title, text = html_to_text(html)
-    thin = len(text) < THIN_CHARS and "<script" in html.lower()
+    thin = not text or len(text) < THIN_CHARS and "<script" in html.lower()
     return {"url": url, "title": title, "text": _cut(text, max_chars), "thin": thin}
 
 

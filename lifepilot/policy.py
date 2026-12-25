@@ -10,7 +10,8 @@ in order:
    the assistant does everyday things, and asks before marking work done or dropping it.
 
 Your own words can be the yes already. After "I finished the essay" or "from now on, ask me before you move a task" it
-doesn't ask whether you mean it (`said_so`).
+doesn't ask whether you mean it (`said_so`). And when the model has asked by itself, in its own words, before it picked
+the command ("Shall I drop the gym task?"), your yes to that isn't asked for a second time (`agreed`).
 
 "Ask" means different things depending on whether you are there. In a live conversation
 (a call, the app, Telegram, the command line) the assistant asks you there and then, and runs the
@@ -23,6 +24,8 @@ import json
 import re
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
+
+from .trust import SMALL, same, words
 
 if TYPE_CHECKING:  # pragma: no cover
     from .commands import Commands, Spec
@@ -60,6 +63,26 @@ _FROM_NOW_ON = {
                       r"\b(?:always|from now on)\b.*\b(?:ask|check|confirm)\b", re.I),
     "never": re.compile(r"\b(?:never|don'?t ever|do not ever|not .* any ?more|from now on,? (?:don'?t|do not))\b", re.I),
 }
+
+# A question of LifePilot's own that a yes can answer: "Drop the gym task?", "Shall I mark the essay done?", "Did you
+# finish the essay?" Some words make it a different question: "Drop it, or keep it for tomorrow?"
+_DROP = re.compile(r"\b(?:drop|delete|remove|cancel|scrap|get rid of|take\b.*\boff|hata\w*|nikaal\w*|nikal\w*)\b|हटा|निकाल", re.I)
+_MARK = re.compile(r"\b(?:mark|tick|check|cross)\b.*\b(?:done|off|complete|completed|finished)\b", re.I)
+_IS_DONE = re.compile(r"\b(?:is|are|have|has)\b.*\b(?:done|finished|completed|submitted)\b|\bdid you (?:finish|complete|submit|do|send)\b|"
+                      r"\bho ga(?:ya|yi|ye|yee)\b|हो ग", re.I)
+_NOT_QUITE = re.compile(r"\b(?:to be|getting|close|about|soon|by|left|still|any\w*|some\w*|more|else|today|tonight|tomorrow)\b", re.I)
+_ANOTHER = re.compile(r"\b(?:or|ya|not|never|keep|instead|if|unless|until|till|when|once|before|after|later|first|routines?|"
+                      r"reminders?|events?|meetings?|appointments?|calendar|alarms?|payments?|budgets?|memory|memories|jobs?|"
+                      r"apps?|mails?|emails?|messages?)\b|n't\b|नहीं|नही", re.I)
+# What a yes to it is made of. With any other word it may be more than a yes, or less.
+_YES = frozenset("""yes yeah yea yep yup ya ok okay sure right correct exactly absolutely definitely certainly course confirm
+    confirmed go ahead do haan han haa ji haanji theek thik bilkul kar kardo karo हाँ हां जी ठीक बिल्कुल कर करो""".split())
+_DEED = {"drop_task": frozenset("""drop delete remove cancel scrap rid hata hatao hatado hatana nikal nikalo nikaal nikaalo
+             हटा हटाओ निकाल निकालो""".split()),
+         "complete_task": frozenset("mark done finished complete completed tick check did ho gaya gayi हो गया गई".split())}
+_AROUND = frozenset("""it that this the one task my from list off out of for good now then just and i m am s to get you please
+    thanks thank hai है दो""".split())
+_NO = frozenset("no nope not don dont never keep leave stop wait nahi nahin nai mat नहीं नही मत".split())
 
 
 def actor_class(actor: str) -> str:
@@ -100,9 +123,9 @@ class Policy:
             return "ask"
         return decided
 
-    def may_say_so(self, spec: "Spec", actor: str = "assistant") -> bool:
-        """Whether a step needs a yes that their own words can be."""
-        return spec.name in ("complete_task", "set_rule") and self.decide(spec, actor) == "ask"
+    def may_say_so(self, spec: "Spec", args: dict[str, Any], asked: str = "", actor: str = "assistant") -> bool:
+        """Whether a step needs a yes that their next words can be."""
+        return (spec.name in ("complete_task", "set_rule") or self._asked_for(spec, args, asked)) and self.decide(spec, actor) == "ask"
 
     @staticmethod
     def said_so(spec: "Spec", args: dict[str, Any], utterance: str | None) -> bool:
@@ -112,6 +135,44 @@ class Policy:
             return any(_DONE.search(s) and not _NOT_YET.search(s) for s in _SENTENCE.findall(said))
         how = _FROM_NOW_ON.get(args.get("decision", "")) if spec.name == "set_rule" and args.get("command") != "*" else None
         return how is not None and bool(how.search(said))
+
+    def agreed(self, spec: "Spec", args: dict[str, Any], utterance: str | None, asked: str) -> bool:
+        """Whether they've just said yes to this very step, and nothing else. `asked` is what LifePilot had said right before,
+        in the model's own words. Only for tasks, which can be put back."""
+        said = words(utterance or "")
+        if not said or said & _NO or not self._asked_for(spec, args, asked):
+            return False
+        yes, title = _YES | _DEED[spec.name], words(self._title(args))
+        return bool(said & yes) and all(w in yes or w in _AROUND or any(same(w, t) for t in title) for w in said)
+
+    def _title(self, args: dict[str, Any]) -> str:
+        task = self.lp.ledger.one("SELECT title FROM tasks WHERE id=?", args["task_id"]) if args.get("task_id") else self.lp.focus.active()
+        return task["title"] if task else ""
+
+    def _asked_for(self, spec: "Spec", args: dict[str, Any], asked: str) -> bool:
+        """Whether what LifePilot said last asks for a yes to this step: what's to be done, and with which task."""
+        if spec.name not in _DEED:
+            return False
+        whole = (asked or "").replace("’", "'").strip()
+        title, (upto, mark, after) = self._title(args), whole.rpartition("?")
+        if not mark or not title or len(after) > 60:
+            return False
+        last = re.split(r"(?<=[.!?।\n])\s", upto)[-1]                      # the question, without what led up to it
+        plain = re.sub(re.escape(title), " ", last, flags=re.I)
+        fits = _DROP.search(plain) if spec.name == "drop_task" else _MARK.search(plain) or (
+            _IS_DONE.search(plain) and not _NOT_YET.search(plain) and not _NOT_QUITE.search(plain))
+        return bool(fits) and not _ANOTHER.search(plain) and title == (self._meant(last) or self._meant(whole, alone=True))
+
+    def _meant(self, text: str, *, alone: bool = False) -> str | None:
+        """The one open task that a text can be about, by the words of its title. `alone`: it mentions no other one at all."""
+        said, found = words(text), []
+        for t in self.lp.focus.open_tasks():
+            own = words(t["title"]) - SMALL
+            if hits := sum(any(same(w, x) for x in said) for w in own):
+                found.append(((hits, hits / len(own)), t["title"]))
+        found.sort(reverse=True)
+        clear = len(found) == 1 or len(found) > 1 and not alone and found[0][0] > found[1][0]
+        return found[0][1] if clear else None
 
     def table(self) -> list[dict[str, Any]]:
         """Every command with what happens for you and for the assistant, and whether a rule set it."""

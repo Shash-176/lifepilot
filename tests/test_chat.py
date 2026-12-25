@@ -116,6 +116,20 @@ def test_confirm_only_counts_right_after_the_question_and_a_yes(lp):
     assert res["messages"][-1]["text"] == "Done, one less." and "asked" not in res["messages"][-1]["meta"]
 
 
+def test_a_yes_to_its_own_question_isnt_asked_for_again(lp):
+    a, b = task(lp, "Submit form"), task(lp, "Old idea")
+    status = lambda t: lp.ledger.one("SELECT status FROM tasks WHERE id=?", t)["status"]  # noqa: E731
+    talk(lp, FakeModel(Turn("Sure. Drop the old idea for good?")), "drop the old idea")       # it didn't pick the tool
+    model = FakeModel(Turn("", [ToolCall("drop_task", {"task_id": b, "confirm": True}), ToolCall("drop_task", {"task_id": a, "confirm": True})]),
+                      Turn("Gone. And the form?"))
+    res = talk(lp, model, "Yes, drop it.")
+    assert (status(a), status(b)) == ("open", "dropped") and res["messages"][-1]["meta"]["waiting"] == [{"name": "drop_task", "args": {"task_id": a}}]
+    # a notice in between that asks something is no question of the conversation's
+    lp.ledger.record("notice.sent", "chief", {"kind": "followup", "rung": "note", "text": "Drop the form?"}, ts=NOW)
+    talk(lp, FakeModel(Turn("", [ToolCall("drop_task", {"task_id": a})]), Turn("Drop it?")), "yes, drop it")
+    assert status(a) == "open"
+
+
 def test_a_plain_yes_does_exactly_what_was_asked(lp):
     """The model repeats itself, asks once more or picks another task: the yes still belongs to the step it was for."""
     a, b = task(lp, "Submit form"), task(lp, "Old idea")

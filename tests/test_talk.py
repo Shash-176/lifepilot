@@ -226,7 +226,8 @@ def talk_mod_result(message):
 
 # ------------------------------------------------------------- a yes is yours
 def test_saying_that_its_done_is_the_yes_also_when_the_text_comes_late(talk, lp, monkeypatch):
-    monkeypatch.setattr(talk, "_clock", time.monotonic)
+    start = 2000 - time.monotonic()                        # after what the made-up clock showed, however long this computer is on
+    monkeypatch.setattr(talk, "_clock", lambda: start + time.monotonic())
     monkeypatch.setattr(talk_mod, "HEAR_WAIT_S", 0.6)
     essay, form = add(lp, "Finish the essay"), add(lp, "Send the form")
     open_ = lambda: {t["title"] for t in lp.focus.open_tasks()}  # noqa: E731
@@ -247,6 +248,46 @@ def test_saying_that_its_done_is_the_yes_also_when_the_text_comes_late(talk, lp,
         r = await talk.use("complete_task", {"task_id": form})
         assert r["needs_confirmation"] and open_() == {"Send the form"}
     asyncio.run(go())
+
+
+def test_a_yes_to_its_own_question_counts_also_when_the_text_comes_late(talk, lp, monkeypatch):
+    """The voice asked by itself, without picking the tool first. It isn't asked for twice."""
+    start = 2000 - time.monotonic()
+    monkeypatch.setattr(talk, "_clock", lambda: start + time.monotonic())
+    monkeypatch.setattr(talk_mod, "HEAR_WAIT_S", 0.6)
+    tickets, form = add(lp, "Book train tickets"), add(lp, "Send the form")
+    open_ = lambda: {t["title"] for t in lp.focus.open_tasks()}  # noqa: E731
+
+    async def go():
+        talk.heard("Drop the train tickets.")
+        talk.saying("Are you sure you want to drop the train tickets?")
+        talk.said()
+        await asyncio.sleep(0.05)
+        talk.sound()                                       # it hears the yes before there's any text
+        other = await talk.use("drop_task", {"task_id": form})
+        assert other["needs_confirmation"]                 # that's not what they were asked
+        step = asyncio.ensure_future(talk.use("drop_task", {"task_id": tickets, "confirm": True}))
+        await asyncio.sleep(0.2)
+        assert not step.done()
+        talk.heard("Yes, drop it.")
+        assert (await step)["ok"] and open_() == {"Send the form"}
+    asyncio.run(go())
+
+
+def test_a_yes_the_model_doesnt_mention(talk, lp):
+    """It asked through the tool, and after the yes picks the same tool again without saying that there was one."""
+    tid = add(lp, "Book train tickets")
+    talk.heard("Drop the train tickets.")
+    assert use(talk, "drop_task", task_id=tid)["needs_confirmation"]
+    assert use(talk, "drop_task", task_id=tid)["needs_confirmation"]       # repeating itself changes nothing
+    after(talk, 0.2)
+    talk.saying("Drop the train tickets for good?")
+    talk.said()
+    after(talk, 1)
+    talk.sound()
+    talk.heard("Yes.")
+    assert use(talk, "drop_task", task_id=tid)["ok"] and lp.focus.open_tasks() == []
+    assert talk.screen.cards("answered")[0]["id"] == talk.screen.cards("confirm")[-1]["id"]
 
 
 def test_a_yes_has_to_come_after_the_question(talk, lp):

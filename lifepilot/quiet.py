@@ -78,9 +78,10 @@ class Quiet:
             if t["fixed"]:
                 if now < due < until:
                     said.append((due, f"“{t['title']}” is at {clock(due)}, and I'll only show you that."))
-            elif now < due and self.lp.chief.latest_start(t) < until:
+            elif now < due and (start := self.lp.chief.latest_start(t)) < until:
                 due_words = "due today" if day_only(due) and due.date() == now.date() else f"due {when(due, now)}"
-                said.append((due, f"“{t['title']}” is {due_words} and needs about {self.lp.focus.need(t)} min."))
+                said.append((due, f"“{t['title']}” is {due_words} and needs about {self.lp.focus.need(t)} min, so start it "
+                                  f"{f'by {when(start, now)}' if start > now else 'now'}."))
         for c in ahead(self.lp, now):
             if c.at >= until or not c.key.startswith("routine:"):
                 continue

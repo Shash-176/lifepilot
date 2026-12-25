@@ -38,6 +38,15 @@ def test_it_says_beforehand_what_falls_in_that_time(home):
                     "I'll only show you that. I'll still ring at 4:30 pm, as you asked: Leave for the airport. And 1 more.")
 
 
+@pytest.mark.parametrize("due,until,words", [
+    ("17:00", "5pm", "Quiet until 5 pm. “Essay” is due 5 pm and needs about 40 min, so start it by 4:05 pm."),
+    ("15:45", "5pm", "Quiet until 5 pm. “Essay” is due 3:45 pm and needs about 40 min, so start it now."),
+    ("20:00", "5pm", "Quiet until 5 pm.")])
+def test_it_says_when_to_start_whats_due_then(home, due, until, words):
+    home.do("add_task", title="Essay", due=due, est_min=40)
+    assert home.do("do_not_disturb", until=until).message == words
+
+
 def test_nothing_of_its_own_until_then_and_one_message_after(home):
     home.do("add_task", title="Essay", due="17:30", est_min=40, priority="high")
     home.do("set_budget", category="everything", amount_rupees=100)
@@ -142,7 +151,7 @@ def test_it_silences_the_phone_you_say_it_on(home):
 def test_the_home_screen_and_the_model_know(home):
     home.do("do_not_disturb", until="5pm")
     assert {"text": "Quiet until 5 pm"} in home_screen(home.lp, home.now)["glance"]
-    assert "They asked not to be disturbed until 5 pm." in situation(home.lp, home.now)
+    assert any(line.startswith("They asked not to be disturbed until 5 pm. When they're back") for line in situation(home.lp, home.now))
 
 
 def test_ahead_leaves_the_deadlines_ring_for_after(home):
