@@ -82,7 +82,7 @@ def test_the_front_door_and_the_files_the_pages_use(client):
 # ------------------------------------------------------------- letting your devices in
 @pytest.fixture
 def tailscale(monkeypatch):
-    monkeypatch.setattr(pair, "_login", (float("-inf"), ""))
+    monkeypatch.setattr(pair, "_kept", (float("-inf"), {}))
     monkeypatch.setattr(pair, "_tailscale", lambda: {
         "Self": {"UserID": 7, "DNSName": "pc.example.ts.net."},
         "User": {"7": {"LoginName": "Asha@example.com"}, "8": {"LoginName": "guest@example.com"}}})
@@ -111,7 +111,7 @@ def test_nobody_else_does(client, tailscale, headers):
 
 
 def test_no_tailscale_login_matches_nobody(client, monkeypatch):
-    monkeypatch.setattr(pair, "_login", (float("-inf"), ""))
+    monkeypatch.setattr(pair, "_kept", (float("-inf"), {}))
     monkeypatch.setattr(pair, "_tailscale", dict)
     assert client.post("/v1/pair", headers=MINE | {"Tailscale-User-Login": "asha@example.com"}).status_code == 403
 

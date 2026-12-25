@@ -2,7 +2,7 @@
 services:
   lifepilot:
     build: .
-    image: lifepilot:0.4.0
+    image: lifepilot:0.7.0
     restart: unless-stopped
     env_file: .env
     # Host networking so voice calls (WebRTC over UDP) reach the phone through Tailscale.

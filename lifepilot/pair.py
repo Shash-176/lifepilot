@@ -5,8 +5,9 @@ yours, which are
 
 * a browser on the computer LifePilot runs on, opened at http://localhost or http://127.0.0.1;
 * a device signed in to your own Tailscale account. Tailscale Serve puts the visitor's login on each request and
-  strips any copy a visitor adds. It only counts from this computer's own Tailscale, for the account the computer
-  itself is signed in to. Someone you share the computer with has another login, and still needs the token.
+  strips any copy a visitor adds. It only counts from this computer's own Tailscale and under its own address, for the
+  account the computer itself is signed in to. Someone you share the computer with has another login, and still needs
+  the token.
 
 `LIFEPILOT_TRUST_MY_DEVICES=false` turns that off. Any other browser can use a QR code:
 
@@ -33,8 +34,8 @@ from .config import Settings
 
 
 HERE = frozenset({"127.0.0.1", "::1", "localhost"})
-LOGIN_KEPT_S = 600
-_login: tuple[float, str] = (float("-inf"), "")
+KEPT_S = 600
+_kept: tuple[float, dict] = (float("-inf"), {})
 
 
 def _tailscale() -> dict:
@@ -50,42 +51,52 @@ def _tailscale() -> dict:
     return status if isinstance(status, dict) else {}
 
 
+def _status() -> dict:
+    """The same, asked again only every ten minutes."""
+    global _kept
+    if not _kept[1] or time.monotonic() - _kept[0] > KEPT_S:
+        _kept = (time.monotonic(), _tailscale())
+    return _kept[1]
+
+
+def _name(status: dict) -> str:
+    return str((status.get("Self") or {}).get("DNSName") or "").rstrip(".").lower()
+
+
 def server_address(s: Settings) -> str:
     """LIFEPILOT_PUBLIC_URL, else this computer's Tailscale name, else localhost."""
     if s.public_url:
         return s.public_url
-    name = str((_tailscale().get("Self") or {}).get("DNSName") or "").rstrip(".")
+    name = _name(_tailscale())
     return f"https://{name}" if name else f"http://127.0.0.1:{s.port}"
 
 
 def owner() -> str:
     """The Tailscale login this computer is signed in with, or "" if there is none."""
-    global _login
-    if time.monotonic() - _login[0] > LOGIN_KEPT_S:
-        status = _tailscale()
-        user = (status.get("User") or {}).get(str((status.get("Self") or {}).get("UserID"))) or {}
-        _login = (time.monotonic(), str(user.get("LoginName") or "").lower())
-    return _login[1]
+    status = _status()
+    user = (status.get("User") or {}).get(str((status.get("Self") or {}).get("UserID"))) or {}
+    return str(user.get("LoginName") or "").lower()
 
 
 def lets_in(s: Settings, client: str | None, headers: Mapping[str, str]) -> bool:
     """Whether a request plainly comes from a device of yours, so it may have the token.
 
-    Only when the server listens to nothing but this computer, so that whatever arrives came through it. And only with
-    a header that a page on another website can't send.
+    Only when the server listens to nothing but this computer, so that whatever arrives came through it. Only with a
+    header that a page on another website can't send. And only under one of this computer's own names, because a website
+    could point its own name here, and then its pages could send any header.
     """
     if not s.trust_my_devices or s.host not in HERE or headers.get("x-lifepilot") != "pair":
         return False
-    login = headers.get("tailscale-user-login", "").strip().lower()
-    if login:
-        return login == owner()
-    if any(h in headers for h in ("x-forwarded-for", "x-forwarded-host", "forwarded", "via")):
-        return False
     try:
-        asked = urlsplit("//" + headers.get("host", "")).hostname
+        asked = urlsplit("//" + headers.get("host", "")).hostname or ""
     except ValueError:
         return False
-    return client in HERE and asked in HERE       # the name too, so a website can't point its own name here
+    login = headers.get("tailscale-user-login", "").strip().lower()
+    if login:
+        return login == owner() and asked.rstrip(".") in {_name(_status()), urlsplit(s.public_url).hostname} - {"", None}
+    if any(h in headers for h in ("x-forwarded-for", "x-forwarded-host", "forwarded", "via")):
+        return False
+    return client in HERE and asked in HERE
 
 
 def link(s: Settings, page: str = "talk") -> str:

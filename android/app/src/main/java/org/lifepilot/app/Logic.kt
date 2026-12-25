@@ -1,5 +1,6 @@
 package org.lifepilot.app
 
+import java.net.InetAddress
 import java.net.URI
 import java.time.Instant
 import java.time.LocalDateTime
@@ -39,6 +40,11 @@ object Logic {
             (p[0] == 192 && p[1] == 168) ||
             (p[0] == 172 && p[1] in 16..31) ||
             (p[0] == 100 && p[1] in 64..127)
+    }
+
+    /** One of the addresses Tailscale gives out: 100.64.0.0/10 and fd7a:115c:a1e0::/48. Only devices you let in have one. */
+    fun onTailscale(address: InetAddress): Boolean = address.address.map { it.toInt() and 0xff }.let { b ->
+        if (b.size == 4) b[0] == 100 && b[1] in 64..127 else b.take(6) == listOf(0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0)
     }
 
     /** Server times are ISO 8601, with or without an offset; without one they are local time. */
@@ -85,9 +91,13 @@ object Logic {
      * Whether a text message looks like a bank's payment alert. Only these ever leave the phone, so
      * personal messages stay on it. A message about a one-time code never leaves, alert or not;
      * only a "never share your OTP" warning is allowed.
+     *
+     * Banks text from a name (VM-HDFCBK-S) or a short number. "Rs 5,000 credited to your account" from an ordinary
+     * phone number is a person, and often one who wants that money "back".
      */
-    fun looksLikeBankAlert(body: String): Boolean {
-        if (CODE_WORD.containsMatchIn(SHARE_WARNING.replace(body, ""))) return false
+    fun looksLikeBankAlert(sender: String, body: String): Boolean {
+        val business = '@' !in sender && (sender.any { it.isLetter() } || sender.count { it.isDigit() } in 3..8)
+        if (!business || CODE_WORD.containsMatchIn(SHARE_WARNING.replace(body, ""))) return false
         return MOVED.containsMatchIn(body) && ACCOUNT.containsMatchIn(body) && NUMBER.containsMatchIn(body)
     }
 

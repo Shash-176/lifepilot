@@ -31,13 +31,15 @@ class MainActivity : TalkActivity() {
     private var trouble by mutableStateOf<Exception?>(null)  // why the laptop didn't answer, if it didn't
     private var left by mutableStateOf(0)                    // things not yet allowed on this phone
     private var connecting by mutableStateOf<String?>(null)  // the address being connected to, or null when it's done
+    private var linked by mutableStateOf(false)             // that address came from a link, which anyone can make
     private var unlocking by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
         home = settings.home
-        if (!settings.configured) connecting = settings.serverUrl
+        connecting = savedInstanceState?.getString("connecting") ?: settings.serverUrl.takeIf { !settings.configured }
+        linked = savedInstanceState?.getBoolean("linked") ?: false
         setContent { LifePilotTheme { Screen() } }
         if (savedInstanceState == null) take(intent)
         lifecycleScope.launch(Dispatchers.IO) { try { WebRtcCall.warmUp(this@MainActivity) } catch (_: Throwable) { } }
@@ -57,10 +59,22 @@ class MainActivity : TalkActivity() {
         take(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("connecting", connecting)
+        outState.putBoolean("linked", linked)
+    }
+
     private fun take(intent: Intent) {
         val link = intent.data
         when {
-            link?.scheme == "lifepilot" -> connecting = link.getQueryParameter("server").orEmpty()
+            link?.scheme == "lifepilot" -> {
+                val asked = if (link.isHierarchical) link.getQueryParameter("server").orEmpty() else ""
+                val here = settings.configured && Logic.checkServerUrl(asked).getOrNull() == settings.serverUrl
+                connecting = asked.takeIf { !here }
+                linked = !here
+            }
+            intent.action == CONNECT -> { connecting = settings.serverUrl; linked = false }
             intent.action in TALKS && settings.configured && !Line.view.value.open -> talkNow()
         }
     }
@@ -133,7 +147,12 @@ class MainActivity : TalkActivity() {
         BackHandler(enabled = at == null && !view.fresh && !view.open) { Line.clear() }
         when {
             unlocking -> UnlockScreen()
-            at != null -> ConnectScreen(at, cancel = if (settings.configured) ({ connecting = null }) else null) { server, token ->
+            at != null -> ConnectScreen(at, cancel = if (settings.configured) ({ connecting = null }) else null, careful = when {
+                !linked -> ""
+                settings.configured -> "A link wants to connect this phone to another LifePilot. Do that only if it's your own laptop: " +
+                    "whoever runs it could talk with you, and use what LifePilot may do on this phone."
+                else -> "This address comes from a link. Connect only if it's your own laptop."
+            }) { server, token ->
                 settings.connectTo(server, token)
                 connecting = null
                 home = null
@@ -167,11 +186,15 @@ class MainActivity : TalkActivity() {
 
     companion object {
         private const val TALK = "org.lifepilot.app.TALK"
+        private const val CONNECT = "org.lifepilot.app.CONNECT"
         private const val SETTINGS = "settings"
         private val TALKS = setOf(TALK, Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)
 
         /** Opens the app with a talk already starting. */
         fun talk(context: Context): Intent = show(context).setAction(TALK)
+
+        /** Opens the app to connect to another address. */
+        fun connect(context: Context): Intent = show(context).setAction(CONNECT).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
         fun show(context: Context): Intent = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)

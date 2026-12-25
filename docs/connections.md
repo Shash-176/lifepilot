@@ -86,8 +86,9 @@ way to add a program, so nobody can use the web page or the API to run something
 
 ## Where things are kept
 
-Sign-ins and keys are in `data/connections` on the LifePilot computer, readable only by you. They're never shown again,
-never in the log, and never sent to the voice or chat model. **Disconnect** on the Apps page deletes them.
+Sign-ins and keys are in `data/connections` on the LifePilot computer. They're never shown again, never in the log, and
+never sent to the voice or chat model. LifePilot keeps that computer's other accounts out of its `data` folder.
+**Disconnect** on the Apps page deletes them.
 
 What an app answers goes to the chat model, because that's what works out the reply. Text inside an app was written by
 other people, so LifePilot treats it as information and never as instructions, and the part that reads it can use only

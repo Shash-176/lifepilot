@@ -3,7 +3,6 @@ package org.lifepilot.app
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings as AndroidSettings
@@ -125,9 +124,7 @@ class SettingsActivity : ComponentActivity() {
             else { prefs.bankMessages = false; state = state.copy(bankNote = "") ; look() }
         }
         override fun bankCatchUp() = catchUp()
-        override fun connect() = startActivity(Intent(this@SettingsActivity, MainActivity::class.java)
-            .setAction(Intent.ACTION_VIEW).setData(Uri.parse("lifepilot://open").buildUpon().appendQueryParameter("server", prefs.serverUrl).build())
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        override fun connect() = startActivity(MainActivity.connect(this@SettingsActivity))
         override fun later() { prefs.setUpLater = true; finish() }
         override fun licences() { licences = licences(this@SettingsActivity) }
     }
@@ -255,8 +252,8 @@ private fun Starting(view: SettingsView, acts: SettingsActs) = Section("Quick wa
 
 @Composable
 private fun Bank(view: SettingsView, acts: SettingsActs) = Section("Money") {
-    Choice("Read bank payment texts", "So what you spend counts without typing it. Only messages that look like a debit or credit alert leave this " +
-        "phone. One-time codes and personal texts never do. LifePilot can't move money.", view.bank) { acts.bank(it) }
+    Choice("Read bank payment texts", "So what you spend counts without typing it. Only debit and credit alerts leave this phone. One-time codes, personal " +
+        "texts and anything from an ordinary phone number never do. LifePilot can't move money.", view.bank) { acts.bank(it) }
     if (view.bankNote.isNotEmpty()) Words(view.bankNote, Look.ink)
     if (view.bank) Buttons { PlainButton("Look at the last 60 days again") { acts.bankCatchUp() } }
 }

@@ -24,15 +24,15 @@ import logging
 import secrets
 import time
 from datetime import datetime
-from typing import Any
-
 from importlib import resources
+from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import __version__, pages
+from . import __version__, pages, private
 from .calls import YOU_STARTED, CallManager, CallNotifier, FcmPusher
 from .commands import CommandError
 from .config import Settings
@@ -290,7 +290,8 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
                 await extra_shutdown()
             await asyncio.to_thread(lp.close)
 
-    app = FastAPI(title="LifePilot", version=__version__, lifespan=lifespan)
+    # FastAPI's own /docs would run another company's script on the address where your token is kept.
+    app = FastAPI(title="LifePilot", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.lp, app.state.scheduler, app.state.calls = lp, scheduler, calls
     app.state.pusher_ready = False
 
@@ -980,6 +981,9 @@ def run(settings: Settings) -> None:
         raise SystemExit("Set LIFEPILOT_API_TOKEN in .env first (any long random string). "
                          "Try: python -c \"import secrets; print(secrets.token_urlsafe(32))\"")
     lp = LifePilot(settings)
+    private.only_yours(Path(".env"))
+    if settings.db_path.parent.name == "data":       # LifePilot's own folder. Anywhere else, who gets in is up to you
+        private.only_yours(settings.db_path.parent)
     calls = CallManager(lp)
     pusher = None
     if settings.fcm_service_account:

@@ -1107,7 +1107,8 @@ class Commands:
             d = datetime.fromisoformat(e["start"].replace("Z", "+00:00")) if len(e["start"]) > 10 else None
             day = d.astimezone(self.lp.s.timezone).strftime("%a ") if d and end - start > timedelta(days=1) else ""
             lines.append(f"{day}{clock(e['start'], self.lp.s.timezone)} {e['title']}"
-                         + (f" ({e['location']})" if e.get("location") else ""))
+                         + (f" ({e['location']})" if e.get("location") else "")
+                         + (f", an invitation from {e['invited_by'] or 'someone'}, not answered yet" if e["unanswered"] else ""))
         return Result(True, "\n".join(lines), {"events": evs})
 
     def _free_time(self, a, *, now, actor, cause) -> Result:

@@ -51,12 +51,13 @@ import kotlinx.coroutines.withContext
 
 /**
  * Connects this phone to your LifePilot: only the address is needed when the phone is signed in to the same Tailscale
- * account as the laptop, and the token too when it isn't. `asked` is an address from a link, which is shown before
- * anything is sent to it.
+ * account as the laptop, and the token too when it isn't. `asked` is the address to begin with. When that came from a
+ * link, `careful` says what connecting to it would mean. Nothing is sent there before you tap Connect.
  */
 @Composable
-fun ConnectScreen(asked: String, cancel: (() -> Unit)?, connected: (String, String) -> Unit) {
+fun ConnectScreen(asked: String, cancel: (() -> Unit)?, careful: String = "", connected: (String, String) -> Unit) {
     var address by rememberSaveable(asked) { mutableStateOf(asked) }
+    var typed by rememberSaveable(asked) { mutableStateOf(false) }       // the address is yours, no longer the link's
     var token by remember { mutableStateOf("") }
     var needsToken by rememberSaveable { mutableStateOf(false) }
     var trouble by rememberSaveable { mutableStateOf("") }
@@ -71,14 +72,14 @@ fun ConnectScreen(asked: String, cancel: (() -> Unit)?, connected: (String, Stri
         val server = Logic.checkServerUrl(address).getOrElse { trouble = it.message.orEmpty(); return }
         address = server
         trouble = ""
-        val typed = if (needsToken) token.filterNot { it.isWhitespace() }.removePrefix("LIFEPILOT_API_TOKEN=") else ""
+        val key = if (needsToken) token.filterNot { it.isWhitespace() }.removePrefix("LIFEPILOT_API_TOKEN=") else ""
         busy = true
         scope.launch {
             try {
-                val given = withContext(Dispatchers.IO) { if (typed.isEmpty()) Api.pair(server) else typed.takeIf { Api.accepts(server, it) } }
+                val given = withContext(Dispatchers.IO) { if (key.isEmpty()) Api.pair(server) else key.takeIf { Api.accepts(server, it) } }
                 when {
                     given != null -> connected(server, given)
-                    typed.isEmpty() -> needsToken = true
+                    key.isEmpty() -> needsToken = true
                     else -> trouble = "That isn't the right token. Copy everything after the = sign on that line."
                 }
             } catch (e: Exception) { trouble = Api.words(e, context) }
@@ -93,7 +94,8 @@ fun ConnectScreen(asked: String, cancel: (() -> Unit)?, connected: (String, Stri
                 Text("Connect to your laptop", Modifier.semantics { heading() }, fontSize = 25.sp, lineHeight = 31.sp, fontWeight = FontWeight.SemiBold)
                 Text("LifePilot runs on your laptop. Enter its address: this phone gets in by itself when both are signed in to your Tailscale.",
                     color = Look.dim, fontSize = 16.sp, lineHeight = 23.sp)
-                Field(address, { address = it; needsToken = false; trouble = "" }, "LifePilot's address", "https://laptop.your-tailnet.ts.net",
+                if (careful.isNotEmpty() && !typed) Text(careful, color = Look.amber, fontSize = 16.sp, lineHeight = 23.sp)
+                Field(address, { address = it; typed = true; needsToken = false; trouble = "" }, "LifePilot's address", "https://laptop.your-tailnet.ts.net",
                     KeyboardType.Uri, onDone = ::connect)
                 if (needsToken) {
                     Text("It didn't recognise this phone, so it needs your token once. It's the line LIFEPILOT_API_TOKEN in the .env file on the laptop.",

@@ -151,6 +151,12 @@ class ScreensTest {
         rule.onNodeWithText("Connect").assertIsDisplayed()
     }
 
+    @Test fun connectingFromALink() {
+        draw("connecting-from-a-link") { ConnectScreen("https://laptop.tail5678.ts.net", {}, careful = "A link wants to connect this phone to another LifePilot. " +
+            "Do that only if it's your own laptop: whoever runs it could talk with you, and use what LifePilot may do on this phone.") { _, _ -> } }
+        rule.onNodeWithText("Cancel").assertIsDisplayed()
+    }
+
     @Test fun unlocking() = draw("unlocking") { UnlockScreen() }
 
     @Test @Config(qualifiers = "w393dp-h1700dp-xhdpi") fun settings() {

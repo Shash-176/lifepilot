@@ -49,6 +49,8 @@ GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
 CACHE_S = 300
 SIGN_IN_S = 600          # a sign-in page left open longer than this has to be started again
 CALLBACK = "/oauth/google/callback"
+TITLE_CHARS = 80         # of an event, in what the model is told about today
+_LINK = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
 
 
 class GoogleError(RuntimeError):
@@ -205,17 +207,22 @@ class Google:
     def _event(self, e: dict) -> dict:
         start, end = e.get("start", {}), e.get("end", {})
         all_day = "date" in start
+        host = e.get("organizer") or {}
         return {"id": e.get("id"), "title": e.get("summary") or "(no title)", "all_day": all_day,
                 "start": start.get("dateTime") or start.get("date"), "end": end.get("dateTime") or end.get("date"),
                 "location": e.get("location"), "link": e.get("htmlLink"),
-                "free": e.get("transparency") == "transparent"}
+                "free": e.get("transparency") == "transparent",
+                "invited_by": None if host.get("self") else host.get("displayName") or host.get("email"),
+                "unanswered": _answer(e) == "needsAction"}
 
     def events(self, start: datetime, end: datetime, *, cached: bool = False) -> list[dict]:
+        """What's on in that time, without what was cancelled or what you declined."""
         def fetch():
             data = self._call("GET", f"{CAL}/calendars/primary/events", params={
                 "timeMin": start.isoformat(), "timeMax": end.isoformat(), "singleEvents": "true",
                 "orderBy": "startTime", "maxResults": 50})
-            return [self._event(e) for e in data.get("items", []) if e.get("status") != "cancelled"]
+            return [self._event(e) for e in data.get("items", [])
+                    if e.get("status") != "cancelled" and _answer(e) != "declined"]
         return self._cached(f"ev:{start.isoformat()}:{end.isoformat()}", fetch) if cached else fetch()
 
     def add_event(self, title: str, start: datetime, end: datetime, description: str = "") -> dict:
@@ -314,6 +321,11 @@ class Google:
         return {"id": d.get("id"), "to": to, "subject": msg["Subject"]}
 
 
+def _answer(event: dict) -> str:
+    """What you answered to an invitation: accepted, tentative, declined or needsAction. Empty for your own events."""
+    return next((str(a.get("responseStatus") or "") for a in event.get("attendees") or [] if a.get("self")), "")
+
+
 def _body_text(part: dict) -> str:
     """The plain text of a message, falling back to its HTML with tags removed."""
     plain, html = [], []
@@ -377,7 +389,16 @@ def situation_lines(g: Google, now: datetime) -> list[str]:
         return []
     if not evs:
         return ["Calendar: nothing else today."]
-    return ["Calendar, rest of today: " + "; ".join(f"{clock(e['start'], g.tz)} {e['title']}" for e in evs[:6])]
+    return ["Calendar, rest of today: " + "; ".join(f"{clock(e['start'], g.tz)} {_in_short(e)}" for e in evs[:6])]
+
+
+def _in_short(e: dict) -> str:
+    """An event's title for the model, which reads it before every answer. Anyone can send an invitation and write what
+    they like in it, so one you haven't answered goes without its title. calendar_agenda has it, as other people's words."""
+    if e["unanswered"]:
+        return "(an invitation they haven't answered yet)"
+    title = " ".join(_LINK.sub("", e["title"]).split()) or "(no title)"
+    return title if len(title) <= TITLE_CHARS else title[:TITLE_CHARS].rstrip() + "…"
 
 
 def _sender(value: str) -> str:

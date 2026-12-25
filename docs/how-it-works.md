@@ -126,7 +126,8 @@ it can't reach the rest of LifePilot.
 
 ## The API
 
-All `/v1` routes need `Authorization: Bearer <LIFEPILOT_API_TOKEN>`. Interactive docs at `/docs`.
+All `/v1` routes need `Authorization: Bearer <LIFEPILOT_API_TOKEN>`. `/openapi.json` describes them for tools that read
+OpenAPI.
 
 | Route | |
 | --- | --- |

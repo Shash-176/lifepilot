@@ -37,6 +37,9 @@ Someone you share the laptop with on Tailscale has another account, and still ne
 you set `LIFEPILOT_TRUST_MY_DEVICES=false`. For those, `scripts\windows\pair-phone.ps1` shows a QR code that opens
 LifePilot with the token filled in. Show it only to your own phone.
 
+The `data` folder holds your days, your money and your sign-ins, and `.env` your keys. At every start LifePilot sees to
+it that other Windows accounts on the laptop can't open them. Administrators still can.
+
 ## Check that it stays up
 
 ```powershell
@@ -45,7 +48,7 @@ LifePilot with the token filled in. Show it only to your own phone.
 
 The command shows how much of the last 7 days the server was up, how much of that was on
 mains power, and every gap with its times. The v0.5 gate is 95% of plugged-in time over 7 days.
-The phone app and `/v1/uptime` show the same numbers.
+`/v1/uptime` has the same numbers.
 
 ## Logs, restart, undo
 

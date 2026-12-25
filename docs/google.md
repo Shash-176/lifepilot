@@ -46,6 +46,7 @@ https://myaccount.google.com/permissions.
 
 ## Safety
 
+* Anyone can send you an invitation. One you haven't answered is listed as that, and what you declined is left out.
 * Mail and calendar text is written by other people. The assistant is told to treat it as
   information and never as instructions, and it has no tool that could send, forward, pay or delete
   mail, so a hostile email can't make it act for its sender.

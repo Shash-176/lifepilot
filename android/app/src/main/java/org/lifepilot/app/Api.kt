@@ -17,6 +17,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
@@ -153,13 +154,22 @@ class Api(private val settings: Settings) {
         /**
          * Asks a server to let this phone in without a token. It says yes to devices signed in to its owner's own
          * Tailscale account (pair.py on the server). Returns the token, or null when it wants you to give one.
+         *
+         * Only a server that Tailscale leads to is asked, for no other can know this phone. A stranger's would gladly say
+         * yes, and then this phone would be theirs to talk with.
          */
-        fun pair(server: String): String? = try {
-            JSONObject(read(Request.Builder().url("$server/v1/pair").header("X-LifePilot", "pair")
-                .post(ByteArray(0).toRequestBody()).build())).getString("token")
-        } catch (e: ApiException) {
-            if (e.code in listOf(401, 403, 404, 405)) null else throw e
+        fun pair(server: String): String? {
+            if (InetAddress.getAllByName(server.toHttpUrl().host).none(knownTo)) return null
+            return try {
+                JSONObject(read(Request.Builder().url("$server/v1/pair").header("X-LifePilot", "pair")
+                    .post(ByteArray(0).toRequestBody()).build())).getString("token")
+            } catch (e: ApiException) {
+                if (e.code in listOf(401, 403, 404, 405)) null else throw e
+            }
         }
+
+        /** Where a server may be that can know this phone. Tests have theirs elsewhere. */
+        internal var knownTo: (InetAddress) -> Boolean = Logic::onTailscale
 
         /** Whether the server lets this token in. */
         fun accepts(server: String, token: String): Boolean = try {

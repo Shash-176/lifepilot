@@ -119,7 +119,7 @@ const LP = (() => {
       show(button("Call " + args.who, "tel:" + args.who.replace(/[^\d+]/g, "")));
       return { ok: true, message: "The number is on their screen; they tap to call.", data: { shown: true } };
     }
-    if (action === "open_link") { url = safe(args.url); label = args.title || host(args.url); }
+    if (action === "open_link") { url = safe(args.url); label = args.title ? `${args.title} (${host(args.url)})` : host(args.url); }
     if (action === "directions") {
       const by = { walking: "walking", cycling: "bicycling", transit: "transit" }[args.by] || "driving";
       url = `https://www.google.com/maps/dir/?api=1&destination=${q(args.place)}&travelmode=${by}`; label = "Directions to " + args.place;

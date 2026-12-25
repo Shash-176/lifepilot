@@ -66,7 +66,7 @@ class LogicTest {
             "Rs 250.00 spent on HDFC Bank Card XX1234 at SWIGGY on 2026-12-20:13:05:11. Never share your OTP.",
             "ICICI Bank Acct XX123 debited for Rs 240.00 on 18-Dec-26; SHARMA credited. UPI:434512345678.",
             "Credit Alert! Rs.500.00 credited to HDFC Bank A/c XX5678 on 20-12-26 from VPA asha@okaxis",
-        ).forEach { assertTrue(it, Logic.looksLikeBankAlert(it)) }
+        ).forEach { assertTrue(it, Logic.looksLikeBankAlert("VM-HDFCBK-S", it)) }
         listOf(
             "123456 is your OTP for a transaction of Rs 500 at AMAZON on card XX1234",
             "OTP for txn of Rs 500 at AMAZON on card XX1234 is 482913. Never share it.",
@@ -74,7 +74,14 @@ class LogicTest {
             "See you at 5? I paid for the tickets",
             "Mom: send the 500 when you can",
             "Flat 50% off today only!",
-        ).forEach { assertFalse(it, Logic.looksLikeBankAlert(it)) }
+        ).forEach { assertFalse(it, Logic.looksLikeBankAlert("VM-HDFCBK-S", it)) }
+    }
+
+    @Test fun aPersonIsNoBank() {
+        val text = "Dear customer, Rs 5,000 credited to your A/c XX5678 by UPI. Sent by mistake, please return it to this number"
+        for (bank in listOf("VM-HDFCBK-S", "AX-SBIINB", "HDFC Bank", "567676")) assertTrue(bank, Logic.looksLikeBankAlert(bank, text))
+        for (person in listOf("+91 98100 12345", "9810012345", "+919810012345", "someone@example.com", ""))
+            assertFalse(person, Logic.looksLikeBankAlert(person, text))
     }
 
     @Test fun theSameMessageHasTheSameKey() {

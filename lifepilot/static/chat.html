@@ -287,6 +287,11 @@
     catch (err) { showError(err); }
   });
 
+  // A link says where it leads, whatever its text claims.
+  function link(text, url) {
+    const site = host(url), says = text.replace(/^https?:\/\/(www\.)?/i, "").split("/")[0].toLowerCase() === site;
+    return [el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, text), says ? "" : el("small", {}, ` (${site})`)];
+  }
   // A small, safe Markdown view: headings, lists, bold and https links, built as DOM nodes.
   function inline(text) {
     const out = document.createDocumentFragment();
@@ -295,7 +300,7 @@
     while ((m = re.exec(text))) {
       out.append(text.slice(last, m.index));
       if (m[1]) { const b = document.createElement("strong"); b.textContent = m[1]; out.append(b); }
-      else { const a = document.createElement("a"); a.textContent = m[2]; a.href = m[3]; a.target = "_blank"; a.rel = "noopener noreferrer"; out.append(a); }
+      else out.append(...link(m[2], m[3]));
       last = re.lastIndex;
     }
     out.append(text.slice(last));

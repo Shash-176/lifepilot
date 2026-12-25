@@ -157,7 +157,7 @@
   function appCard(c) {
     const fix = { sign_in: ["Sign in", () => signIn(c.id)], key: ["Add the key", () => askKey(c)], trouble: ["Try again", async () => added({ ...await api(at(c.id) + "/check", { method: "POST" }), say: c.say })],
                   off: ["Turn on", async () => { await api(at(c.id), { method: "PATCH", json: { enabled: true } }); await load(); }] }[c.state];
-    const card = el("article", { class: "card app", id: c.id }, el("header", {}, el("h3", {}, c.name), el("span", { class: "state " + c.state }, STATE[c.state])),
+    const card = el("article", { class: "card app", id: "app-" + c.id }, el("header", {}, el("h3", {}, c.name), el("span", { class: "state " + c.state }, STATE[c.state])),
       el("p", { class: "dim small" }, c.state === "trouble" ? c.detail : c.state === "ready" && c.say ? `“${c.say}”` : c.about),
       el("div", { class: "row" }, fix && button(fix[0], fix[1], "primary"),
         button(open === c.id ? "Close" : "Options", async () => { open = open === c.id ? null : c.id; draw(); }, "plain")));
@@ -226,7 +226,7 @@
     if (id === "google" && all.google.state === "setup") return setUpGoogle();
     const app = all.apps.find((a) => a.id === id);
     if (!app) return;
-    document.getElementById(id)?.scrollIntoView({ block: "center" });
+    document.getElementById("app-" + id)?.scrollIntoView({ block: "center" });
     if (app.state === "key") askKey(app);
   }
   if (/Android/i.test(navigator.userAgent) && !LP.app) {        // opens the app, once it's installed, with the address filled in

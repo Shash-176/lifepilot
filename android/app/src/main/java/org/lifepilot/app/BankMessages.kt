@@ -20,7 +20,7 @@ import java.time.temporal.ChronoUnit
 /**
  * Your bank's payment alerts, sent to LifePilot so you don't have to type what you spent.
  *
- * Only messages that look like a debit or credit alert leave the phone (Logic.looksLikeBankAlert); the
+ * Only messages from a business that look like a debit or credit alert leave the phone (Logic.looksLikeBankAlert); the
  * server keeps the payment and drops the message. Alerts wait here, in the app's private storage, until the
  * server can be reached, and each one is sent once. Off until you turn it on.
  */
@@ -100,7 +100,7 @@ object BankMessages {
                 val sender = c.getString(0).orEmpty()
                 val body = c.getString(1) ?: continue
                 val sentAt = c.getLong(3).takeIf { it > 0 } ?: c.getLong(2)
-                if (Logic.looksLikeBankAlert(body)) found += Alert(Logic.messageKey(sender, body, sentAt), body, sentAt)
+                if (Logic.looksLikeBankAlert(sender, body)) found += Alert(Logic.messageKey(sender, body, sentAt), body, sentAt)
             }
         }
         enqueue(context, found)
@@ -125,7 +125,7 @@ object BankMessages {
             val alerts = parts.groupBy { it.displayOriginatingAddress.orEmpty() }.mapNotNull { (sender, pieces) ->
                 val body = pieces.joinToString("") { it.displayMessageBody.orEmpty() }
                 val sentAt = pieces.first().timestampMillis
-                if (Logic.looksLikeBankAlert(body)) Alert(Logic.messageKey(sender, body, sentAt), body, sentAt) else null
+                if (Logic.looksLikeBankAlert(sender, body)) Alert(Logic.messageKey(sender, body, sentAt), body, sentAt) else null
             }
             if (alerts.isEmpty()) return
             val done = goAsync()

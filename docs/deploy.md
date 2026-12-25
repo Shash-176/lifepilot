@@ -67,7 +67,8 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
      -d '{"args":{"minutes":20},"utterance":"give me 20 more minutes"}' $URL/v1/commands/extend_timebox
 ```
 
-Interactive API docs are at `/docs` on the server.
+`$URL/openapi.json` describes every request, for tools that read OpenAPI. The most useful ones are in
+[how-it-works.md](how-it-works.md#the-api).
 
 ## 5. Talking
 

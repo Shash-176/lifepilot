@@ -64,11 +64,19 @@ with other AI agents.
   order buttons to you.
 * Its browser follows links that open a new page, picks from dropdowns, keeps a page for each conversation, and gives up on
   a page that hangs.
+* A link in a saved result shows which site it leads to, whatever its text says.
+* A bank alert counts only from a name or a short number, as banks send them. "Money credited" from an ordinary phone number
+  is a well-known trick.
+* Meetings you declined no longer count as busy, and an invitation you haven't answered is listed as that.
 
 **Getting in**
 * Devices signed in to your own Tailscale account, and a browser on the laptop itself, get in without the token.
   `LIFEPILOT_TRUST_MY_DEVICES=false` turns that off.
 * The QR code now opens the talk page.
+* The app asks to be let in only at an address that Tailscale leads to, and a link that wants to connect it to another
+  LifePilot says what that would mean.
+* Other accounts on the same computer can't open the `data` folder or `.env` any more. FastAPI's `/docs` page is gone, because
+  it ran another company's script where your token is kept.
 
 **Checked like an assistant**
 * `python -m exam`: 47 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and

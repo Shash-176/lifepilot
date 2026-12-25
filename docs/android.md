@@ -35,7 +35,8 @@ and keeps your settings, as long as both were built on the same computer.
 1. Turn Tailscale on, open the app and enter your laptop's address, for example `https://my-pc.<tailnet>.ts.net`. If the
    phone and the laptop use the same Tailscale account, that's all. Otherwise the app asks for your
    `LIFEPILOT_API_TOKEN` too. It stays on the phone. Plain `http://` is accepted only for home-network and Tailscale
-   addresses.
+   addresses. (LifePilot's Apps page on the phone has a button that opens the app with the address filled in. Anyone can
+   make such a link, so the app says so, and connects only when you tap **Connect**.)
 2. Tap the ring, allow the microphone, and say something like "what should I do now?".
 3. Open **Settings** (the gear) for the rest. Each has one button, and each is optional:
 

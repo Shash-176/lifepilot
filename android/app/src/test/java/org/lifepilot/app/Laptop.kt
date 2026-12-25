@@ -23,7 +23,7 @@ class Laptop(context: Context) : AutoCloseable {
             val body = x.requestBody.readBytes().decodeToString()
             val path = x.requestURI.path
             asked += Asked(x.requestMethod, x.requestURI.toString(), if (body.startsWith("{")) JSONObject(body) else JSONObject())
-            val (code, text) = if (x.requestHeaders.getFirst("Authorization") != "Bearer secret") 401 to "{}"
+            val (code, text) = if (path != "/v1/pair" && x.requestHeaders.getFirst("Authorization") != "Bearer secret") 401 to "{}"
                 else synchronized(answers) { answers["${x.requestMethod} $path"] }?.invoke() ?: (404 to """{"detail":"Not found"}""")
             val out = text.toByteArray()
             x.responseHeaders.add("Content-Type", "application/json")
