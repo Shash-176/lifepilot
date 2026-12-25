@@ -262,7 +262,7 @@ def test_budget_alerts_once_at_each_level(lp):
     assert money(NOW) == []
     pay(lp, 150, "Zomato", NOW - timedelta(hours=4))
     (n,) = money(NOW)
-    assert "85% of your food budget" in n.text and "₹150 is left for 11 days" in n.text and n.rung == "chime"
+    assert "85% of your food budget" in n.text and "₹150 is left for the last 11 days of the month" in n.text and n.rung == "chime"
     assert money(NOW + timedelta(minutes=1)) == []
     pay(lp, 400, "Swiggy", NOW - timedelta(hours=3))
     night = NOW.replace(hour=23, minute=30)

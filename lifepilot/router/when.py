@@ -252,14 +252,21 @@ def _at(day: datetime, t: time) -> datetime:
     return day.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
 
 
+def day_only(due: datetime) -> bool:
+    """A deadline that's a day and no time: it's kept as that day's last minute."""
+    return (due.hour, due.minute) == (23, 59)
+
+
+def clock(t: datetime | time) -> str:
+    """"5 pm", "4:30 pm"."""
+    return t.strftime("%I:%M %p").lstrip("0").lower().replace(":00 ", " ")
+
+
 def label(due: datetime, now: datetime) -> str:
-    """How to say a time back: "today 7:00 pm", "Mon 28 Dec 3:00 pm"."""
-    clock = due.strftime("%I:%M %p").lstrip("0").lower()
-    if due.date() == now.date():
-        return f"today {clock}"
-    if due.date() == (now + timedelta(days=1)).date():
-        return f"tomorrow {clock}"
-    return due.strftime("%a %d %b ") + clock
+    """How to say a time back: "today 7:00 pm", "Mon 28 Dec 3:00 pm", or only the day when that's all it is."""
+    ahead = (due.date() - now.date()).days
+    day = {0: "today", 1: "tomorrow", -1: "yesterday"}.get(ahead) or due.strftime("%a %d %b")
+    return day if day_only(due) else f"{day} {due.strftime('%I:%M %p').lstrip('0').lower()}"
 
 
 def tidy(s: str) -> str:

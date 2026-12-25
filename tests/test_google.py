@@ -2,6 +2,7 @@
 import base64
 import email
 import json
+import os
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -202,7 +203,8 @@ def test_connecting_google_from_the_apps_page(token_server, tmp_path, monkeypatc
         good = {"client_id": " 1-a.apps.googleusercontent.com ", "client_secret": "GOCSPX-abcdefghij"}
         assert client.post("/v1/google/signin", json=good).status_code == 401
         path = client.post("/v1/google/signin", headers=auth, json=good).json()["path"]
-        assert state() == "sign_in" and lp.google.client_file.stat().st_mode & 0o077 == 0
+        assert state() == "sign_in"
+        assert os.name == "nt" or lp.google.client_file.stat().st_mode & 0o077 == 0       # Windows has no such bits
         saved = json.loads(lp.google.client_file.read_text())
         saved["web"]["token_uri"] = token_server.url
         lp.google.client_file.write_text(json.dumps(saved))

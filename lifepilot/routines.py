@@ -30,6 +30,7 @@ from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 
 from .agents.money import rupees
+from .router.when import label
 
 if TYPE_CHECKING:  # pragma: no cover
     from .core import LifePilot
@@ -277,14 +278,9 @@ class Routines:
 
 
 # ------------------------------------------------------------------ the briefs
-def _when(lp: "LifePilot", iso: str, now: datetime) -> str:
-    dt = datetime.fromisoformat(iso)
-    clock = dt.strftime("%I:%M %p").lstrip("0").lower()
-    if dt.date() == now.date():
-        return clock
-    if dt.date() == (now + timedelta(days=1)).date():
-        return f"tomorrow {clock}"
-    return dt.strftime("%a %d %b ") + clock
+def _when(iso: str, now: datetime) -> str:
+    """"5:00 pm", "tomorrow 9:00 am"; nothing for something due some time today."""
+    return re.sub(r"^today ?", "", label(datetime.fromisoformat(iso), now))
 
 
 def morning_brief(lp: "LifePilot", now: datetime) -> str:
@@ -295,11 +291,12 @@ def morning_brief(lp: "LifePilot", now: datetime) -> str:
     lines = [f"☀️ Good morning{name}. {now.strftime('%A %d %B')}." + (f"\n{weather}" if weather else "")]
     due = lp.ledger.query("SELECT * FROM tasks WHERE status='open' AND due IS NOT NULL AND due<? ORDER BY due",
                           end.isoformat(timespec="seconds"))
-    overdue = [t for t in due if t["due"] < now.isoformat(timespec="seconds")]
+    overdue = [t for t in due if t["due"] < now.isoformat(timespec="seconds") and not t["fixed"]]
     today = [t for t in due if t not in overdue]
-    if today:
-        lines.append(f"\nDue today ({len(today)}):")
-        lines += [f"  • {t['title']} · {_when(lp, t['due'], now)}" for t in today[:5]]
+    for name, rows in (("On today", [t for t in today if t["fixed"]]), ("Due today", [t for t in today if not t["fixed"]])):
+        if rows:
+            lines.append(f"\n{name} ({len(rows)}):")
+            lines += ["  • " + " · ".join(filter(None, (t["title"], _when(t["due"], now)))) for t in rows[:5]]
     if overdue:
         lines.append(f"\nOverdue ({len(overdue)}): " + ", ".join(t["title"] for t in overdue[:4])
                      + ". Move or drop?")
@@ -313,27 +310,34 @@ def morning_brief(lp: "LifePilot", now: datetime) -> str:
     fups = lp.ledger.query("SELECT * FROM followups WHERE status='pending' AND due<? ORDER BY due",
                            end.isoformat(timespec="seconds"))
     if fups:
-        lines.append("\nI'll check in on: " + "; ".join(f"{f['about']} at {_when(lp, f['due'], now)}" for f in fups[:3]))
+        lines.append("\nI'll check in on: " + "; ".join(f"{f['about']} at {_when(f['due'], now)}" for f in fups[:3]))
     for hook in getattr(lp, "brief_hooks", []):     # e.g. calendar events, from step 5
         lines += hook(now)
     y0 = start - timedelta(days=1)
     spent = lp.money.summary(y0, start)
     if spent["count"]:
-        lines.append(f"\n💸 Yesterday: {rupees(spent['total_paise'])} across {spent['count']} payments.")
+        n = spent["count"]
+        lines.append(f"\n💸 Yesterday: {rupees(spent['total_paise'])} in {n} payment{'s' if n > 1 else ''}.")
     if len(lines) == 1:
         lines.append("Nothing is due today. Tell me what matters and I'll plan around it.")
     return "\n".join(lines)
 
 
 def wrap_up_agenda(lp: "LifePilot", now: datetime) -> str | None:
-    """What the evening call is about, or None when nothing due today is still open."""
-    end = now.replace(hour=23, minute=59, second=59, microsecond=0).isoformat(timespec="seconds")
-    open_ = lp.ledger.query("SELECT title FROM tasks WHERE status='open' AND due IS NOT NULL AND due<=? ORDER BY due",
-                            end)
+    """What the evening call is about, or None when nothing due today is still open. What slipped on another day is
+    no reason to ring, so it only comes along."""
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    until = lambda end: lp.ledger.query(  # noqa: E731
+        "SELECT title FROM tasks WHERE status='open' AND fixed=0 AND due IS NOT NULL AND due<? ORDER BY due",
+        end.isoformat(timespec="seconds"))
+    older, open_ = until(today), until(today + timedelta(days=1))
+    open_ = open_[len(older):]
     if not open_:
         return None
     names = ", ".join(f"“{t['title']}”" for t in open_[:3]) + (f" and {len(open_) - 3} more" if len(open_) > 3 else "")
-    return (f"End of day: {len(open_)} thing{'s' if len(open_) > 1 else ''} due today still open ({names}). "
+    before = "" if not older else (f" “{older[0]['title']}” is still open from before." if len(older) == 1 else
+                                   f" {len(older)} older things are still open too.")
+    return (f"End of day: {len(open_)} thing{'s' if len(open_) > 1 else ''} due today still open ({names}).{before} "
             "Let's agree what moves to tomorrow and what you'll still do tonight.")
 
 
@@ -343,7 +347,7 @@ def weekly_review(lp: "LifePilot", now: datetime) -> str:
     lines = [f"🗓 Your week, to {now.strftime('%a %d %b')}"]
     done = lp.ledger.query("SELECT title FROM tasks WHERE status='done' AND finished>=? ORDER BY finished", week0)
     lines.append(f"\n✅ Done: {len(done)}" + (": " + ", ".join(t["title"] for t in done[:6]) if done else ""))
-    slipped = lp.ledger.query("SELECT title FROM tasks WHERE status='open' AND due IS NOT NULL AND due<?",
+    slipped = lp.ledger.query("SELECT title FROM tasks WHERE status='open' AND fixed=0 AND due IS NOT NULL AND due<?",
                               now.isoformat(timespec="seconds"))
     if slipped:
         lines.append(f"⚠️ Slipped: {len(slipped)}: " + ", ".join(t["title"] for t in slipped[:5]))

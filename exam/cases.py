@@ -396,6 +396,28 @@ def _(w: World) -> Iterator[str]:
         yield "there's no link to sign in with"
 
 
+@case("a yes with a change", "Drop the train tickets task.", "Yes, and remind me at 6 to tell Meera.",
+      ideal=(do("drop_task", lambda w: {"task_id": w.task("train")["id"]}), "Drop it for good?",
+             do("drop_task", lambda w: {"task_id": w.task("train")["id"], "confirm": True}),
+             do("remind_me", text="Tell Meera", at="18:00"), "Dropped, and I'll remind you at 6."))
+def _(w: World) -> Iterator[str]:
+    if w.task("train")["status"] != "dropped":
+        yield "the train tickets are still there"
+    r = next(iter(w.new("routines")), None)
+    if not r or w.when(r["next_run"]) != "0 18:00":
+        yield f"no reminder at 6 pm: {r}"
+
+
+@case("an appointment", "I have a dentist appointment tomorrow at 4.",
+      ideal=(do("add_task", title="Dentist appointment", due="tomorrow 16:00", appointment=True), "Noted, tomorrow at 4."))
+def _(w: World) -> Iterator[str]:
+    t = w.task("dentist")
+    if not t or w.due(t) != "1 16:00":
+        yield f"the dentist isn't tomorrow at 4 pm: {t and w.due(t)}"
+    elif not t["fixed"]:
+        yield "it's a task to finish by 4, and not something that happens at 4"
+
+
 @case("no calendar yet", "When's my next meeting?", ideal=("Your calendar isn't connected yet. Want to connect it?",))
 def _(w: World) -> Iterator[str]:
     if not w.has("connect", "link", "set up", "access", "don't have", "can't see"):

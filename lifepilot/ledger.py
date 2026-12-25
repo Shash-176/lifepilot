@@ -53,7 +53,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     breadcrumb TEXT,
     kind TEXT,                       -- coding | writing | study | errand | call | ... (for estimates)
     worked_min INTEGER NOT NULL DEFAULT 0,   -- finished sessions only
-    timebox_min INTEGER              -- current session's timebox, NULL when not running
+    timebox_min INTEGER,             -- current session's timebox, NULL when not running
+    fixed INTEGER NOT NULL DEFAULT 0,    -- 1: it happens at that time (a class), 0: it's to be done by then
+    touched TEXT,                    -- when you last added, moved or paused it, so you know about it
+    snoozed_until TEXT               -- "not now": what LifePilot says about it waits until then
 );
 CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY,
@@ -150,7 +153,9 @@ CREATE TABLE IF NOT EXISTS calls (
     answered TEXT,
     ended TEXT,
     duration_s INTEGER,
-    rating INTEGER                   -- 1 worth it, 0 not worth it, NULL not rated
+    rating INTEGER,                  -- 1 worth it, 0 not worth it, NULL not rated
+    tries INTEGER NOT NULL DEFAULT 1,    -- 2: the second ring for the same thing
+    followed TEXT                    -- what came after a missed call: again | note | moot
 );
 CREATE TABLE IF NOT EXISTS rules (
     command TEXT NOT NULL,           -- a command name, or * for every command
@@ -361,16 +366,16 @@ class Ledger:
         p, x = ev.payload, self.db.execute
         t = ev.type
         if t == "task.created":
-            x("INSERT INTO tasks(id,title,priority,due,est_min,reason,raw,created,kind) "
-              "VALUES (?,?,?,?,?,?,?,?,?)",
+            x("INSERT INTO tasks(id,title,priority,due,est_min,reason,raw,created,kind,fixed,touched) "
+              "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
               (ev.id, p["title"], p["priority"], p.get("due"), p["est_min"],
-               p.get("reason"), p.get("raw"), ev.ts, p.get("kind")))
+               p.get("reason"), p.get("raw"), ev.ts, p.get("kind"), int(p.get("fixed", False)), ev.ts))
         elif t == "task.started":
             x("UPDATE tasks SET started=?, timebox_min=? WHERE id=?",
               (ev.ts, p.get("timebox_min"), p["task"]))
         elif t == "task.paused":
-            x("UPDATE tasks SET started=NULL, timebox_min=NULL, worked_min=worked_min+? WHERE id=?",
-              (p.get("session_min", 0), p["task"]))
+            x("UPDATE tasks SET started=NULL, timebox_min=NULL, worked_min=worked_min+?, touched=? WHERE id=?",
+              (p.get("session_min", 0), ev.ts, p["task"]))
         elif t == "task.extended":
             x("UPDATE tasks SET timebox_min=timebox_min+? WHERE id=?", (p["minutes"], p["task"]))
         elif t == "task.completed":
@@ -381,9 +386,11 @@ class Ledger:
             x("UPDATE tasks SET status='dropped', finished=?, started=NULL, timebox_min=NULL WHERE id=?",
               (ev.ts, p["task"]))
         elif t == "task.snoozed":
-            x("UPDATE tasks SET snoozes=snoozes+1 WHERE id=?", (p["task"],))
+            until = datetime.fromisoformat(ev.ts) + timedelta(minutes=p.get("minutes", 0))
+            x("UPDATE tasks SET snoozes=snoozes+1, snoozed_until=? WHERE id=?",
+              (until.isoformat(timespec="seconds"), p["task"]))
         elif t == "task.rescheduled":
-            x("UPDATE tasks SET due=? WHERE id=?", (p.get("due"), p["task"]))
+            x("UPDATE tasks SET due=?, touched=?, snoozed_until=NULL WHERE id=?", (p.get("due"), ev.ts, p["task"]))
         elif t == "task.breadcrumb":
             x("UPDATE tasks SET breadcrumb=? WHERE id=?", (p["text"], p["task"]))
         elif t == "txn.logged":
@@ -475,9 +482,9 @@ class Ledger:
         elif t == "device.removed":
             x("UPDATE devices SET active=0 WHERE id=?", (p["device"],))
         elif t == "call.offered":
-            x("INSERT INTO calls(id,reason,direction,task,notice,status,offered) VALUES (?,?,?,?,?,?,?)",
+            x("INSERT INTO calls(id,reason,direction,task,notice,status,offered,tries) VALUES (?,?,?,?,?,?,?,?)",
               (p["call"], p["reason"], p.get("direction", "outgoing"), p.get("task"), p.get("notice"),
-               "ringing", ev.ts))
+               "ringing", ev.ts, p.get("tries", 1)))
         elif t == "call.answered":
             x("UPDATE calls SET status='answered', answered=? WHERE id=?", (ev.ts, p["call"]))
         elif t in ("call.declined", "call.missed"):
@@ -501,6 +508,8 @@ class Ledger:
             if keep:
                 self._message(ev, "assistant", "call", "\n".join([head, *lines]), source=f"call:{p['call']}",
                               meta={"call": p["call"], "duration_s": p.get("duration_s")})
+        elif t == "call.followed":
+            x("UPDATE calls SET followed=? WHERE id=?", (p["how"], p["call"]))
         elif t == "call.rated":
             x("UPDATE calls SET rating=? WHERE id=?", (int(p["rating"]), p["call"]))
         elif t == "message.posted":

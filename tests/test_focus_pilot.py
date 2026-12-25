@@ -147,7 +147,7 @@ def test_deep_work_shield_holds_low_stakes(lp):
     lp.chief.activity = lambda: Activity("Code.exe", "portfolio", 52, afk=False)
     add(lp, "buy milk in 40 min")                                   # a chime-level ping
     add(lp, "submit the DBMS assignment by 3:50pm today (40 min)")  # at risk -> ring
-    decisions = lp.check(NOW)
+    decisions = lp.check(NOW + timedelta(minutes=15))
     assert [d.rung for d in decisions] == ["call-style ring"]
     assert "Code.exe for 52 min" in decisions[0].reason
     assert [d.title for d in lp.chief.held] == ["Buy milk"]

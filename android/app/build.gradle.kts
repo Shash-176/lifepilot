@@ -37,8 +37,13 @@ android {
     }
 
     buildTypes {
+        // What goes on your phone: much quicker and a third of the size. It carries this computer's debug key, because
+        // an update only installs over an app that was signed with the same one.
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "rules.pro")
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

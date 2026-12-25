@@ -44,7 +44,7 @@ def test_a_glance_is_the_few_things_that_matter(lp):
     run("start_task", task_id=task, timebox_min=25)
     h = home(lp, NOW + timedelta(minutes=10))
     assert [g["text"] for g in h["glance"]] == ["Working on “Portfolio”: 10 of 25 min",
-                                                "“Submit essay” is due at 5:00 pm, and 1 more today"]
+                                                "“Submit essay” is due at 5 pm, and 1 more today"]
     assert h["say"][0] == "What should I do next?"
     late = home(lp, NOW + timedelta(hours=3))["glance"]
     assert late[1]["text"].startswith("“Submit essay” is overdue")

@@ -47,12 +47,15 @@ class Paced:
     def __init__(self, model, every_s: float):
         self.inner, self.every_s, self.last = model, every_s, 0.0
         self.provider, self.model, self.asked = model.provider, model.model, 0
+        self.held = 0.0            # how long it was kept waiting here, which is no wait of yours
         if hasattr(model, "search"):
             self.search = model.search
 
     def respond(self, system, messages, tools) -> Turn:
         for again in range(4):
-            time.sleep(max(0.0, self.last + self.every_s - time.monotonic()))
+            pause = max(0.0, self.last + self.every_s - time.monotonic())
+            time.sleep(pause)
+            self.held += pause
             self.last, self.asked = time.monotonic(), self.asked + 1
             try:
                 return self.inner.respond(system, messages, tools)
@@ -68,15 +71,15 @@ async def typed(case: Case, real: Settings, model) -> Result:
     try:
         if case.setup:
             case.setup(w)
-        w.lp.conversation._model = model(w)
+        w.lp.conversation._model = answering = model(w)
         phone = w.pick_up_phone() if case.phone else None
         for words in case.say:
-            t = time.monotonic()
+            t, held = time.monotonic(), getattr(answering, "held", 0.0)
             entries = (await w.lp.conversation.reply(words, door="app" if phone else "web", phone=phone))["messages"]
             answer = entries[-1]
             meta = answer.get("meta") or {}
             w.said.append(Said(answer["text"], [u["name"] for u in meta.get("tools", [])], bool(meta.get("asked")),
-                               time.monotonic() - t, len(meta.get("links", []))))
+                               time.monotonic() - t - (getattr(answering, "held", 0.0) - held), len(meta.get("links", []))))
             if meta.get("model_error"):
                 return Result(case, [f"the model didn't answer: {meta['model_error']}"], w.said)
             if phone is not None:

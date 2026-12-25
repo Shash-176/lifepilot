@@ -22,6 +22,7 @@ import importlib.util
 import json
 import logging
 import secrets
+import time
 from datetime import datetime
 from typing import Any
 
@@ -43,7 +44,8 @@ from .pair import lets_in
 from .phone import Phone
 from .metrics import baseline
 from . import uptime as uptime_mod
-from .scheduler import FanOut, LogNotifier, Notifier, Scheduler
+from .reach import LONGEST_S, Reach
+from .scheduler import FanOut, LogNotifier, Notice, Notifier, Scheduler
 from .uptime import UptimeLog
 
 log = logging.getLogger(__name__)
@@ -212,9 +214,26 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     steps_for: dict[str, asyncio.Queue] = {}      # device -> steps it should do, picked up at /v1/phone/do
     writing_from: dict[str, Phone] = {}           # device -> what it can do, while it waits for an answer
 
-    async def deliver(notice) -> None:
-        calls.talks.tell(notice.text)          # you're talking right now: hear it there too
-        await notifier.deliver(notice)
+    async def deliver(notice: Notice) -> None:
+        reach.delivering += 1
+        try:
+            calls.talks.tell(notice.text)          # you're talking right now: hear it there too
+            await notifier.deliver(notice)
+        finally:
+            reach.delivering -= 1
+
+    one_beat = asyncio.Lock()
+
+    async def beat() -> None:
+        async with one_beat:
+            await scheduler.run(deliver)
+            calls.expire()
+            for note in await rings.follow_up() if rings else []:
+                await deliver(scheduler.send(note))
+            lp.commands.policy.expire()
+
+    rings = next((n for n in getattr(notifier, "notifiers", [notifier]) if isinstance(n, CallNotifier)), None)
+    reach = Reach(lp, calls, beat)
 
     uptime = UptimeLog(lp.s.db_path.parent / "uptime.log")
 
@@ -222,16 +241,14 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         while not stop.is_set():
             try:
                 uptime.beat(lp.now())
-                for notice in await scheduler.tick():
-                    await deliver(notice)
-                calls.expire()
-                lp.commands.policy.expire()
+                await beat()
                 if lp._browser is not None:
                     await asyncio.to_thread(lp._browser.close_if_idle)
             except Exception:  # noqa: BLE001 - keep beating whatever happens
                 log.exception("heartbeat failed")
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=heartbeat_s)
+                # on the full minute, so that what's due at 8:00 comes at 8:00 and not at 8:00:47
+                await asyncio.wait_for(stop.wait(), timeout=heartbeat_s - time.time() % heartbeat_s + 0.02)
 
     control = lp.s.db_path.parent / "control"
 
@@ -407,6 +424,14 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     @app.get("/v1/debrief", dependencies=[Depends(auth)])
     async def debrief() -> dict:
         return {"text": lp.debrief()}
+
+    @app.get("/v1/reach", dependencies=[Depends(auth)])
+    async def reach_phone(request: Request, device: str = Query(min_length=4, max_length=100), after: int | None = None,
+                          stamp: str = Query("", max_length=20), wait: float = 0, ringing: str = Query("", max_length=40),
+                          due: bool = False) -> dict:
+        """What the phone should show, ring for or set an alarm for (reach.py). Stays open until there's something."""
+        return await reach.wait(device, after, stamp, wait_s=min(max(wait, 0), LONGEST_S), ringing=ringing, due=due,
+                                gone=request.is_disconnected)
 
     @app.get("/v1/notices", dependencies=[Depends(auth)])
     async def notices(after: int = 0, limit: int = 50) -> list[dict]:
@@ -994,5 +1019,7 @@ def run(settings: Settings) -> None:
     app.state.pusher_ready = pusher is not None
     log.info("LifePilot %s serving on %s:%s. Shadow mode: %s.", __version__, settings.host, settings.port,
              settings.shadow_mode)
-    server = uvicorn.Server(uvicorn.Config(app, host=settings.host, port=settings.port, log_level="info"))
+    # phones keep a question open for minutes (reach.py), which mustn't hold up a restart
+    server = uvicorn.Server(uvicorn.Config(app, host=settings.host, port=settings.port, log_level="info",
+                                           timeout_graceful_shutdown=3))
     server.run()

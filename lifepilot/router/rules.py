@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Callable
 
 from .schema import Item
-from .when import parse_due
+from .when import day_only, parse_due
 
 # ---------------------------------------------------------------- vocabulary
 TASK_VERBS = {
@@ -250,6 +250,26 @@ def task_kind(text: str) -> str:
     return "other"
 
 
+# What happens at a time by itself, and what you do about it. "Dentist at 4" is an appointment; "book the dentist by 4",
+# "prepare for the interview at 5" and "essay at 5" are work to be done by then.
+_EVENT = re.compile(
+    r"\b(?:appointment|meeting|meet-?up|stand-?up|class|lecture|lab|tutorial|seminar|webinar|workshop|session|interview|"
+    r"exam|viva|flight|train|bus|movie|film|play|concert|show|match|game|party|wedding|reception|ceremony|puja|pooja|"
+    r"breakfast|brunch|lunch|dinner|date|dentist|doctor|dr|physio|therapy|check-?up|haircut|salon|gym|yoga|visit|"
+    r"reservation|(?:phone |video )?call with)\b", re.I)
+_GOING = {"meet", "visit", "attend", "go", "leave", "catch", "join", "board", "see", "pick"}
+_BY = re.compile(r"\b(?:by|before|until|till|due|deadline|latest)\b", re.I)
+
+
+def happens_then(text: str, due: datetime | None) -> bool:
+    """Whether this is something that happens at its time, and not something to be done by then."""
+    if due is None or day_only(due) or _BY.search(text):
+        return False
+    words = TASK_PREFIXES.sub("", text.strip()).lower()
+    first = words.split(" ", 1)[0]
+    return first in _GOING or bool(_EVENT.search(words)) and (first not in TASK_VERBS or words.startswith("call with"))
+
+
 def _priority(text: str, due: datetime | None, due_label: str | None, now: datetime) -> tuple[str, list[str]]:
     score, why = 0, []
     if due is not None:
@@ -304,7 +324,7 @@ def classify(part: str, now: datetime, memory: Callable[[str], str | None] | Non
         prio, why = _priority(p, due, label, now)
         why.append(f"about {est} min {est_why}")
         return Item("task", p, title=_title(rest), due=due, due_label=label,
-                    priority=prio, est_min=est, task_kind=task_kind(p), reasons=why)
+                    priority=prio, est_min=est, task_kind=task_kind(p), fixed=happens_then(p, due), reasons=why)
 
     # A date with no verb ("dentist friday 4pm") is still probably something to do.
     due, label, rest = parse_due(p, now)
@@ -313,7 +333,7 @@ def classify(part: str, now: datetime, memory: Callable[[str], str | None] | Non
         prio, why = _priority(p, due, label, now)
         why.append(f"about {est} min {est_why}")
         return Item("task", p, title=_title(rest), due=due, due_label=label,
-                    priority=prio, est_min=est, task_kind=task_kind(p), reasons=why)
+                    priority=prio, est_min=est, task_kind=task_kind(p), fixed=happens_then(p, due), reasons=why)
 
     return Item("note", p, reasons=["no task, payment or idea found; kept as a note"])
 

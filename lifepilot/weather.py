@@ -49,6 +49,12 @@ class Place:
     country: str               # two letters
     lat: float
     lon: float
+    zone: str = ""             # its time zone, like Asia/Kolkata
+    land: str = ""             # the country's name
+
+    @property
+    def in_full(self) -> str:
+        return ", ".join(dict.fromkeys(filter(None, (self.name, self.region, self.land or self.country))))
 
     def __str__(self) -> str:
         return f"{self.name}, {self.region}" if self.region and self.region != self.name else self.name
@@ -86,7 +92,8 @@ class Weather:
         near = (lambda h: h.get("country_code") == home.country) if home else \
             (lambda h: h.get("timezone") == self.lp.s.timezone.key)
         h = next((h for h in hits if near(h)), hits[0])
-        return Place(h["name"], h.get("admin1", ""), h.get("country_code", ""), h["latitude"], h["longitude"])
+        return Place(h["name"], h.get("admin1", ""), h.get("country_code", ""), h["latitude"], h["longitude"],
+                     h.get("timezone", ""), h.get("country", ""))
 
     # ------------------------------------------------------------- what it's like
     def report(self, name: str, day: date, now: datetime, days: int = 1) -> tuple[Place, str]:

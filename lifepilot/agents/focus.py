@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import statistics
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ..ledger import Ledger
+from ..router.when import clock, day_only, label
 
 PRIORITY_WEIGHT = {"high": 30, "medium": 15, "low": 5}
 
@@ -68,9 +69,12 @@ class FocusPilot:
         if task["due"]:
             due = datetime.fromisoformat(task["due"])
             left = (due - now).total_seconds() / 60
-            if left < 0:
+            if left < 0 and task["fixed"]:
+                bits.append("on now")
+            elif left < 0:
                 score += 60
-                bits.append(f"overdue since {due.strftime('%a %I:%M %p').replace(' 0', ' ')}")
+                since = due.strftime("%a") if day_only(due) else f"{due.strftime('%a')} {clock(due)}"
+                bits.append(f"overdue since {since}")
             else:
                 slack = left - need
                 if slack < 60:
@@ -81,8 +85,9 @@ class FocusPilot:
                     score += 20
                 elif left < 72 * 60:
                     score += 8
-                bits.append(f"due in {_human(left)}")
-        bits.append(f"about {need} min")
+                near = due.date() == now.date() and not day_only(due)
+                bits.append(("" if task["fixed"] else "due ") + (f"in {_human(left)}" if near else label(due, now)))
+        bits.append(f"about {_human(need)}")
         if task["snoozes"]:
             bits.append(f"snoozed {task['snoozes']}×")
             score += 3 * task["snoozes"]
@@ -99,8 +104,16 @@ class FocusPilot:
         return sorted(out, key=lambda s: -s.score)
 
     def next_best(self, now: datetime) -> Suggestion | None:
-        ranked = self.ranked(now)
-        return ranked[0] if ranked else None
+        """What to work on now. An appointment isn't: it starts by itself."""
+        fixed = {t["id"] for t in self.open_tasks() if t["fixed"]}
+        return next((s for s in self.ranked(now) if s.task_id not in fixed), None)
+
+    def close_past(self, now: datetime) -> None:
+        """An appointment whose time is over is behind you, whether or not anyone ticked it off."""
+        for t in self.ledger.query("SELECT id, due, est_min FROM tasks WHERE status='open' AND fixed=1 AND started IS NULL "
+                                   "AND due<?", now.isoformat(timespec="seconds")):
+            if datetime.fromisoformat(t["due"]) + timedelta(minutes=t["est_min"]) <= now:
+                self.ledger.record("task.completed", self.name, {"task": t["id"], "reason": "its time is over"}, ts=now)
 
     # ------------------------------------------------------- task actions
     def active(self):

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from datetime import time
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -72,7 +72,7 @@ class Settings:
     quiet_start: time = time(23, 0)
     quiet_end: time = time(7, 30)
     interruption_budget: int = 4  # max proactive pings per day
-    check_every_min: int = 15
+    check_every_min: int = 1      # how often it looks at your deadlines; it speaks up once per step (agents/chief.py)
     day_end: time = time(22, 0)        # the planner doesn't schedule work past this
     deep_work_min: int = 40            # this long in one app = deep work; low-stakes pings wait
 
@@ -161,3 +161,15 @@ class Settings:
         if self.quiet_start <= self.quiet_end:
             return self.quiet_start <= t < self.quiet_end
         return t >= self.quiet_start or t < self.quiet_end
+
+    def quiet_minutes(self, start: datetime, end: datetime) -> float:
+        """How many of the minutes between two times are quiet hours."""
+        night = datetime.combine(start.date() - timedelta(days=1), self.quiet_start, start.tzinfo)
+        length = datetime.combine(night.date(), self.quiet_end, start.tzinfo) - night
+        if length <= timedelta(0):
+            length += timedelta(days=1)
+        total = 0.0
+        while night < end:
+            total += max(0.0, (min(end, night + length) - max(start, night)).total_seconds() / 60)
+            night += timedelta(days=1)
+        return total

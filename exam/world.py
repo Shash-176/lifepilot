@@ -104,7 +104,10 @@ class World:
             who = args.get("who", "")
             fits = [c for c in CONTACTS if set(who.lower().split()) <= set(c.lower().split())]
             if not fits and not re.fullmatch(r"[+\d ()-]{3,}", who):
-                return False, f"There's no {who} in their contacts. Ask how it's saved, or for the number."
+                close = [c for c in CONTACTS if sounds_like(who, c)]
+                return False, f"There's no {who} in their contacts." + (
+                    f" These sound like it: {', '.join(close)}. Ask if they meant one of them." if close else
+                    " Ask how it's saved, or for the number.")
             if len(fits) > 1:
                 return False, f"Several people fit: {', '.join(fits)}. Ask which one."
             to = fits[0] if fits else who
@@ -127,6 +130,24 @@ class World:
         if action == "open_setting":
             return True, "Their settings are open. They flip the switch."
         return True, "Done."
+
+
+def sounds_like(heard: str, name: str) -> bool:
+    """The rough likeness the Android app looks for when a name was heard wrong (Names.kt)."""
+    def plain(word: str) -> str:
+        for a, b in (("ee", "i"), ("oo", "u"), ("ph", "f"), ("w", "v"), ("z", "s"), ("y", "i"), ("h", "")):
+            word = word.replace(a, b)
+        return re.sub(r"(.)\1+", r"\1", word)
+
+    def apart(a: str, b: str) -> int:
+        row = list(range(len(b) + 1))
+        for i, x in enumerate(a, 1):
+            last, row[0] = row[0], i
+            for j, y in enumerate(b, 1):
+                last, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, last + (x != y))
+        return row[-1]
+    return any(apart(plain(a), plain(b)) <= max(len(plain(a)), len(plain(b))) * 0.4
+               for a in heard.lower().split() for b in name.lower().split() if min(len(a), len(b)) > 2)
 
 
 def scratch(real: Settings, clock: str = "10:30") -> World:

@@ -277,8 +277,9 @@ class Finance:
             elif level == 100:
                 text = f"💸 You've used all of {what} of {rupees(b['limit_paise'])}, with {days}."
             else:
-                text = (f"💸 You've used {b['percent']}% of {what}. {rupees(b['left_paise'])} is left for {days}, "
-                        f"about {rupees(b['per_day_paise'] // 100 * 100)} a day.")
+                rest = f"the last {b['days_left']} days of the month" if b["days_left"] != 1 else "the last day of the month"
+                text = (f"💸 You've used {b['percent']}% of {what}. {rupees(b['left_paise'])} is left for {rest}"
+                        + (f", about {rupees(b['per_day_paise'] // 100 * 100)} a day." if b["days_left"] != 1 else "."))
             out.append(("banner" if level == 100 else "chime", text,
                         f"{rupees(b['spent_paise'])} of {rupees(b['limit_paise'])} spent"))
         return out

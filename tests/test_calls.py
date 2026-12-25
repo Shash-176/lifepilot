@@ -33,6 +33,9 @@ class FakePusher:
     def push_call(self, token, offer):
         self.sent.append((token, offer))
 
+    def push_news(self, token, *, urgent):
+        self.sent.append((token, "news"))
+
 
 # ------------------------------------------------------------- lifecycle
 def test_ring_answer_end_rate(lp, calls):
@@ -74,9 +77,13 @@ def test_only_calling_rungs_ring_and_only_registered_phones(lp, calls):
     asyncio.run(door.deliver(chime))
     asyncio.run(door.deliver(ring))
     asyncio.run(door.deliver(Notice("followup", "voice note", "Checking in", "you asked", id=12)))
-    assert [(t, o.reason) for t, o in pusher.sent] == [("tok-1", "deadline at risk"), ("tok-1", "you asked")]
-    offer = pusher.sent[0][1]
-    assert calls.get(offer.call_id)["notice"] == 10
+    # the chime only wakes the app, which fetches it; the second call waits for the first to stop ringing
+    assert [(t, getattr(o, "reason", o)) for t, o in pusher.sent] == [
+        ("tok-1", "news"), ("tok-1", "deadline at risk"), ("tok-1", "news")]
+    calls.declined(pusher.sent[1][1].call_id, now=NOW)
+    asyncio.run(door.deliver(Notice("followup", "voice note", "Checking in", "you asked", id=13)))
+    assert (pusher.sent[-1][0], pusher.sent[-1][1].reason) == ("tok-1", "you asked")
+    assert calls.get(pusher.sent[1][1].call_id)["notice"] == 10
 
 
 def test_fcm_message_is_high_priority_data_only():
@@ -127,9 +134,9 @@ def test_a_talk_you_start_never_rings(lp, calls):
     door, ring = CallNotifier(calls, pusher), Notice("chief", "call-style ring", "Switch now?", "deadline at risk", id=10)
     with calls.talks.on(talk):
         asyncio.run(door.deliver(ring))
-        assert pusher.sent == []
+        assert pusher.sent == [("tok-1", "news")] and calls.pending(NOW) == []
     asyncio.run(door.deliver(ring))
-    assert len(pusher.sent) == 1
+    assert len(pusher.sent) == 2 and pusher.sent[1][1].reason == "deadline at risk"
 
 
 def test_a_talk_is_one_line_in_the_thread(lp, calls):

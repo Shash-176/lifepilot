@@ -42,7 +42,7 @@ class Tether:
         """The most at-risk other task with a deadline: (task, slack minutes)."""
         worst = None
         for t in self.focus.open_tasks():
-            if t["id"] == exclude or not t["due"]:
+            if t["id"] == exclude or not t["due"] or t["fixed"]:
                 continue
             left = (datetime.fromisoformat(t["due"]) - now).total_seconds() / 60
             slack = left - self.focus.need(t)

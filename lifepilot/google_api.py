@@ -368,7 +368,8 @@ def brief_lines(g: Google, now: datetime) -> list[str]:
 def situation_lines(g: Google, now: datetime) -> list[str]:
     """For the chat and calls: what's on the calendar for the rest of today. Never raises."""
     if not g.connected:
-        return []
+        return ["Their calendar and email aren't connected, so you can't see meetings, events or mail. If they ask about "
+                "those, say so, and offer to connect them (connect_app with google)."]
     try:
         end = now.replace(hour=23, minute=59, second=0, microsecond=0)
         evs = g.events(now, end, cached=True)

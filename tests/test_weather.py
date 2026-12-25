@@ -68,6 +68,17 @@ def test_it_asks_where_you_live_once_and_then_knows(lp):
     assert "I'm in Chennai" in why["payload"]                # like every change, it leads back to your words
 
 
+def test_a_town_heard_wrong_is_asked_about(lp):
+    kew = {"name": "Kew", "admin1": "England", "country_code": "GB", "country": "United Kingdom", "timezone": "Europe/London",
+           "latitude": 51.48, "longitude": -0.29}
+    lp.weather.get = Net([kew])
+    said = lp.commands.run("live_in", {"place": "Kew"}, actor="assistant", source="chat:web")
+    assert said.needs_confirmation and "Kew, England, United Kingdom, far from here" in said.message
+    assert lp.weather.home() is None
+    assert lp.commands.run("live_in", {"place": "Kew", "confirm": True}, actor="assistant", source="chat:web").ok   # you do live there
+    assert lp.weather.home().name == "Kew"
+
+
 def test_rain_is_said_with_when_it_comes(lp):
     f = forecast(rain=lambda day, hour: 80 if day == 0 and 16 <= hour <= 20 else 60 if day == 1 and hour == 8 else 5, code=63)
     assert words(f, NOW.date(), NOW).endswith("Today 24 to 31°, 80% chance of rain from about 4 pm.")

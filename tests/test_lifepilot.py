@@ -164,7 +164,9 @@ def test_interruption_budget(lp):
     s.interruption_budget = 1
     lp.capture("buy milk in 30 min", now=NOW)
     lp.capture("buy bread in 30 min", now=NOW)
-    assert len(lp.check(NOW + timedelta(minutes=5))) == 1
+    lp.capture("buy eggs in 115 min", now=NOW)
+    assert len(lp.check(NOW + timedelta(minutes=16))) == 2       # said in one go, that's one interruption
+    assert lp.check(NOW + timedelta(minutes=40)) == []           # and the day's only one
 
 
 def test_grading_builds_trust(lp):

@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from .router.when import clock, day_only
+
 if TYPE_CHECKING:  # pragma: no cover
     from .core import LifePilot
 
@@ -26,7 +28,8 @@ def glance(lp: "LifePilot", now: datetime) -> list[dict[str, str]]:
     if today:
         first = min(today, key=lambda t: datetime.fromisoformat(t["due"]))
         due = datetime.fromisoformat(first["due"])
-        when = "is overdue" if due < now else f"is due at {due.strftime('%I:%M %p').lstrip('0').lower()}"
+        when = (("is on now" if due < now else f"is at {clock(due)}") if first["fixed"] else "is overdue" if due < now else
+                "is due today" if day_only(due) else f"is due at {clock(due)}")
         more = f", and {len(today) - 1} more today" if len(today) > 1 else ""
         out.append({"text": f"“{first['title']}” {when}{more}"})
     return out[:SHOW]

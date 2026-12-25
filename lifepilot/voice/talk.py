@@ -138,7 +138,7 @@ class Talk:
         self._over = False
         self.leaving = False                       # it's saying goodbye
         self._errand: list[dict[str, Any]] = []    # the thread of anything_else, so a follow-up makes sense
-        self._errand_asked: set[str] = set()
+        self._errand_asks: list[dict[str, Any]] = []        # the steps its last errand asked a yes for
 
     # ------------------------------------------------------------- what's said
     def ready(self) -> None:
@@ -364,14 +364,15 @@ class Talk:
         conv = self.lp.conversation
         if conv.model is None:
             return {"ok": False, "message": "That needs the chat model, which isn't set up."}
+        yes = yes and bool(self._errand_asks)
         request = "Yes, go ahead." if yes else str(args.get("request") or "")
         try:
             answer, meta, self._errand = await conv.errand(
                 request, thread=self._errand, source=self.source, utterance=self._utterance() or request,
-                may_confirm=self._errand_asked if yes else set())
+                yes_to=self._errand_asks if yes else [])
         except ModelError as exc:
             return {"ok": False, "message": f"{exc}, so I couldn't do that."}
-        self._errand_asked = set(meta.get("asked", []))
+        self._errand_asks = meta.get("waiting", [])
         for link in meta.get("links", []):
             self.card("links", links=[link])
         did = [t["message"] for t in meta.get("tools", []) if t["ok"] and not t.get("asked")
@@ -379,7 +380,7 @@ class Talk:
         for text in did:
             self._did(text)
         return {"ok": True, "message": answer} | (
-            {"needs_confirmation": True, "data": {"details": meta.get("details", [])}} if self._errand_asked else {})
+            {"needs_confirmation": True, "data": {"details": meta.get("details", [])}} if self._errand_asks else {})
 
     # ------------------------------------------------------------- asking first
     def _asked(self, name: str, args: dict[str, Any]) -> Ask | None:

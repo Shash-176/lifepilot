@@ -105,7 +105,7 @@ class Jobs:
         try:
             answer, meta = await asyncio.wait_for(
                 conv._loop(system, msgs, source=f"job:{jid}", utterance=job["instructions"], now=now,
-                           may_confirm=set(), rounds=MAX_ROUNDS, stop=lambda: self.cancelled(jid)),
+                           rounds=MAX_ROUNDS, stop=lambda: self.cancelled(jid)),
                 timeout=TIMEOUT_S)
         except (ModelError, asyncio.TimeoutError) as exc:
             why = str(exc) if isinstance(exc, ModelError) else f"it took longer than {TIMEOUT_S // 60} minutes"

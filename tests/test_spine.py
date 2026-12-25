@@ -121,7 +121,8 @@ def test_followup_fires_once_when_due(lp):
 
 
 def test_shadow_mode_chief_delivers_nothing_but_predicts(lp):
-    run(lp, "add_task", title="Submit DBMS assignment", due="today 3:20pm", priority="high", est_min=40)
+    run(lp, "add_task", title="Submit DBMS assignment", due="today 3:20pm", priority="high", est_min=40,
+        now=NOW - timedelta(minutes=20))
     notices = Scheduler(lp).due(NOW)
     assert [n.kind for n in notices if n.kind == "chief"] == []
     assert lp.ledger.one("SELECT COUNT(*) AS n FROM predictions")["n"] == 1
@@ -130,11 +131,11 @@ def test_shadow_mode_chief_delivers_nothing_but_predicts(lp):
 def test_chief_delivers_when_shadow_mode_is_off():
     lp = LifePilot(Settings(use_activitywatch=False, shadow_mode=False), Ledger(":memory:"))
     lp.commands.run("add_task", {"title": "Submit DBMS assignment", "due": "today 3:20pm",
-                                 "priority": "high", "est_min": 40}, now=NOW)
+                                 "priority": "high", "est_min": 40}, now=NOW - timedelta(minutes=20))
     sched = Scheduler(lp)
     notices = sched.due(NOW)
     assert [n.rung for n in notices if n.kind == "chief"] == ["call-style ring"]
-    assert [n.kind for n in sched.due(NOW + timedelta(minutes=1))] == []  # waits CHECK_EVERY_MIN
+    assert [n.kind for n in sched.due(NOW + timedelta(minutes=1))] == []  # it has said so already
     assert sched.notices()[0]["kind"] == "chief"
 
 

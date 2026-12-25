@@ -49,7 +49,7 @@ def test_every_spoken_line_has_a_recording():
     for words in lines:
         s = aloud.sound(words)
         assert 0.4 < len(s) / aloud.RATE < 6 and 6000 < abs(s).max() < 32700, words
-    assert {aloud.clip(w).name for w in lines} == {p.name for p in aloud.VOICES.iterdir()}
+    assert {aloud.clip(w).name for w in lines} == {p.name for p in aloud.VOICES.glob("*.ogg")}
 
 
 @pytest.mark.parametrize("name", ["text someone", "log a payment", "cutting in", "saying goodbye"])

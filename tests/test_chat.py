@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from lifepilot.chat import Conversation
+from lifepilot.chat import Conversation, plain_yes
 from lifepilot.chatmodels import ModelError, ToolCall, Turn
 from lifepilot.config import Settings
 from lifepilot.core import LifePilot
@@ -105,10 +105,41 @@ def test_confirm_only_counts_right_after_the_question_and_a_yes(lp):
     talk(lp, model, "no wait")
     assert lp.ledger.one("SELECT status FROM tasks WHERE id=?", tid)["status"] == "open"
     # asked again, then yes: now it runs
-    lp.conversation.post("assistant", "Mark it done?", meta={"asked": ["complete_task"]}, now=NOW)
-    model = FakeModel(Turn("", [ToolCall("complete_task", {"task_id": tid, "confirm": True})]), Turn("Done."))
-    talk(lp, model, "haan, yes")
+    ask = FakeModel(Turn("", [ToolCall("complete_task", {"task_id": tid})]), Turn("Mark it done?"))
+    talk(lp, ask, "i think it's finished")
+    model = FakeModel(Turn("Done, one less."))
+    res = talk(lp, model, "haan, yes")
     assert lp.ledger.one("SELECT status FROM tasks WHERE id=?", tid)["status"] == "done"
+    assert "From LifePilot itself: their yes has been carried out." in model.seen[0]["messages"][-1]["text"]
+    assert res["messages"][-1]["text"] == "Done, one less." and "asked" not in res["messages"][-1]["meta"]
+
+
+def test_a_plain_yes_does_exactly_what_was_asked(lp):
+    """The model repeats itself, asks once more or picks another task: the yes still belongs to the step it was for."""
+    a, b = task(lp, "Submit form"), task(lp, "Old idea")
+    talk(lp, FakeModel(Turn("", [ToolCall("drop_task", {"task_id": b})]), Turn("Drop “Old idea” for good?")), "drop the old idea")
+    model = FakeModel(Turn("", [ToolCall("drop_task", {"task_id": a, "confirm": True})]), Turn("Sorry, can you confirm again?"))
+    talk(lp, model, "Yes, go ahead!")
+    status = lambda t: lp.ledger.one("SELECT status FROM tasks WHERE id=?", t)["status"]  # noqa: E731
+    assert (status(a), status(b)) == ("open", "dropped")
+
+
+def test_a_yes_with_a_change_is_the_models_to_work_out(lp):
+    tid = task(lp, "Submit form")
+    rule = {"command": "complete_task", "decision": "do"}
+    talk(lp, FakeModel(Turn("", [ToolCall("set_rule", rule)]), Turn("From now on, without asking?")), "just mark things done")
+    model = FakeModel(Turn("", [ToolCall("set_rule", {**rule, "decision": "ask", "confirm": True})]), Turn("Okay."))
+    talk(lp, model, "yes but ask me first")
+    assert lp.ledger.one("SELECT decision FROM rules")["decision"] == "ask"
+    assert lp.ledger.one("SELECT status FROM tasks WHERE id=?", tid)["status"] == "open"
+
+
+@pytest.mark.parametrize("words,plain", [
+    ("Yes.", True), ("yes please", True), ("Ok, go ahead", True), ("haan kar do", True), ("जी हाँ", True), ("Yes! 👍", True),
+    ("Sure, thanks", True), ("yes but tomorrow", False), ("yes, and call Mom", False), ("okay then what", False), ("no", False),
+    ("yesterday", False), ("हाँ लेकिन कल", False), ("", False)])
+def test_what_counts_as_a_plain_yes(words, plain):
+    assert plain_yes(words) is plain
 
 
 def test_a_rule_lets_the_assistant_act_without_asking(lp):

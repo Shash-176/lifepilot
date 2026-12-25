@@ -56,6 +56,10 @@ def test_without_a_timebox_it_speaks_up_only_when_something_is_due_soon(lp):
     assert lp.distraction.check(NOW + timedelta(hours=1), insta) is None              # your own list wins
 
 
+def ring_task(lp, title):
+    return lp.ledger.one("SELECT id FROM tasks WHERE title=?", title)["id"]
+
+
 def test_the_evening_wrap_up_rings_only_when_something_is_still_open(lp):
     lp.routines.ensure_builtins(NOW)
     sched = Scheduler(lp)
@@ -66,7 +70,10 @@ def test_the_evening_wrap_up_rings_only_when_something_is_still_open(lp):
     lp.commands.run("add_task", {"title": "Call bank", "due": "tomorrow 8pm"}, now=NOW)
     ring = [n for n in sched.due(nxt) if n.kind == "routine"]
     assert len(ring) == 1 and ring[0].rung == "call-style ring"
-    assert ring[0].text.startswith("End of day: 2 things due today still open (“Pay rent”, “Call bank”)")
+    assert ring[0].text.startswith("End of day: 1 thing due today still open (“Call bank”). “Pay rent” is still open from before.")
+    # what slipped on another day is no reason to ring by itself
+    lp.commands.run("complete_task", {"task_id": ring_task(lp, "Call bank"), "confirm": True}, now=nxt)
+    assert [n for n in sched.due(nxt + timedelta(days=1)) if n.rung == "call-style ring"] == []
 
 
 def test_calls_may_bring_back_an_old_idea_and_speak_your_language(lp):

@@ -24,6 +24,7 @@ from .memory import Memory
 from .phone import Phones
 from .routines import Routines
 from .router import Item, route
+from .router.when import label
 from .weather import Weather
 
 
@@ -110,7 +111,7 @@ class LifePilot:
                 eid = self.ledger.record("task.created", "focus", {
                     "title": it.title or it.text, "priority": it.priority or "medium",
                     "due": it.due.isoformat(timespec="seconds") if it.due else None,
-                    "due_label": it.due_label, "est_min": it.est_min or 30, "kind": it.task_kind,
+                    "due_label": it.due_label, "est_min": it.est_min or 30, "kind": it.task_kind, "fixed": it.fixed,
                     "reason": it.why(), "raw": it.text}, ts=now, cause=cid)
                 out.append(Captured(it, eid))
             elif it.kind == "money":
@@ -145,7 +146,7 @@ class LifePilot:
 
         tomorrow_end = (start + timedelta(days=2)).isoformat(timespec="seconds")
         overdue = self.ledger.query(
-            "SELECT * FROM tasks WHERE status='open' AND due IS NOT NULL AND due<? ORDER BY due",
+            "SELECT * FROM tasks WHERE status='open' AND fixed=0 AND due IS NOT NULL AND due<? ORDER BY due",
             now.isoformat(timespec="seconds"))
         upcoming = self.ledger.query(
             "SELECT * FROM tasks WHERE status='open' AND due>=? AND due<? ORDER BY due",
@@ -157,8 +158,7 @@ class LifePilot:
         if upcoming:
             lines.append(f"\n📅 Coming up by tomorrow night ({len(upcoming)})")
             for t in upcoming:
-                due = datetime.fromisoformat(t["due"])
-                lines.append(f"  • #{t['id']} {t['title']} · {due.strftime('%a %I:%M %p').replace(' 0', ' ')}")
+                lines.append(f"  • #{t['id']} {t['title']} · {label(datetime.fromisoformat(t['due']), now)}")
         if undated:
             lines.append(f"\n🗂 Open, no deadline ({len(undated)})")
             lines += [f"  • #{t['id']} {t['title']}" for t in undated[:5]]
@@ -166,7 +166,9 @@ class LifePilot:
                 lines.append(f"  • …and {len(undated) - 5} more (/tasks)")
 
         summ = self.money.summary(start, now + timedelta(seconds=1))
-        lines.append(f"\n💸 Spent today: {rupees(summ['total_paise'])} across {summ['count']} payments")
+        n = summ["count"]
+        lines.append(f"\n💸 Spent today: {rupees(summ['total_paise'])} in {n} payment{'s' if n > 1 else ''}" if n else
+                     "\n💸 Nothing spent today")
         for cat, amt in summ["by_category"].items():
             lines.append(f"  • {cat}: {rupees(amt)}")
         pending = self.money.needs_label()
