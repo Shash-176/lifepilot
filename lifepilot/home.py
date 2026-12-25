@@ -44,9 +44,8 @@ def to_say(lp: "LifePilot", now: datetime) -> list[str]:
         out.append(f"What's new in {apps[0]['name']}?")
     if agents:
         out.append(f"Ask {agents[0]['name']} to plan my week")
-    if not apps:
-        out.append("What can you connect to?")
-    return (out + ["What can you do?"])[:4]
+    always = ["What's the weather like?", *([] if apps else ["What can you connect to?"]), "What can you do?"]
+    return (out + always[-max(4 - len(out), 0):])[:4]
 
 
 def home(lp: "LifePilot", now: datetime) -> dict[str, Any]:

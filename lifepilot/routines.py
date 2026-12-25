@@ -291,7 +291,8 @@ def morning_brief(lp: "LifePilot", now: datetime) -> str:
     name = f", {lp.s.user_name}" if lp.s.user_name else ""
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=1)
-    lines = [f"☀️ Good morning{name}. {now.strftime('%A %d %B')}."]
+    weather = lp.weather.line(now)
+    lines = [f"☀️ Good morning{name}. {now.strftime('%A %d %B')}." + (f"\n{weather}" if weather else "")]
     due = lp.ledger.query("SELECT * FROM tasks WHERE status='open' AND due IS NOT NULL AND due<? ORDER BY due",
                           end.isoformat(timespec="seconds"))
     overdue = [t for t in due if t["due"] < now.isoformat(timespec="seconds")]

@@ -18,6 +18,7 @@ fetch what it missed and the chief can count interruptions honestly.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import asdict, dataclass
@@ -80,6 +81,7 @@ class Scheduler:
     async def tick(self, now: datetime | None = None) -> list[Notice]:
         """`due`, plus the check-ins that need the language model. The heartbeat calls this."""
         now = now or self.lp.now()
+        await asyncio.to_thread(self.lp.weather.refresh)       # so a talk and the morning brief have it ready
         out = self.due(now)
         jobs, self._jobs = self._jobs, []
         for r in jobs:

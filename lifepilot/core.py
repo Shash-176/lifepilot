@@ -24,6 +24,7 @@ from .memory import Memory
 from .phone import Phones
 from .routines import Routines
 from .router import Item, route
+from .weather import Weather
 
 
 @dataclass
@@ -63,6 +64,7 @@ class LifePilot:
         self.conversation = Conversation(self)   # the model loads on first use
         self.routines = Routines(self)
         self.memory = Memory(self)
+        self.weather = Weather(self)             # once it knows where you live
         self.jobs = Jobs(self)
         self.connections = Connections(self)     # apps and other agents, once you connect them
         self.distraction = DistractionWatch(self)

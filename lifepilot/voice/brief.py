@@ -106,6 +106,10 @@ def language_line(lp: "LifePilot") -> str:
 def situation(lp: "LifePilot", now: datetime) -> list[str]:
     """The facts of right now, shared by calls and the chat."""
     out: list[str] = []
+    home = lp.weather.home()
+    if home:
+        weather = lp.weather.line(now)
+        out.append(f"They live in {home}." + (f" The weather in {weather}" if weather else ""))
     running = lp.focus.active()
     if running:
         mins = lp.focus.session_minutes(running, now)
