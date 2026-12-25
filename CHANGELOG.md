@@ -25,6 +25,7 @@ with other AI agents.
 * Give a task to Claude, ChatGPT Codex, Antigravity, or any agent that speaks A2A, with `ask_agent`. A quick answer
   comes back at once; a longer one is told when it's in.
 * Google Calendar and Gmail can be connected from the Apps page, also on the phone, with no restart.
+* Apps from before 2025's version of the MCP standard connect too. An address that isn't an app's is said and not kept.
 
 **The phone app, 0.7.0** ([docs/android.md](docs/android.md))
 * Opens on the ring, with a few things that matter now and things to say.
@@ -53,6 +54,16 @@ with other AI agents.
 * Something that happens at its time, like a class, comes an hour and again ten minutes ahead.
 * "Don't disturb me until five": nothing of its own until then, reminders without a sound, only a call you asked for rings,
   and one message afterwards with what came in. The phone's own Do Not Disturb can go along with it.
+
+**Other people's words** ([how it works](docs/how-it-works.md#other-peoples-words))
+* Once it has read a page, an email or a message, it checks with you before it opens an address that isn't from you or a
+  search, and before it remembers, schedules or hands on something you didn't say. A page can't give the orders, even when
+  the model falls for it.
+* LifePilot's browser and page reader can't be led into your home network any more. A redirect or a web socket could.
+* Its browser asks before it sends a form, signs up or books, and shows everything that's filled in. It leaves pay and
+  order buttons to you.
+* Its browser follows links that open a new page, picks from dropdowns, keeps a page for each conversation, and gives up on
+  a page that hangs.
 
 **Getting in**
 * Devices signed in to your own Tailscale account, and a browser on the laptop itself, get in without the token.

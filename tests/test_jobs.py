@@ -121,7 +121,7 @@ def test_web_search_is_offered_with_a_searching_model_and_keeps_google_suggestio
 
 def test_reading_pages_refuses_your_own_network():
     for url in ("http://127.0.0.1:8080/v1/tasks", "http://localhost:5600", "http://192.168.1.1/",
-                "http://10.0.0.5", "http://100.101.102.103", "https://pc.tail40dec9.ts.net/chat", "file:///etc/passwd",
+                "http://10.0.0.5", "http://100.101.102.103", "https://pc.tail0123.ts.net/chat", "file:///etc/passwd",
                 "http://[::1]/", "http://169.254.169.254/latest/meta-data"):
         with pytest.raises(WebError):
             check_public(url)

@@ -24,6 +24,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from .chatmodels import ModelError
+from .trust import Trust
 
 if TYPE_CHECKING:  # pragma: no cover
     from .core import LifePilot
@@ -105,7 +106,8 @@ class Jobs:
         try:
             answer, meta = await asyncio.wait_for(
                 conv._loop(system, msgs, source=f"job:{jid}", utterance=job["instructions"], now=now,
-                           rounds=MAX_ROUNDS, stop=lambda: self.cancelled(jid)),
+                           trust=Trust(self.lp, [job["title"], job["instructions"]]), rounds=MAX_ROUNDS,
+                           stop=lambda: self.cancelled(jid)),
                 timeout=TIMEOUT_S)
         except (ModelError, asyncio.TimeoutError) as exc:
             why = str(exc) if isinstance(exc, ModelError) else f"it took longer than {TIMEOUT_S // 60} minutes"
@@ -124,7 +126,7 @@ class Jobs:
         text = f"✅ Done: {job['title']}.\n{answer if len(answer) < AUTO_SAVE_CHARS or not made else ''}".strip()
         if made:
             text += "\n" + "\n".join(f"📄 Saved: {m['title']} (Outputs on the chat page)" for m in made)
-        return self._notify(Notice("job", "chime", text, "the job you asked for"))
+        return self._notify(Notice("job", "chime", text, "the job you asked for", others=meta.get("others", False)))
 
     def cancelled(self, jid: int) -> bool:
         j = self.get(jid)
@@ -138,7 +140,7 @@ class Jobs:
     def tell(self, text: str, reason: str) -> None:
         """Send a message from any thread. `keep_working` picks it up and delivers it."""
         from .scheduler import Notice
-        self.outbox.put(self._notify(Notice("job", "chime", text, reason))[0])
+        self.outbox.put(self._notify(Notice("job", "chime", text, reason, others=True))[0])
 
     def told(self) -> list["Notice"]:
         """Messages other threads left to be delivered."""

@@ -22,9 +22,9 @@ you when it's done. Open outputs from `/chat` → Outputs (with Copy), or ask "s
   answers; the chat page shows them under the message. Gemini 3 models include 5,000 grounded
   searches a month free, then Google charges per search; LifePilot only searches when an answer needs
   current facts.
-* `read_webpage` fetches a public page as plain text. It refuses addresses on your own network
-  (this computer, your router, Tailscale devices), including after redirects, so a web page or an email
-  can't steer it into your network. Pages that need JavaScript come back thin.
+* `read_webpage` fetches a public page as plain text. Pages that need JavaScript come back thin.
+* Both it and the browser below reach the web only through [the gate](how-it-works.md#other-peoples-words), which
+  refuses everything on your own network: this computer, your router, other Tailscale devices.
 
 ## The laptop browser
 
@@ -34,9 +34,12 @@ jobs and the chat can drive LifePilot's own browser on the laptop: `browser_open
 numbered.
 
 * It's a separate, empty profile, signed in nowhere, so it can't act on your accounts.
-* Public addresses only, checked for every request the page makes, not just the first.
-* It won't type into password, card, OTP or PIN fields, downloads are off, and it never logs in, buys,
-  books or pays.
+* The chat, a talk and each job have a page of their own, so they don't click on each other's.
+* It won't type into password, card, OTP or PIN fields, and downloads are off.
+* What sends a form, signs up or books something needs your yes first. The question shows everything that's filled in.
+  A job has nobody to ask, so it leaves that and tells you where you can do it.
+* It doesn't press what pays, buys or orders. That's for you.
+* A page that hangs is closed after a minute or so.
 * On Windows it drives Microsoft Edge, which is already installed, so nothing is downloaded to C:.
   Set `LIFEPILOT_BROWSER` to `chrome` or `msedge` to choose, or empty for Playwright's own Chromium.
   It closes after five idle minutes.

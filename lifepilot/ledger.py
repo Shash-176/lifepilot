@@ -507,7 +507,8 @@ class Ledger:
                 keep = bool(lines or call and call["answered"])
             if keep:
                 self._message(ev, "assistant", "call", "\n".join([head, *lines]), source=f"call:{p['call']}",
-                              meta={"call": p["call"], "duration_s": p.get("duration_s")})
+                              meta={"call": p["call"], "duration_s": p.get("duration_s")}
+                              | ({"others": True} if p.get("others") else {}))
         elif t == "call.followed":
             x("UPDATE calls SET followed=? WHERE id=?", (p["how"], p["call"]))
         elif t == "call.rated":
@@ -517,7 +518,8 @@ class Ledger:
                           source=p.get("source"), meta=p.get("meta"))
         elif t == "notice.sent":
             self._message(ev, "assistant", "notice", p["text"], source=p.get("kind"),
-                          meta={k: p[k] for k in ("rung", "reason", "task_id") if p.get(k) is not None})
+                          meta={k: p[k] for k in ("rung", "reason", "task_id") if p.get(k) is not None}
+                          | ({"others": True} if p.get("others") else {}))
         elif t == "routine.created":
             x("INSERT INTO routines(id,name,action,text,at,days,every_min,win_start,win_end,once,builtin,created,"
               "next_run) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",

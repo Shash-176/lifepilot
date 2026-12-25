@@ -277,5 +277,5 @@ async def run_call(connection, lp: "LifePilot", calls: "CallManager", call_id: s
         finally:
             minder.cancel()
             talk.close()
-            calls.ended(call_id, transcript=talk.transcript())
+            calls.ended(call_id, transcript=talk.transcript(), others=talk.trust.reads > 0)
             log.info("%s ended", talk.source)

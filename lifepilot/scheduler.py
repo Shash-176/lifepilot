@@ -51,6 +51,7 @@ class Notice:
     id: int | None = None         # the notice.sent event
     keys: list[str] = field(default_factory=list)   # which of the phone's own alarms this is (reach.py)
     hushed: bool = False          # it would have made a sound, but you asked for quiet
+    others: bool = False          # it may quote what other people wrote (trust.py)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -105,12 +106,13 @@ class Scheduler:
             await deliver(notice)
         jobs, self._jobs = self._jobs, []
         for r in jobs:
-            text, _meta = await self.lp.conversation.task(r["text"], source=f"routine:{r['id']}",
+            text, meta = await self.lp.conversation.task(r["text"], source=f"routine:{r['id']}",
                                                           name=f"your routine “{r['name']}”", now=now)
             if text is None and not self.lp.conversation.has_model and r["builtin"] is None:
                 text = f"⏰ {r['text']}"          # without a model, your own check-in is a plain reminder
             if text:
-                for notice in self._send([Notice("routine", "banner", text, f"your routine “{r['name']}”")], now):
+                for notice in self._send([Notice("routine", "banner", text, f"your routine “{r['name']}”",
+                                                 others=meta.get("others", False))], now):
                     await deliver(notice)
 
     def due(self, now: datetime | None = None) -> list[Notice]:

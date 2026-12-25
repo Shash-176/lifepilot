@@ -103,6 +103,27 @@ for you and for the assistant, it is **do**, **ask** or **never**:
 * Standing rules: say "from now on you can mark things done without asking" on a call, or use
   `PUT /v1/rules`. `GET /v1/rules` shows the whole table.
 
+## Other people's words
+
+What you say is an instruction. What a web page, an email, a notification, an app or another agent says isn't. The models
+are told so, but a model can be fooled, so two parts don't depend on it:
+
+**The trust check** (`lifepilot/trust.py`). Each conversation keeps track of what you said in it, and of whether it has
+read anything other people wrote. Once it has, a few steps have to come from you. It opens addresses that you gave, that
+a search found or that it came across, but not one put together from anything else, which could carry something about you
+to whoever suggested it. The same goes for what it types into a page. What lasts or goes further needs to be what you
+said: memories, rules, routines, calls, what an app may do, and work for other agents or the background. Anything else
+it asks you about first, and shows you all of it. With nobody there to ask, it leaves the address alone, and the rest
+becomes an approval card.
+
+**The gate** (`lifepilot/gate.py`). LifePilot's browser and page reader don't go out by themselves. They go through a
+small proxy on the same computer that looks each name up, refuses whatever is on your own network (this computer, the
+router, your other Tailscale devices) and connects to exactly the address it checked. So no redirect, picture, script or
+web socket on a page leads into your home.
+
+An app is read by a helper that has only that app's tools ([connections](connections.md#what-it-may-do-there)), so text in
+it can't reach the rest of LifePilot.
+
 ## The API
 
 All `/v1` routes need `Authorization: Bearer <LIFEPILOT_API_TOKEN>`. Interactive docs at `/docs`.

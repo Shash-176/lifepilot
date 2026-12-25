@@ -146,7 +146,9 @@ class CallManager:
         self._require(call_id, "ringing")
         self.lp.ledger.record("call.declined", "user", {"call": call_id}, ts=now or self.lp.now())
 
-    def ended(self, call_id: str, *, transcript: list[dict] | None = None, now: datetime | None = None) -> None:
+    def ended(self, call_id: str, *, transcript: list[dict] | None = None, others: bool = False,
+              now: datetime | None = None) -> None:
+        """A talk is over. `others`: it read something that other people wrote (trust.py)."""
         c = self._require(call_id)
         if c["status"] == "ended":
             return
@@ -154,7 +156,7 @@ class CallManager:
         start = datetime.fromisoformat(c["answered"]) if c["answered"] else now
         self.lp.ledger.record("call.ended", "concierge", {
             "call": call_id, "duration_s": max(0, int((now - start).total_seconds())),
-            "transcript": transcript or []}, ts=now)
+            "transcript": transcript or []} | ({"others": True} if others else {}), ts=now)
 
     def rate(self, call_id: str, worth_it: bool, now: datetime | None = None) -> None:
         self._require(call_id)

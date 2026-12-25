@@ -21,9 +21,9 @@ LifePilot never sees your password. The page opens in the browser you use, so yo
 
 WhatsApp, SMS, music, maps, alarms and calls need no connecting: [the phone app](talking.md#on-your-phone) does those.
 
-**Something else?** Anything with an MCP server can be connected. On the Apps page, search the public MCP registry, or
-paste the address the app's own instructions give. The results show who published each one. Only connect what you trust:
-an app you connect is told what you ask of it.
+**Something else?** Anything with an MCP server can be connected, older ones too. On the Apps page, search the public MCP
+registry, or paste the address the app's own instructions give. The results show who published each one. Only connect
+what you trust: an app you connect is told what you ask of it. An address that turns out not to be an app's isn't kept.
 
 ## What it may do there
 
@@ -59,8 +59,8 @@ where the files it makes stay.
 
 A quick answer comes back while you're talking. Otherwise LifePilot says it's on it and tells you when it's done, in
 the talk if you're still in one, or as a message. Up to three can work at once, for up to 15 minutes each. Ask the same
-agent again within 12 hours and it carries on where you left off; say "start fresh" if you don't want that. "Stop what
-Claude is doing" stops it.
+agent again within 12 hours and it carries on where you left off, also when it had a question for you; say "start fresh"
+if you don't want that. "Stop what Claude is doing" stops it.
 
 **On Windows** the LifePilot server runs in the background, even before you sign in to Windows. The agent programs have
 to be installed and signed in for the same Windows user.

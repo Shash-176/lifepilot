@@ -11,11 +11,13 @@ from ..agents.money import rupees
 from ..calls import YOU_STARTED
 from ..commands import CommandError
 from ..quiet import when
+from ..trust import Trust
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..core import LifePilot
 
 ANYTHING_ELSE = "anything_else"      # the talk's way to every command that isn't one of its own tools
+RECENT = 8                           # entries of the conversation a talk starts with
 
 PERSONA = """You are LifePilot, {name}'s personal assistant, and you are talking with them out loud.
 You're the aide who runs their day: calm, quick, warm and capable, with a light, dry wit that never gets in the way.
@@ -77,7 +79,7 @@ def briefing(lp: "LifePilot", *, reason: str, said: str = "", now: datetime | No
         when = datetime.fromisoformat(idea["created"]).strftime("%d %b")
         lines.append(f"If it fits naturally (not otherwise), you could bring up their idea from {when}: "
                      f"“{idea['verbatim'][:200]}”. If they like it, call capture_idea with their new words.")
-    recent = recent_thread(lp, limit=8)
+    recent = recent_thread(lp)
     if recent:
         lines.append("Your latest messages with them (same thread as the chat), oldest first:")
         lines += recent
@@ -144,7 +146,7 @@ def situation(lp: "LifePilot", now: datetime) -> list[str]:
     return out
 
 
-def recent_thread(lp: "LifePilot", *, limit: int = 8, chars: int = 300) -> list[str]:
+def recent_thread(lp: "LifePilot", *, limit: int = RECENT, chars: int = 300) -> list[str]:
     """The last few entries of the conversation, one short line each."""
     rows = lp.ledger.query("SELECT ts, role, kind, text FROM messages WHERE channel='main' ORDER BY id DESC LIMIT ?",
                            limit)
@@ -157,10 +159,11 @@ def recent_thread(lp: "LifePilot", *, limit: int = 8, chars: int = 300) -> list[
 
 
 def run_tool(lp: "LifePilot", name: str, args: dict[str, Any] | None, *, call_id: str,
-             utterance: str | None = None) -> dict[str, Any]:
+             utterance: str | None = None, trust: Trust | None = None) -> dict[str, Any]:
     """Run one agent command on the concierge's behalf. Errors come back as words the model can say."""
     try:
-        res = lp.commands.run(name, args or {}, actor="concierge", source=f"call:{call_id}", utterance=utterance)
+        res = lp.commands.run(name, args or {}, actor="concierge", source=f"call:{call_id}", utterance=utterance,
+                              trust=trust)
     except CommandError as exc:
         return {"ok": False, "message": f"Couldn't do that: {exc}."}
     out = {"ok": res.ok, "message": res.message}

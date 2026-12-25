@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 from .chatmodels import ChatModel, ModelError, ToolCall, Turn, chat_model
 from .commands import CommandError
 from .phone import Phone
+from .trust import Trust, of_thread
 
 if TYPE_CHECKING:  # pragma: no cover
     from .core import LifePilot
@@ -215,13 +216,14 @@ class Conversation:
     async def _reply(self, text: str, *, channel: str, door: str, now: datetime | None) -> dict[str, Any]:
         now = now or self.lp.now()
         waiting = self._waiting_yes(channel)
-        history = self._history(channel)
+        history, trust = self._history(channel), of_thread(self.lp, channel=channel, limit=HISTORY)
+        trust.heard(text)
         mine = self.post("you", text, channel=channel, source=door, now=now)
         if self.model is None:
             answer, meta = self._without_model(text, door=door, now=now, cause=mine)
         else:
             try:
-                answer, meta = await self._with_model(text, history, waiting, door=door, now=now)
+                answer, meta = await self._with_model(text, history, waiting, door=door, now=now, trust=trust)
             except ModelError as exc:
                 log.warning("chat model failed: %s", exc)
                 answer, meta = self._without_model(text, door=door, now=now, cause=mine)
@@ -231,12 +233,13 @@ class Conversation:
         return {"messages": self.thread(channel=channel, after=mine - 1, limit=50)}
 
     def _tool(self, name: str, args: dict[str, Any], *, source: str, utterance: str, now: datetime,
-              may_confirm: set[str]) -> dict[str, Any]:
+              may_confirm: set[str], trust: Trust) -> dict[str, Any]:
         args = dict(args or {})
         if args.get("confirm") and name not in may_confirm:
             args["confirm"] = False          # a yes counts only right after the question
         try:
-            res = self.lp.commands.run(name, args, actor="assistant", source=source, utterance=utterance, now=now)
+            res = self.lp.commands.run(name, args, actor="assistant", source=source, utterance=utterance, now=now,
+                                       trust=trust)
         except CommandError as exc:
             return {"ok": False, "message": f"Couldn't do that: {exc}."}
         out: dict[str, Any] = {"ok": res.ok, "message": res.message}
@@ -247,16 +250,16 @@ class Conversation:
         return out
 
     async def _with_model(self, text: str, history: list[dict[str, Any]], waiting: list[dict[str, Any]], *,
-                          door: str, now: datetime) -> tuple[str, dict[str, Any]]:
+                          door: str, now: datetime, trust: Trust) -> tuple[str, dict[str, Any]]:
         return await self._loop(self.system(now), _with_user(history, text), source=f"chat:{door}", utterance=text, now=now,
-                                yes_to=waiting if _yes(text) else [], just_yes=plain_yes(text))
+                                trust=trust, yes_to=waiting if _yes(text) else [], just_yes=plain_yes(text))
 
     async def _loop(self, system: str, msgs: list[dict[str, Any]], *, source: str, utterance: str,
-                    now: datetime, yes_to: list[dict[str, Any]] = (), just_yes: bool = False, rounds: int = MAX_ROUNDS,
-                    stop=None) -> tuple[str, dict[str, Any]]:
+                    now: datetime, trust: Trust, yes_to: list[dict[str, Any]] = (), just_yes: bool = False,
+                    rounds: int = MAX_ROUNDS, stop=None) -> tuple[str, dict[str, Any]]:
         """Ask the model, run the tools it picks, repeat until it answers in words (or MAX_ROUNDS). `yes_to`: the steps
         they've just said yes to. If that's all they said, those run first, exactly as asked; otherwise the model may
-        run them with what they added."""
+        run them with what they added. `trust`: what this conversation has heard from them and read from others."""
         model = self.model
         assert model is not None
         tools = self.lp.commands.schemas(source)
@@ -271,11 +274,12 @@ class Conversation:
         details: list[dict[str, str]] = []
         turn, trouble = Turn(""), ""
         may_confirm = {w["name"] for w in yes_to}
+        reads = trust.reads
 
         async def run(call: ToolCall) -> dict[str, Any]:
             spec = self.lp.commands.specs.get(call.name)
             one = functools.partial(self._tool, call.name, call.args, source=source, utterance=utterance, now=now,
-                                    may_confirm=may_confirm)
+                                    may_confirm=may_confirm, trust=trust)
             r = await asyncio.to_thread(one) if spec is not None and spec.waits else one()
             data = r.get("data") if isinstance(r.get("data"), dict) else {}
             if data.get("suggestions_html"):
@@ -338,6 +342,8 @@ class Conversation:
             meta["links"] = links[-4:]
         if details and asked:
             meta["details"] = details                       # exactly what a yes would send
+        if trust.reads > reads:
+            meta["others"] = True                           # it may quote what other people wrote (trust.py)
         return answer, meta
 
     async def task(self, instruction: str, *, source: str, name: str = "a scheduled job",
@@ -353,8 +359,11 @@ class Conversation:
                 "Do what it asks, using tools if needed. Then write the short message to send them. "
                 "If nothing is worth telling them, answer exactly NOTHING.")
             msgs = _with_user(self._history("main"), f"(Scheduled: {name}) {instruction}")
+            trust = of_thread(self.lp, limit=HISTORY)
+            trust.heard(instruction)
             try:
-                answer, meta = await self._loop(system, msgs, source=source, utterance=instruction, now=now)
+                answer, meta = await self._loop(system, msgs, source=source, utterance=instruction, now=now,
+                                                trust=trust)
             except ModelError as exc:
                 log.warning("%s failed: %s", name, exc)
                 return None, {"model_error": str(exc)}
@@ -362,20 +371,20 @@ class Conversation:
                 return None, meta
             return answer, meta
 
-    async def errand(self, request: str, *, thread: list[dict[str, Any]], source: str, utterance: str,
+    async def errand(self, request: str, *, thread: list[dict[str, Any]], source: str, utterance: str, trust: Trust,
                      yes_to: list[dict[str, Any]] = (), now: datetime | None = None
                      ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
         """One request from a talk that needs the chat's full set of tools. `thread` holds the talk's earlier errands,
-        so “and the other one too” makes sense. Returns the answer to say, what happened, and the thread to pass next
-        time."""
+        so “and the other one too” makes sense, and `trust` is the talk's own. Returns the answer to say, what
+        happened, and the thread to pass next time."""
         now = now or self.lp.now()
         system = self.system(now) + (
             "\n\nRight now you are in the middle of a phone-style talk with them. Another part of you is speaking, and "
             "passes you this request. Do it with your tools, then answer in one to three short sentences that can be "
             "said out loud.")
         msgs = _with_user(thread, request)
-        answer, meta = await self._loop(system, msgs, source=source, utterance=utterance, now=now, yes_to=yes_to,
-                                        just_yes=True)
+        answer, meta = await self._loop(system, msgs, source=source, utterance=utterance, now=now, trust=trust,
+                                        yes_to=yes_to, just_yes=True)
         return answer, meta, [*msgs, {"role": "assistant", "text": answer}][-12:]
 
     # ------------------------------------------------------ without a model

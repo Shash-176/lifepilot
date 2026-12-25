@@ -30,7 +30,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
 from ..phone import Phone, did as phone_did
-from .brief import ANYTHING_ELSE, run_tool
+from ..trust import of_thread
+from .brief import ANYTHING_ELSE, RECENT, run_tool
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..core import LifePilot
@@ -123,6 +124,7 @@ class Talk:
         self.lp, self.call_id, self.source = lp, call_id, f"call:{call_id}"
         self._send, self._inject, self._now = send, inject, clock
         self.phone = Phone(can, send)
+        self.trust = of_thread(lp, limit=RECENT)   # what it has heard from you, and read from others
         self.turns: list[Turn] = []
         self.tools: list[str] = []                 # the tools the voice model picked, in order
         self.listening = False                     # the voice model can hear you
@@ -153,6 +155,7 @@ class Talk:
         if not text:
             return
         now = self._moved = self._now()
+        self.trust.heard(text)
         self._words.append((now, text))
         i = len(self.turns)                        # past an answer, or a change, that only just began
         while not typed and i and self._came_first(self.turns[i - 1], now):
@@ -238,6 +241,7 @@ class Talk:
         """Work news into the talk. False when there's no talk to put it in."""
         if self.leaving or not self.listening:
             return False
+        self.trust.told()
         self._inject(f"(News for them that just came in. Tell them in a sentence, when it fits: {text[:1500]})", True)
         return True
 
@@ -329,7 +333,7 @@ class Talk:
                 result = await self._anything_else(args, yes=ask is not None)
             else:
                 run = lambda: run_tool(self.lp, name, args | ({"confirm": True} if ask else {}),  # noqa: E731
-                                       call_id=self.call_id, utterance=self._utterance())
+                                       call_id=self.call_id, utterance=self._utterance(), trust=self.trust)
                 if spec is not None and (spec.slow or spec.needs):
                     result = await asyncio.to_thread(run)
                 else:
@@ -369,7 +373,7 @@ class Talk:
         try:
             answer, meta, self._errand = await conv.errand(
                 request, thread=self._errand, source=self.source, utterance=self._utterance() or request,
-                yes_to=self._errand_asks if yes else [])
+                trust=self.trust, yes_to=self._errand_asks if yes else [])
         except ModelError as exc:
             return {"ok": False, "message": f"{exc}, so I couldn't do that."}
         self._errand_asks = meta.get("waiting", [])
