@@ -314,6 +314,7 @@ def test_an_attempt_that_hangs_is_given_up(lp, monkeypatch):
 def test_a_line_that_stays_away(lp, monkeypatch, in_the_middle):
     monkeypatch.setattr(concierge, "START_S", 0.6)
     monkeypatch.setattr(concierge, "BACK_S", 0.6)
+    monkeypatch.setattr(concierge, "STEADY_S", 0)       # or a slow computer has used up its time before the line breaks
 
     async def go():
         async with FakeLive() as live:
