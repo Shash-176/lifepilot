@@ -1,0 +1,485 @@
+"""One live conversation by voice: what's been said, what may run, and what the screen shows.
+
+Knows nothing about any voice library, so all of it can be tested without one. `concierge.py` tells it what was heard
+and said and asks it to run the tools the model picks. It keeps three promises:
+
+* **A yes is yours.** A step that needs one runs only when LifePilot asked for it out loud in this talk and you
+  answered after that. What runs is what the question described, even if the model words it differently afterwards.
+* **It never freezes.** Commands run outside the event loop that carries the sound, and one that takes a while has the
+  talk carry on around it.
+* **The screen keeps up.** Everything goes to the page or app you're talking through as small messages:
+
+      state     listening | thinking | speaking | working, and in `what` what it's busy with
+      caption   who (you | me), that turn's words so far, and whether it's finished
+      card      something to look at: done, confirm (with a yes and no), links, text
+      do        something for the phone to do, with an id to answer with (phone.py)
+      bye       the talk is over, and why
+
+  and it takes `text` (typed instead of said), `answer` (a tap on a confirm card) and `did` (the phone's answer) back.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import re
+import secrets
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
+
+from ..phone import Phone, did as phone_did
+from .brief import ANYTHING_ELSE, run_tool
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ..core import LifePilot
+
+log = logging.getLogger(__name__)
+
+REPEAT_WINDOW_S = 5.0     # the voice model sometimes sends the same tool call twice, under a second apart
+HEAR_WAIT_S = 2.5         # what you said arrives as text a moment after the model acts on it
+LATE_S = 2.5              # words of yours arriving this soon after an answer began were said before it
+THINK_S = 10.0            # no answer after this long: the screen goes back to listening
+RESULT_CHARS = 5000       # the most of one answer the voice model gets
+CARD_CHARS = 1500
+
+# Commands answer in a sentence; these say what the wait is about, for the ones that take a moment.
+WORKING = {
+    "web_search": "Searching the web", "read_webpage": "Reading the page", "calendar_agenda": "Checking your calendar",
+    "find_free_time": "Checking your calendar", "add_event": "Adding it to your calendar",
+    "delete_event": "Changing your calendar", "check_inbox": "Checking your mail", "read_email": "Reading the mail",
+    "draft_email": "Writing the draft", "connect_app": "Finding the app", "list_apps": "Checking your apps",
+    ANYTHING_ELSE: "Working on it",
+}
+# What a list is called on the screen.
+TITLES = {"list_tasks": "Open tasks", "plan_today": "Today's plan", "morning_brief": "Today", "weekly_review": "Your week",
+          "calendar_agenda": "Calendar", "check_inbox": "Inbox", "read_email": "Mail", "list_routines": "Routines",
+          "list_jobs": "Jobs", "search_history": "From before", "list_apps": "Apps", ANYTHING_ELSE: "Here it is",
+          "read_notifications": "Notifications"}
+# Free wording that may differ between the question and the yes. What was asked about is what runs.
+_WORDING = frozenset("said reason title text request description label name what".split())
+
+_NO = frozenset("""no nope nah not don't dont stop wait cancel never nahi nahin nahii nai mat ruko ruk rehne rahne
+    chhodo chodo नहीं नही मत रुको रुक रहने छोड़ो छोड़""".split())
+_NO_PHRASES = ("hold on", "hang on", "leave it", "forget it")
+_YES = frozenset("""yes yeah yep yup yea sure ok okay haan haa han ji theek thik absolutely definitely correct right
+    हाँ हां जी ठीक""".split())
+_YES_PHRASES = ("go ahead", "do it", "send it", "go for it", "why not", "please do", "kar do", "bhej do", "कर दो", "भेज दो")
+
+
+def says_no(text: str) -> bool:
+    """Whether an answer is a clear no: a no with no yes after it."""
+    words = [w for w in re.split(r"[\s,.;:!?।…\"“”()\-–—]+", text.lower().replace("’", "'")) if w]
+
+    def last(singles: frozenset[str], phrases: tuple[str, ...], *, skip_negated: bool) -> int:
+        at = -1
+        for i, w in enumerate(words):
+            found = w in singles or any(words[i:i + len(p.split())] == p.split() for p in phrases)
+            if found and not (skip_negated and set(words[max(0, i - 2):i]) & {"don't", "dont", "not", "mat", "मत"}):
+                at = i
+        return at
+    no = last(_NO, _NO_PHRASES, skip_negated=False)
+    return no >= 0 and last(_YES, _YES_PHRASES, skip_negated=True) < no and "why not" not in " ".join(words)
+
+
+def _to_read(name: str, message: str, data: dict[str, Any]) -> str:
+    """An answer as lines to look at. Most already are; two commands answer in one breath and keep the list aside."""
+    if name == "list_tasks":
+        return "\n".join(f"{t['title']} · {t['reason']}" for t in data.get("tasks", [])[:12])
+    if name == "plan_today":
+        return "\n".join(f"{s['start'][11:16]} {s['title']}, {s['minutes']} min" for s in data.get("slots", [])
+                         if s["fits"])
+    return message.strip()
+
+
+@dataclass
+class Turn:
+    who: str                       # you | me | did (something changed)
+    text: str
+    began: float
+    last: float                    # when its latest words arrived
+    over: float | None = None      # when it ended
+
+
+@dataclass
+class Ask:
+    """A question waiting for your yes, and exactly what a yes runs."""
+    id: str
+    name: str
+    args: dict[str, Any]
+    at: float
+    strict: bool                   # reaches other people or can't be undone: your words have to have arrived
+    tapped: bool | None = None     # answered on the screen
+
+
+class Talk:
+    def __init__(self, lp: "LifePilot", call_id: str, *, can: Iterable[str] = (),
+                 send: Callable[[dict[str, Any]], None] = lambda message: None,
+                 inject: Callable[[str, bool], None] = lambda text, answer: None,
+                 clock: Callable[[], float] = time.monotonic):
+        """`send` puts a message on the screen and `inject` puts words in front of the voice model, to answer or just
+        to know. Both have to be safe to call from any thread."""
+        self.lp, self.call_id, self.source = lp, call_id, f"call:{call_id}"
+        self._send, self._inject, self._now = send, inject, clock
+        self.phone = Phone(can, send)
+        self.turns: list[Turn] = []
+        self.listening = False                     # the voice model can hear you
+        self._words: list[tuple[float, str]] = []  # what you said, with when it arrived
+        self._sound = float("-inf")                # when a voice was last heard on the microphone
+        self._speaking = self._waiting = False
+        self._busy: dict[object, str] = {}
+        self._moved = clock()
+        self._shown: tuple[str, str] | None = None
+        self._asks: dict[str, Ask] = {}
+        self._recent: dict[str, tuple[float, asyncio.Future]] = {}
+        self._order = asyncio.Lock()
+        self._over = False
+        self.leaving = False                       # it's saying goodbye
+        self._errand: list[dict[str, Any]] = []    # the thread of anything_else, so a follow-up makes sense
+        self._errand_asked: set[str] = set()
+
+    # ------------------------------------------------------------- what's said
+    def ready(self) -> None:
+        """The voice model is connected and listening."""
+        self.listening = True
+        self._moved = self._now()
+        self._show()
+
+    def heard(self, text: str, *, typed: bool = False) -> None:
+        """Some of what you said, as text. Speech can arrive a little after the answer to it has begun."""
+        text = text.strip()
+        if not text:
+            return
+        now = self._moved = self._now()
+        self._words.append((now, text))
+        i = len(self.turns)                        # past an answer, or a change, that only just began
+        while not typed and i and self.turns[i - 1].who != "you" and now - self.turns[i - 1].began < LATE_S and (
+                self.turns[i - 1].who == "did" or self.turns[i - 1].over is None):
+            i -= 1
+        late = i < len(self.turns)
+        before = self.turns[i - 1] if i else None
+        if before and before.who == "you" and (before.over is None or late and now - before.last < LATE_S):
+            turn = before
+            turn.text, turn.last = f"{turn.text} {text}", now
+        else:
+            turn = Turn("you", text, now, now, over=now if late else None)
+            self.turns.insert(i, turn)
+        if not late:
+            self._waiting = not self._speaking
+        self._caption(turn)
+        self._show()
+
+    def sound(self) -> None:
+        """Someone is speaking into the microphone, whether or not it becomes text."""
+        if not self._speaking:                     # or it could be LifePilot's own voice coming back
+            self._sound = self._moved = self._now()
+
+    def saying(self, text: str) -> None:
+        """The next words of LifePilot's answer."""
+        if not text:
+            return
+        now = self._moved = self._now()
+        last = self.turns[-1] if self.turns else None
+        if last and last.who == "me" and last.over is None:
+            last.text, last.last = last.text + text, now
+        else:
+            if last and last.over is None:
+                last.over = now
+                self._caption(last)
+            last = Turn("me", text.lstrip(), now, now)
+            self.turns.append(last)
+            self._waiting = not self._speaking     # its voice is a moment behind its words
+        self._caption(last)
+        self._show()
+
+    def said(self) -> None:
+        """LifePilot has no more words in this turn. Its voice may still be playing."""
+        last = next((t for t in reversed(self.turns) if t.who == "me"), None)
+        if last and last.over is None:
+            last.over = self._now()
+            self._caption(last)
+
+    def cut_off(self) -> None:
+        """You started talking over it."""
+        self.said()
+        self._waiting = False
+        self._show()
+
+    def speaking(self, on: bool) -> None:
+        """LifePilot's voice started or stopped playing."""
+        self._speaking, self._waiting = on, False
+        self._moved = self._now()
+        self._show()
+
+    def quiet_for(self) -> float:
+        """Seconds since anyone said anything. Zero while it's speaking or working on something."""
+        if self._busy or self._speaking:
+            self._moved = self._now()
+        quiet = self._now() - self._moved
+        if self._waiting and quiet > THINK_S:
+            self._waiting = False
+            self._show()
+        return quiet
+
+    def spoke(self) -> bool:
+        return any(t.who == "you" for t in self.turns)
+
+    def transcript(self) -> list[dict[str, str]]:
+        role = {"you": "user", "me": "assistant", "did": "did"}
+        return [{"role": role[t.who], "text": t.text.strip()} for t in self.turns if t.text.strip()]
+
+    def tell(self, text: str) -> bool:
+        """Work news into the talk. False when there's no talk to put it in."""
+        if self.leaving or not self.listening:
+            return False
+        self._inject(f"(News for them that just came in. Tell them in a sentence, when it fits: {text[:1500]})", True)
+        return True
+
+    def bye(self, why: str, text: str = "") -> None:
+        """This is the end, and why: done | quiet | trouble. The line closes once a last word has been spoken."""
+        if not self.leaving:
+            self.leaving = True
+            self._send({"type": "bye", "why": why, "text": text})
+
+    def close(self) -> None:
+        self._over = self.leaving = True
+        self.phone.gone()
+
+    # ------------------------------------------------------------- the screen
+    def from_screen(self, message: Any) -> None:
+        """A message from the page or app you're talking through. Anything unexpected is ignored."""
+        if not isinstance(message, dict):
+            return
+        kind = message.get("type")
+        if kind == "text" and isinstance(message.get("text"), str) and message["text"].strip():
+            self._typed(message["text"].strip()[:2000])
+        elif kind == "answer" and message.get("id") in self._asks:
+            ask = self._asks[message["id"]]
+            ask.tapped = message.get("yes") is True
+            self._typed("Yes, go ahead." if ask.tapped else "No, leave it.")
+        elif kind == "did" and isinstance(message.get("id"), str):
+            data = message.get("data")
+            self.phone.did(message["id"], ok=message.get("ok") is True, message=str(message.get("message") or ""),
+                           data=data if isinstance(data, dict) else None)
+
+    def _typed(self, text: str) -> None:
+        self.heard(text, typed=True)
+        self._inject(text, True)
+
+    def _caption(self, turn: Turn) -> None:
+        self._send({"type": "caption", "who": turn.who, "text": turn.text.strip(), "done": turn.over is not None})
+
+    def _show(self) -> None:
+        if not self.listening or self._over:
+            return
+        state = ("speaking" if self._speaking else "working" if any(self._busy.values()) else
+                 "thinking" if self._waiting or self._busy else "listening")
+        what = next((w for w in reversed(list(self._busy.values())) if w), "")
+        if (state, what) != self._shown:
+            self._shown = (state, what)
+            self._send({"type": "state", "state": state, "what": what})
+
+    def card(self, kind: str, text: str = "", **more: Any) -> None:
+        self._send({"type": "card", "kind": kind, "text": text[:CARD_CHARS], **{k: v for k, v in more.items() if v}})
+
+    @contextlib.contextmanager
+    def _working(self, what: str) -> Iterator[None]:
+        key = object()
+        self._busy[key] = what
+        self._show()
+        try:
+            yield
+        finally:
+            del self._busy[key]
+            self._moved = self._now()
+            self._show()
+
+    # ------------------------------------------------------------- tools
+    async def use(self, name: str, args: dict[str, Any] | None) -> dict[str, Any]:
+        """Run a tool the voice model picked, and return what it gets to hear. The same call again within a few
+        seconds is the model repeating itself, and gets the same answer."""
+        args = {k: v for k, v in dict(args or {}).items() if v is not None}
+        key = json.dumps([name, args], sort_keys=True, default=str)
+        at, running = self._recent.get(key, (float("-inf"), None))
+        if running is not None and (not running.done() or self._now() - at < REPEAT_WINDOW_S):
+            log.info("%s: ignored a repeated %s", self.source, name)
+        else:
+            running = asyncio.ensure_future(self._use(name, args))
+            running.add_done_callback(lambda done: self._recent.update({key: (self._now(), done)}))
+            self._recent[key] = (self._now(), running)
+        return await asyncio.shield(running)
+
+    async def _use(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        spec = self.lp.commands.specs.get(name)
+        ask = self._asked(name, args) if args.pop("confirm", False) else None
+        if ask is not None:
+            why_not = await self._why_not(ask)
+            if why_not:
+                return {"ok": False, "message": why_not}
+            args = dict(ask.args)
+        with self._working(self._what(name, args)):
+            if name == ANYTHING_ELSE:
+                result = await self._anything_else(args, yes=ask is not None)
+            else:
+                run = lambda: run_tool(self.lp, name, args | ({"confirm": True} if ask else {}),  # noqa: E731
+                                       call_id=self.call_id, utterance=self._utterance())
+                if spec is not None and (spec.slow or spec.needs):
+                    result = await asyncio.to_thread(run)
+                else:
+                    async with self._order:              # quick ones, in the order they were asked for
+                        result = await asyncio.to_thread(run)
+        if ask is not None:
+            self._answered(ask)
+        return self._shown_result(name, args, result)
+
+    def finished_anyway(self, name: str, work: asyncio.Future) -> None:
+        """You cut in while a tool ran, so the model never heard how it went. Let it know, without an answer."""
+        if self._over or work.cancelled() or work.exception() is not None:
+            return
+        self._inject(f"({name} finished after all: {work.result()['message'][:1000]})", False)
+
+    def _what(self, name: str, args: dict[str, Any]) -> str:
+        """What the screen says while it runs. Empty for the quick ones, which only look like thinking."""
+        if name in ("use_app", "ask_agent"):
+            given = str(args.get("app") or args.get("agent") or "")
+            conn = self.lp.connections.find(given, "app" if name == "use_app" else "agent")
+            called = conn["name"] if conn else given
+            return f"Working in {called}" if name == "use_app" else f"Asking {called}"
+        return WORKING.get(name, "")
+
+    def _utterance(self) -> str | None:
+        last = next((t for t in reversed(self.turns) if t.who == "you"), None)
+        return last.text if last else None
+
+    async def _anything_else(self, args: dict[str, Any], *, yes: bool) -> dict[str, Any]:
+        """A request the voice model has no tool for goes to the chat's model, which has them all."""
+        from ..chatmodels import ModelError
+        conv = self.lp.conversation
+        if conv.model is None:
+            return {"ok": False, "message": "That needs the chat model, which isn't set up."}
+        request = "Yes, go ahead." if yes else str(args.get("request") or "")
+        try:
+            answer, meta, self._errand = await conv.errand(
+                request, thread=self._errand, source=self.source, utterance=self._utterance() or request,
+                may_confirm=self._errand_asked if yes else set())
+        except ModelError as exc:
+            return {"ok": False, "message": f"{exc}, so I couldn't do that."}
+        self._errand_asked = set(meta.get("asked", []))
+        for link in meta.get("links", []):
+            self.card("links", links=[link])
+        did = [t["message"] for t in meta.get("tools", []) if t["ok"] and not t.get("asked")
+               and self.lp.commands.specs[t["name"]].writes]
+        for text in did:
+            self._did(text)
+        return {"ok": True, "message": answer} | (
+            {"needs_confirmation": True, "data": {"details": meta.get("details", [])}} if self._errand_asked else {})
+
+    # ------------------------------------------------------------- asking first
+    def _asked(self, name: str, args: dict[str, Any]) -> Ask | None:
+        """The open question this yes belongs to: the same command about the same thing."""
+        def about(a: dict[str, Any]) -> dict[str, Any]:
+            return {k: str(v).strip().lower() for k, v in a.items() if k != "confirm" and k not in _WORDING}
+        mine = [a for a in self._asks.values() if a.name == name and about(a.args) == about(args)]
+        return next((a for a in mine if a.args == args), mine[-1] if mine else None)
+
+    def _ask(self, name: str, args: dict[str, Any], question: str, details: list[dict[str, str]]) -> None:
+        spec = self.lp.commands.specs.get(name)
+        for old in [a for a in self._asks.values() if a.name == name and a.args == args]:
+            self._answered(old)
+        ask = Ask(secrets.token_urlsafe(6), name, dict(args), self._now(),
+                  strict=spec is None or spec.destructive or spec.own_yes)
+        self._asks[ask.id] = ask
+        self.card("confirm", question, id=ask.id, details=details)
+
+    def _answered(self, ask: Ask) -> None:
+        if self._asks.pop(ask.id, None) is not None:
+            self.card("answered", id=ask.id)
+
+    async def _why_not(self, ask: Ask) -> str | None:
+        """Why a step can't go ahead yet, or None when you've said yes to it."""
+        until = self._now() + HEAR_WAIT_S
+        while ask.tapped is None:
+            question = next((t for t in self.turns if t.who == "me" and t.last > ask.at), None)
+            if question is None:
+                return "Ask them that question first, then wait for their answer."
+            waited = self._now() >= until
+            asked = question.over if question.over is not None else question.last if waited else float("inf")
+            answer = " ".join(text for at, text in self._words if at > asked)
+            if answer and says_no(answer):
+                self._answered(ask)
+                return f"They said “{answer}”. That isn't a yes, so leave it."
+            if answer or (waited and not ask.strict and self._sound > asked):
+                return None                        # the second: they did answer, only the text of it is missing
+            if waited:
+                return "I didn't catch a yes. Ask them once more, or have them tap Yes on the screen."
+            await asyncio.sleep(0.1)
+        if ask.tapped:
+            return None
+        self._answered(ask)
+        return "They tapped No, so leave it."
+
+    # ------------------------------------------------------------- results
+    def _did(self, text: str, *, card: bool = True) -> None:
+        """Something changed: a line in the transcript and, unless the phone shows it already, on the screen."""
+        now = self._now()
+        line = text.strip().split("\n")[0][:300]
+        if self.turns and self.turns[-1].over is None:
+            self.turns[-1].over = now
+            self._caption(self.turns[-1])
+        self.turns.append(Turn("did", line, now, now, over=now))
+        if card:
+            self.card("done", line)
+
+    def _shown_result(self, name: str, args: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+        """Put what's worth seeing on the screen, and return the part the voice model needs."""
+        spec = self.lp.commands.specs.get(name)
+        data = dict(result.get("data") or {})
+        details, link = data.pop("details", []), data.pop("link", None)
+        html, sources = data.pop("suggestions_html", ""), data.get("sources")
+        message = result["message"]
+        if result.get("needs_confirmation") and "approval_id" not in data:
+            self._ask(name, args, message, details)
+        elif link:
+            self.card("links", message, links=[link])
+        elif sources is not None:
+            self.card("links", links=[{"label": s["title"], "url": s["url"]} for s in sources[:5]], html=html)
+        elif result["ok"] and spec is not None and spec.needs == "phone" and spec.writes:
+            self._did(phone_did(name, args), card=not data.pop("shown", False))
+        elif result["ok"] and spec is not None and spec.writes and name not in ("use_app", "ask_agent"):
+            self._did(message)
+        elif data.get("did"):
+            for step in data["did"]:
+                self._did(step)
+        elif result["ok"] and "\n" in (text := _to_read(name, message, data)):
+            self.card("text", text, title=TITLES.get(name) or self._what(name, args).split(" ", 1)[-1])
+        if data.get("approvals"):
+            self.card("note", "Waiting for your yes in the chat.")
+        out = {"ok": result["ok"], "message": message[:RESULT_CHARS]}
+        if result.get("needs_confirmation"):
+            out["needs_confirmation"] = True
+        room = RESULT_CHARS - len(out["message"])
+        if data and len(json.dumps(data, default=str)) <= room:
+            out["data"] = data
+        return out
+
+
+class Talks:
+    """The talks going on right now, so news can be told in one instead of ringing you."""
+
+    def __init__(self) -> None:
+        self._on: list[Talk] = []
+
+    @contextlib.contextmanager
+    def on(self, talk: Talk) -> Iterator[None]:
+        self._on.append(talk)
+        try:
+            yield
+        finally:
+            self._on.remove(talk)
+
+    def __bool__(self) -> bool:
+        return any(not t.leaving for t in self._on)
+
+    def tell(self, text: str) -> bool:
+        return any([t.tell(text) for t in self._on])

@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 CALL_RUNGS = {"call-style ring", "real call"}   # rungs that become a call
 CALL_KINDS = {"followup"}                       # notices you asked for: always a call when a phone is set up
 RING_TIMEOUT = timedelta(seconds=60)
+YOU_STARTED = "you called"              # the reason of a talk you started, when you gave no other
 WEB_LISTEN_S = 120     # a chat or call page that polled this recently counts as a phone that can ring
 
 
@@ -54,7 +55,9 @@ class Pusher(Protocol):
 
 class CallManager:
     def __init__(self, lp: "LifePilot"):
+        from .voice.talk import Talks
         self.lp = lp
+        self.talks = Talks()     # the ones going on right now
         self._web_seen = 0.0     # when a browser tab last asked for ringing calls (it rings when one is open)
 
     def web_poll(self) -> None:
@@ -139,8 +142,10 @@ class CallManager:
         return out
 
     def pending(self, now: datetime | None = None) -> list[dict]:
+        """Rings waiting for you. A talk you started is never one of them."""
         self.expire(now)
-        rows = self.lp.ledger.query("SELECT * FROM calls WHERE status='ringing' ORDER BY offered")
+        rows = self.lp.ledger.query("SELECT * FROM calls WHERE status='ringing' AND direction='outgoing' "
+                                    "ORDER BY offered")
         return [dict(r) for r in rows]
 
     def stats(self, since: str) -> dict:
@@ -161,7 +166,7 @@ class CallNotifier:
         self.calls, self.pusher = calls, pusher
 
     async def deliver(self, notice: Notice) -> None:
-        if not self.calls.wants_call(notice):
+        if not self.calls.wants_call(notice) or self.calls.talks:    # you're talking already: it's told there
             return
         targets = self.calls.push_targets() if self.pusher is not None else []
         if not targets and not self.calls.web_listening():

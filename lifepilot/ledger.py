@@ -261,7 +261,7 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 """
 
-PROJECTION_VERSION = 11  # bump when _apply changes; old views are rebuilt from the ledger
+PROJECTION_VERSION = 12  # bump when _apply changes; old views are rebuilt from the ledger
 # A changed table rebuilds by itself, so two branches can't both claim the same version number.
 PROJECTION_STAMP = f"{PROJECTION_VERSION}.{zlib.crc32(PROJECTIONS.encode()):08x}"
 
@@ -487,12 +487,19 @@ class Ledger:
             x("UPDATE calls SET status='ended', ended=?, duration_s=? WHERE id=?",
               (ev.ts, p.get("duration_s"), p["call"]))
             call = x("SELECT reason, answered FROM calls WHERE id=?", (p["call"],)).fetchone()
-            lines = [f"{'You' if m.get('role') == 'user' else 'LifePilot'}: {m.get('text', '')}"
-                     for m in p.get("transcript") or [] if m.get("text")]
-            if lines or (call and call["answered"]):
-                mins = round((p.get("duration_s") or 0) / 60)
-                head = f"📞 Call, {mins} min" + (f": {call['reason']}" if call and call["reason"] else "")
-                self._message(ev, "assistant", "call", "\n".join([head] + lines), source=f"call:{p['call']}",
+            said = [m for m in p.get("transcript") or [] if m.get("text")]
+            who = {"user": "You: ", "did": "✓ "}
+            lines = [f"{who.get(m.get('role'), 'LifePilot: ')}{m['text']}" for m in said]
+            secs = p.get("duration_s") or 0
+            length = f"{round(secs / 60)} min" if secs >= 60 else "under a minute"
+            if call and call["reason"] == "you called":     # a talk you started: only worth keeping if it had words
+                head = f"🎙 Talk, {length}"
+                keep = any(m.get("role") in ("user", "did") for m in said)
+            else:
+                head = f"📞 Call, {length}" + (f": {call['reason']}" if call and call["reason"] else "")
+                keep = bool(lines or call and call["answered"])
+            if keep:
+                self._message(ev, "assistant", "call", "\n".join([head, *lines]), source=f"call:{p['call']}",
                               meta={"call": p["call"], "duration_s": p.get("duration_s")})
         elif t == "call.rated":
             x("UPDATE calls SET rating=? WHERE id=?", (int(p["rating"]), p["call"]))

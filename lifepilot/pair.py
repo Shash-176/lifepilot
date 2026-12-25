@@ -1,9 +1,19 @@
-"""Pair a phone: show a QR code that opens the chat with your server token filled in.
+"""Letting your devices in.
+
+Every request needs your server token. You rarely have to type it: `lets_in` hands it to the devices that are plainly
+yours, which are
+
+* a browser on the computer LifePilot runs on, opened at http://localhost or http://127.0.0.1;
+* a device signed in to your own Tailscale account. Tailscale Serve puts the visitor's login on each request and
+  strips any copy a visitor adds. It only counts from this computer's own Tailscale, for the account the computer
+  itself is signed in to. Someone you share the computer with has another login, and still needs the token.
+
+`LIFEPILOT_TRUST_MY_DEVICES=false` turns that off. Any other browser can use a QR code:
 
     python -m lifepilot pair            # opens a page with the QR code, deletes it when you press Enter
     python -m lifepilot pair --ascii    # prints the QR code in the terminal instead
 
-The link is <server address>/chat#token=<token>. The part after # never leaves the phone: the
+The link is <server address>/talk#token=<token>. The part after # never leaves the phone: the
 browser reads it, saves the token, and removes it from the address bar. Anyone who scans the code
 gets your token, so show it only to your own phone.
 """
@@ -16,28 +26,69 @@ import time
 import webbrowser
 from html import escape
 from pathlib import Path
-from urllib.parse import quote
+from typing import Mapping
+from urllib.parse import quote, urlsplit
 
 from .config import Settings
+
+
+HERE = frozenset({"127.0.0.1", "::1", "localhost"})
+LOGIN_KEPT_S = 600
+_login: tuple[float, str] = (float("-inf"), "")
+
+
+def _tailscale() -> dict:
+    """What Tailscale says about this computer, or nothing when it isn't running."""
+    exe = shutil.which("tailscale")
+    if not exe:
+        return {}
+    try:
+        out = subprocess.run([exe, "status", "--json"], capture_output=True, text=True, timeout=10)
+        status = json.loads(out.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    return status if isinstance(status, dict) else {}
 
 
 def server_address(s: Settings) -> str:
     """LIFEPILOT_PUBLIC_URL, else this computer's Tailscale name, else localhost."""
     if s.public_url:
         return s.public_url
-    exe = shutil.which("tailscale")
-    if exe:
-        try:
-            out = subprocess.run([exe, "status", "--json"], capture_output=True, text=True, timeout=10)
-            name = (json.loads(out.stdout).get("Self") or {}).get("DNSName", "").rstrip(".")
-            if name:
-                return f"https://{name}"
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
-    return f"http://127.0.0.1:{s.port}"
+    name = str((_tailscale().get("Self") or {}).get("DNSName") or "").rstrip(".")
+    return f"https://{name}" if name else f"http://127.0.0.1:{s.port}"
 
 
-def link(s: Settings, page: str = "chat") -> str:
+def owner() -> str:
+    """The Tailscale login this computer is signed in with, or "" if there is none."""
+    global _login
+    if time.monotonic() - _login[0] > LOGIN_KEPT_S:
+        status = _tailscale()
+        user = (status.get("User") or {}).get(str((status.get("Self") or {}).get("UserID"))) or {}
+        _login = (time.monotonic(), str(user.get("LoginName") or "").lower())
+    return _login[1]
+
+
+def lets_in(s: Settings, client: str | None, headers: Mapping[str, str]) -> bool:
+    """Whether a request plainly comes from a device of yours, so it may have the token.
+
+    Only when the server listens to nothing but this computer, so that whatever arrives came through it. And only with
+    a header that a page on another website can't send.
+    """
+    if not s.trust_my_devices or s.host not in HERE or headers.get("x-lifepilot") != "pair":
+        return False
+    login = headers.get("tailscale-user-login", "").strip().lower()
+    if login:
+        return login == owner()
+    if any(h in headers for h in ("x-forwarded-for", "x-forwarded-host", "forwarded", "via")):
+        return False
+    try:
+        asked = urlsplit("//" + headers.get("host", "")).hostname
+    except ValueError:
+        return False
+    return client in HERE and asked in HERE       # the name too, so a website can't point its own name here
+
+
+def link(s: Settings, page: str = "talk") -> str:
     if not s.api_token:
         raise SystemExit("LIFEPILOT_API_TOKEN is empty. Set it in .env first (the Windows install script does).")
     return f"{server_address(s)}/{page}#token={quote(s.api_token, safe='')}"
@@ -64,10 +115,10 @@ def page(address: str, svg: str) -> str:
   p {{ color: color-mix(in srgb, CanvasText 70%, Canvas); }}
 </style></head><body>
 <h1>Pair your phone</h1>
-<p>Turn Tailscale on on your phone, then scan this with the phone's camera. The chat opens with your token
-already filled in.</p>
+<p>Turn Tailscale on on your phone, then scan this with the phone's camera. LifePilot opens, already
+let in.</p>
 <div class="qr">{svg}</div>
-<p>It opens {escape(address)}/chat</p>
+<p>It opens {escape(address)}/talk</p>
 <p>This code holds your server token. Show it only to your own phone, then close this page.</p>
 </body></html>"""
 
@@ -82,7 +133,7 @@ def run(s: Settings, args: list[str]) -> int:
         qr = qrcode.QRCode(border=2)
         qr.add_data(url)
         qr.print_ascii(invert=True)
-        print(f"Scan this with your phone. It opens {server_address(s)}/chat with your token filled in.")
+        print(f"Scan this with your phone. It opens {server_address(s)}/talk with your token filled in.")
         return 0
     path = Path(s.db_path).parent / "pair.html"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -91,7 +142,7 @@ def run(s: Settings, args: list[str]) -> int:
         webbrowser.open(path.resolve().as_uri())
         print("A page with the QR code is open in your browser. Scan it with your phone.")
         try:
-            input("Press Enter when your phone shows the chat, and I'll delete the page… ")
+            input("Press Enter when your phone shows LifePilot, and I'll delete the page… ")
         except EOFError:
             time.sleep(120)
     finally:

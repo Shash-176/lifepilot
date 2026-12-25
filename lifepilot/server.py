@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import functools
 import hmac
+import importlib.util
 import json
 import logging
 import secrets
@@ -26,16 +27,20 @@ from typing import Any
 
 from importlib import resources
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from . import __version__, pages
-from .calls import CallManager, CallNotifier, FcmPusher
+from .calls import YOU_STARTED, CallManager, CallNotifier, FcmPusher
 from .commands import CommandError
 from .config import Settings
 from .connections import AppError
 from .core import LifePilot, describe
+from .google_api import GoogleError
+from .home import home
+from .pair import lets_in
+from .phone import Phone
 from .metrics import baseline
 from . import uptime as uptime_mod
 from .scheduler import FanOut, LogNotifier, Notifier, Scheduler
@@ -72,6 +77,20 @@ class OfferIn(BaseModel):
     type: str
     pc_id: str | None = None
     restart_pc: bool | None = None
+    can: list[str] = Field(default_factory=list, max_length=40)    # what the device can do for you (phone.py)
+
+
+class TalkIn(OfferIn):
+    reason: str | None = Field(default=None, max_length=200)       # only when it isn't you starting to talk
+
+
+class DidIn(BaseModel):
+    """How something went on the phone."""
+    device: str = Field(min_length=8, max_length=100)
+    id: str = Field(max_length=40)
+    ok: bool
+    message: str = Field(default="", max_length=8000)
+    data: dict[str, Any] = Field(default_factory=dict)
 
 
 class IceIn(BaseModel):
@@ -121,6 +140,8 @@ class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     channel: str = Field(default="main", pattern="^[a-z]{1,20}$")
     door: str = Field(default="web", pattern="^[a-z0-9_-]{1,20}$")   # web, app, desktop…
+    device: str | None = Field(default=None, min_length=8, max_length=100)   # picks up its steps at /v1/phone/do
+    can: list[str] = Field(default_factory=list, max_length=40)              # what it can do for you (phone.py)
 
 
 class MemoryIn(BaseModel):
@@ -151,6 +172,12 @@ class KeyIn(BaseModel):
     key: str = Field(min_length=1, max_length=4000)
 
 
+class GoogleIn(BaseModel):
+    """Your own Google project's client, the first time; nothing after that."""
+    client_id: str = Field(default="", max_length=200)
+    client_secret: str = Field(default="", max_length=200)
+
+
 class CommandIn(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     utterance: str | None = Field(default=None, max_length=4000)  # the words that led to it
@@ -173,6 +200,12 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     calls = calls or CallManager(lp)
     live_calls: set[asyncio.Task] = set()
     webrtc: dict[str, Any] = {}
+    steps_for: dict[str, asyncio.Queue] = {}      # device -> steps it should do, picked up at /v1/phone/do
+    writing_from: dict[str, Phone] = {}           # device -> what it can do, while it waits for an answer
+
+    async def deliver(notice) -> None:
+        calls.talks.tell(notice.text)          # you're talking right now: hear it there too
+        await notifier.deliver(notice)
 
     uptime = UptimeLog(lp.s.db_path.parent / "uptime.log")
 
@@ -181,7 +214,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             try:
                 uptime.beat(lp.now())
                 for notice in await scheduler.tick():
-                    await notifier.deliver(notice)
+                    await deliver(notice)
                 calls.expire()
                 lp.commands.policy.expire()
                 if lp._browser is not None:
@@ -197,7 +230,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             try:
                 notices = lp.jobs.told() + await lp.jobs.work()
                 for notice in notices:
-                    await notifier.deliver(notice)
+                    await deliver(notice)
             except Exception:  # noqa: BLE001
                 log.exception("job runner failed")
                 notices = []
@@ -261,6 +294,14 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     async def health() -> dict:
         return {"ok": True, "version": __version__, "shadow_mode": lp.s.shadow_mode}
 
+    @app.post("/v1/pair")
+    async def pair(request: Request) -> dict:
+        """The token, for a device that's plainly yours (pair.py). Everyone else has to have it already."""
+        client = request.client.host if request.client else None
+        if not token or not await asyncio.to_thread(lets_in, lp.s, client, dict(request.headers)):
+            raise HTTPException(status_code=403, detail="this device needs the token")
+        return {"token": token}
+
     @app.post("/v1/capture", dependencies=[Depends(auth)])
     async def capture(body: CaptureIn) -> dict:
         res = lp.capture(body.text, source=body.source)
@@ -283,7 +324,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         run = functools.partial(lp.commands.run, name, body.args, actor=body.actor, source=body.source,
                                 utterance=body.utterance)
         try:
-            res = await asyncio.to_thread(run) if spec.slow else run()
+            res = await asyncio.to_thread(run) if spec.waits else run()
         except CommandError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return res.as_dict()
@@ -409,7 +450,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     async def start_call(body: StartIn | None = None) -> dict:
         """You start a call (the app's talk button, or a backup alarm you answered): returns a call id."""
         body = body or StartIn()
-        offer = calls.offer(body.reason or "you called", text=body.about or "", direction="incoming")
+        offer = calls.offer(body.reason or YOU_STARTED, text=body.about or "", direction="incoming")
         return {"call_id": offer.call_id}
 
     @app.get("/v1/followups", dependencies=[Depends(auth)])
@@ -460,28 +501,58 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
                 ice_servers=[IceServer(urls=u) for u in lp.s.ice_servers])
         return webrtc["handler"]
 
-    @app.post("/v1/calls/{call_id}/webrtc", dependencies=[Depends(auth)])
-    async def call_offer(call_id: str, body: OfferIn) -> dict:
-        """Answer a call: the app sends its WebRTC offer, the concierge joins and starts talking."""
-        c = call_or_404(call_id)
-        if c["status"] in ("ended", "declined"):
-            raise HTTPException(status_code=409, detail=f"call is {c['status']}")
-        if not lp.s.google_api_key:
-            raise HTTPException(status_code=501, detail="set GOOGLE_API_KEY to enable voice calls")
+    async def join(call_id: str, body: OfferIn) -> dict:
+        """Take the device's WebRTC offer, and have the voice join on that line."""
         handler = webrtc_handler()
         from pipecat.transports.smallwebrtc.request_handler import SmallWebRTCRequest
 
         from .voice.concierge import run_call
 
         async def on_connection(connection) -> None:
-            t = asyncio.create_task(run_call(connection, lp, calls, call_id))
+            t = asyncio.create_task(run_call(connection, lp, calls, call_id, can=body.can))
             live_calls.add(t)
             t.add_done_callback(live_calls.discard)
 
-        answer = await handler.handle_web_request(
+        return await handler.handle_web_request(
             SmallWebRTCRequest(sdp=body.sdp, type=body.type, pc_id=body.pc_id, restart_pc=body.restart_pc),
             on_connection)
-        return answer
+
+    def voice_trouble() -> str | None:
+        """What voice still needs before it can work, or None."""
+        if not lp.s.google_api_key:
+            return "set GOOGLE_API_KEY to enable voice calls"
+        if importlib.util.find_spec("pipecat") is None:
+            return "voice calls need: pip install lifepilot[voice-agent]"
+        return None
+
+    @app.get("/v1/home", dependencies=[Depends(auth)])
+    async def home_screen() -> dict:
+        """What the talk page shows before you say anything, and whether voice is set up."""
+        return {**home(lp, lp.now()), "voice": voice_trouble() is None, "voice_needs": voice_trouble(),
+                "ice": lp.s.ice_servers}
+
+    @app.post("/v1/talk", dependencies=[Depends(auth)])
+    async def talk(body: TalkIn) -> dict:
+        """You start talking: one request, so the line is open as soon as possible."""
+        if trouble := voice_trouble():
+            raise HTTPException(status_code=501, detail=trouble)
+        offer = calls.offer(body.reason or YOU_STARTED, direction="incoming")
+        calls.answered(offer.call_id)
+        try:
+            return {"call_id": offer.call_id, **await join(offer.call_id, body)}
+        except Exception:
+            calls.ended(offer.call_id)
+            raise
+
+    @app.post("/v1/calls/{call_id}/webrtc", dependencies=[Depends(auth)])
+    async def call_offer(call_id: str, body: OfferIn) -> dict:
+        """Answer a call: the app sends its WebRTC offer, and LifePilot starts talking."""
+        c = call_or_404(call_id)
+        if c["status"] in ("ended", "declined"):
+            raise HTTPException(status_code=409, detail=f"call is {c['status']}")
+        if trouble := voice_trouble():
+            raise HTTPException(status_code=501, detail=trouble)
+        return await join(call_id, body)
 
     @app.patch("/v1/calls/{call_id}/webrtc", dependencies=[Depends(auth)])
     async def call_ice(call_id: str, body: IcePatchIn) -> dict:
@@ -491,11 +562,6 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             pc_id=body.pc_id, candidates=[IceCandidate(c.candidate, c.sdp_mid, c.sdp_mline_index)
                                           for c in body.candidates]))
         return {"ok": True}
-
-    @app.get("/call", response_class=HTMLResponse, include_in_schema=False)
-    async def call_page() -> str:
-        """A browser test phone: talk to the concierge before the Android app is installed."""
-        return resources.files("lifepilot.static").joinpath("call.html").read_text(encoding="utf-8")
 
     @app.get("/v1/rules", dependencies=[Depends(auth)])
     async def rules() -> list[dict]:
@@ -539,10 +605,46 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     # ------------------------------------------------------------ the conversation
     @app.post("/v1/chat", dependencies=[Depends(auth)])
     async def chat(body: ChatIn) -> dict:
-        """Say something to LifePilot. Returns the new thread entries: yours, then the answer."""
+        """Say something to LifePilot. Returns the new thread entries: yours, then the answer. A phone that says what
+        it `can` do picks up steps at /v1/phone/do while it waits."""
         if not body.text.strip():
             raise HTTPException(status_code=422, detail="say something")
-        return await lp.conversation.reply(body.text.strip(), channel=body.channel, door=body.door)
+        phone = None
+        if body.device and body.can:
+            loop, steps = asyncio.get_running_loop(), steps_of(body.device)
+            phone = Phone(body.can, lambda step: loop.call_soon_threadsafe(steps.put_nowait, step))
+            writing_from[body.device] = phone
+        try:
+            return await lp.conversation.reply(body.text.strip(), channel=body.channel, door=body.door, phone=phone)
+        finally:
+            if phone is not None and writing_from.get(body.device or "") is phone:
+                del writing_from[body.device or ""]
+
+    def steps_of(device: str) -> asyncio.Queue:
+        if device not in steps_for:
+            while len(steps_for) >= 20:                      # a phone's id changes only when it's reinstalled
+                del steps_for[next(iter(steps_for))]
+            steps_for[device] = asyncio.Queue()
+        return steps_for[device]
+
+    @app.get("/v1/phone/do", dependencies=[Depends(auth)])
+    async def phone_do(request: Request, device: str = Query(min_length=8, max_length=100),
+                       wait: float = 20) -> list[dict]:
+        """The next step for the phone you're writing from. Waits a while for one to come up."""
+        loop = asyncio.get_running_loop()
+        until = loop.time() + min(max(wait, 0), 30)
+        while True:
+            try:
+                return [await asyncio.wait_for(steps_of(device).get(), max(min(until - loop.time(), 1), 0))]
+            except asyncio.TimeoutError:              # looking again now and then, so a page that's gone takes no step
+                if loop.time() >= until or await request.is_disconnected():
+                    return []
+
+    @app.post("/v1/phone/did", dependencies=[Depends(auth)])
+    async def phone_did(body: DidIn) -> dict:
+        """How that step went."""
+        phone = writing_from.get(body.device)
+        return {"ok": phone is not None and phone.did(body.id, ok=body.ok, message=body.message, data=body.data)}
 
     @app.get("/v1/chat", dependencies=[Depends(auth)])
     async def chat_info() -> dict:
@@ -642,7 +744,9 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
                     extra["install"] = k.install
                 return {key: c[key] for key in ("id", "kind", "name", "about", "url", "sign_in", "mode", "enabled",
                                                 "source", "state", "detail")} | extra
-            return {"apps": [public(a) for a in apps], "agents": [public(a) for a in others],
+            google = lp.google
+            return {"google": {"state": "ready" if google.connected else "sign_in" if google.has_client else "setup"},
+                    "apps": [public(a) for a in apps], "agents": [public(a) for a in others],
                     "more": [{"id": a.id, "name": a.name, "about": a.about, "say": a.say[0], "sign_in": a.sign_in,
                               "note": a.note} for a in APPS if a.id not in have]}
         return await asyncio.to_thread(look)
@@ -718,21 +822,41 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     @app.get("/connect/{ticket}", response_class=HTMLResponse, include_in_schema=False)
     async def connect_page(ticket: str, request: Request) -> HTMLResponse:
         """Where a sign-in link leads: says what is about to happen, and links to the app's own sign-in page."""
-        conn = lp.connections.ticket_for(ticket)
-        if conn is None:
+        conn_id = lp.connections.ticket_for(ticket)
+        conn = lp.connections.get(conn_id) if conn_id and conn_id != "google" else None
+        if conn_id != "google" and conn is None:
             return pages.message("This link has run out", "Sign-in links work for ten minutes. Ask LifePilot for a new "
                                  "one, or open Apps.", status=410, back="/apps")
+        name = conn["name"] if conn else "Google"
         session = request.cookies.get(SIGN_IN_COOKIE) or secrets.token_urlsafe(24)
         base = str(request.base_url)
         try:
-            url = await asyncio.to_thread(lp.connections.begin_sign_in, conn, session=session, base=base)
-        except AppError as exc:
-            return pages.message(f"{conn['name']} can't be connected yet", f"{str(exc)[:1].upper()}{str(exc)[1:]}.",
+            url = await asyncio.to_thread(functools.partial(lp.connections.begin_sign_in, conn) if conn else
+                                          lp.google.begin_sign_in, session=session, base=base)
+        except (AppError, GoogleError) as exc:
+            return pages.message(f"{name} can't be connected yet", f"{str(exc)[:1].upper()}{str(exc)[1:]}.",
                                  status=502, back="/apps")
-        page = pages.sign_in(conn["name"], url)
+        page = pages.sign_in(name, url)
         page.set_cookie(SIGN_IN_COOKIE, session, max_age=1800, httponly=True, samesite="lax",
                         secure=base.startswith("https://"))
         return page
+
+    @app.post("/v1/google/signin", dependencies=[Depends(auth)])
+    async def google_sign_in(body: GoogleIn) -> dict:
+        """A link to sign in to Google Calendar and Gmail, saving your Google project's client first if it's given."""
+        try:
+            if body.client_id or body.client_secret:
+                lp.google.set_client(body.client_id, body.client_secret)
+            if not lp.google.has_client:
+                raise GoogleError("Google needs your client ID and secret first")
+        except GoogleError as exc:
+            raise conn_error(exc) from exc
+        return {"path": f"/connect/{lp.connections.ticket('google')}"}
+
+    @app.delete("/v1/google", dependencies=[Depends(auth)])
+    async def google_sign_out() -> dict:
+        lp.google.disconnect()
+        return {"ok": True}
 
     @app.get("/oauth/{issuer}/callback", response_class=HTMLResponse, include_in_schema=False)
     async def sign_in_done(issuer: str, request: Request) -> HTMLResponse:
@@ -741,6 +865,15 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         if not session:
             return pages.message("Something's missing", "This was started in a different browser. Start again from the "
                                  "Apps page, in the browser you want to sign in with.", status=400, back="/apps")
+        if issuer == "google":
+            try:
+                who = await asyncio.to_thread(lp.google.finish_sign_in, str(request.url), session=session)
+            except GoogleError as exc:
+                return pages.message("That didn't work", f"{exc}.", status=400, back="/apps")
+            lp.conversation.post("assistant", "Google Calendar and Gmail are connected. Try: “What's on tomorrow?”",
+                                 source="apps")
+            return pages.message("Google is connected", f"Signed in as {who}. You can close this page and go back to "
+                                 "LifePilot. Try: “What's on tomorrow?”")
         try:
             conn = await asyncio.to_thread(lp.connections.finish_sign_in, str(request.url), session=session)
         except AppError as exc:
@@ -753,20 +886,32 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         known = known_app(conn["id"])
         tip = f" Try: “{known.say[0]}”" if known else ""
         lp.conversation.post("assistant", f"{conn['name']} is connected.{tip}", source="apps")
-        return pages.message(f"{conn['name']} is connected", f"You can close this page and go back to LifePilot.{tip}",
-                             back="/chat")
+        return pages.message(f"{conn['name']} is connected", f"You can close this page and go back to LifePilot.{tip}")
 
-    @app.get("/apps", response_class=HTMLResponse, include_in_schema=False)
-    async def apps_page() -> str:
-        return resources.files("lifepilot.static").joinpath("apps.html").read_text(encoding="utf-8")
+    # ------------------------------------------------------------ pages
+    def page(name: str):
+        async def serve() -> HTMLResponse:
+            text = resources.files("lifepilot.static").joinpath(name).read_text(encoding="utf-8")
+            return HTMLResponse(text, headers=pages.PAGE_HEADERS)
+        return serve
 
-    @app.get("/money", response_class=HTMLResponse, include_in_schema=False)
-    async def money_page() -> str:
-        return resources.files("lifepilot.static").joinpath("money.html").read_text(encoding="utf-8")
+    # /call is where a ring leads; the talk page answers it.
+    for path, name in (("/talk", "talk.html"), ("/call", "talk.html"), ("/chat", "chat.html"), ("/apps", "apps.html"),
+                       ("/money", "money.html")):
+        app.get(path, response_class=HTMLResponse, include_in_schema=False)(page(name))
 
-    @app.get("/chat", response_class=HTMLResponse, include_in_schema=False)
-    async def chat_page() -> str:
-        return resources.files("lifepilot.static").joinpath("chat.html").read_text(encoding="utf-8")
+    @app.get("/", include_in_schema=False)
+    async def front() -> RedirectResponse:
+        return RedirectResponse("/talk")
+
+    @app.get("/static/{name}", include_in_schema=False)
+    async def asset(name: str) -> Response:
+        """The few files the pages share. Only the ones named here, whatever is asked for."""
+        kind = pages.ASSETS.get(name)
+        if kind is None:
+            raise HTTPException(status_code=404, detail="no such file")
+        return Response(resources.files("lifepilot.static").joinpath(name).read_bytes(), media_type=kind,
+                        headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"})
 
     @app.get("/v1/uptime", dependencies=[Depends(auth)])
     async def uptime_report(days: int = 7) -> dict:

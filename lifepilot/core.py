@@ -21,6 +21,7 @@ from .ledger import Ledger
 from .google_api import Google, brief_lines as google_brief_lines
 from .jobs import Jobs
 from .memory import Memory
+from .phone import Phones
 from .routines import Routines
 from .router import Item, route
 
@@ -57,6 +58,7 @@ class LifePilot:
         self.tether = Tether(self.ledger, self.focus, self.s)
         self.planner = Planner(self.focus, self.s)
         self.coach = Coach(self.ledger)
+        self.phones = Phones()                   # what the device you're talking through can do
         self.commands = Commands(self)
         self.conversation = Conversation(self)   # the model loads on first use
         self.routines = Routines(self)

@@ -132,6 +132,11 @@ class Policy:
         rows = self.lp.ledger.query("SELECT * FROM approvals WHERE status='pending' ORDER BY created")
         return [dict(r) | {"args": json.loads(r["args"])} for r in rows]
 
+    @staticmethod
+    def can_always(spec: "Spec | None") -> bool:
+        """Whether "from now on" is on offer. Never for what can't be undone, nor for one exact step in an app."""
+        return spec is not None and not spec.destructive and not spec.hidden
+
     def _why_expired(self, approval_id: int) -> str:
         row = self.lp.ledger.one("SELECT payload FROM events WHERE type='approval.resolved' AND "
                                  "json_extract(payload, '$.approval')=? ORDER BY id DESC LIMIT 1", approval_id)
@@ -158,7 +163,7 @@ class Policy:
             return Result(True, "Okay, I won't.")
         if answer == "always":
             spec = self.commands.specs[row["command"]]
-            if not spec.destructive:
+            if self.can_always(spec):
                 self.set_rule(row["command"], actor_class(row["actor"]), "do", actor="user",
                               cause=approval_id, now=now)
         return self.commands.execute(row["command"], json.loads(row["args"]), actor=row["actor"],

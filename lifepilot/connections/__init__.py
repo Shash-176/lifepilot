@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 from urllib.parse import urlsplit
 
+from .. import private
 from . import a2a, agents, catalogue
 from .helper import Helper
 from .desk import Desk
@@ -356,13 +357,7 @@ class Connections:
             keys.pop(conn_id, None)
             if key:
                 keys[conn_id] = re.sub(r"(?i)^bearer\s+", "", key.strip())
-            self.folder.mkdir(parents=True, exist_ok=True)
-            path = self.folder / "keys.json"
-            new = path.with_suffix(".new")
-            fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(keys, f)
-            os.replace(new, path)
+            private.keep(self.folder / "keys.json", json.dumps(keys))
         self._trouble.pop(conn_id, None)
         self.runtime.close(conn_id)
 
@@ -410,9 +405,10 @@ class Connections:
         self._tickets[ticket] = (conn_id, time.monotonic() + TICKET_S)
         return ticket
 
-    def ticket_for(self, ticket: str) -> dict[str, Any] | None:
+    def ticket_for(self, ticket: str) -> str | None:
+        """What a sign-in link is for, or None when it has run out."""
         conn_id, until = self._tickets.get(ticket, ("", 0.0))
-        return self.get(conn_id) if until > time.monotonic() else None
+        return conn_id if until > time.monotonic() else None
 
     def begin_sign_in(self, conn: Mapping[str, Any], *, session: str, base: str) -> str:
         """The app's own sign-in address. `base` is how the browser reached LifePilot, and where it comes back to."""

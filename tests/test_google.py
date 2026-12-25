@@ -11,7 +11,7 @@ import pytest
 from lifepilot.commands import CommandError
 from lifepilot.config import Settings
 from lifepilot.core import LifePilot
-from lifepilot.google_api import Google, _body_text
+from lifepilot.google_api import SCOPES, Google, _body_text
 from lifepilot.ledger import Ledger
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -85,7 +85,7 @@ def test_tools_are_offered_only_once_google_is_connected():
     lp = LifePilot(Settings(use_activitywatch=False), Ledger(":memory:"))
     names = {t["name"] for t in lp.commands.schemas()}
     assert "calendar_agenda" not in names and "draft_email" not in names and "add_task" in names
-    with pytest.raises(CommandError, match="google-connect"):
+    with pytest.raises(CommandError, match="aren't connected yet"):
         lp.commands.run("check_inbox", now=NOW)
 
 
@@ -152,3 +152,98 @@ def test_google_errors_become_words(lp):
 def test_html_mail_becomes_text():
     part = {"mimeType": "text/html", "body": {"data": b64("<style>x{}</style><div>One</div><div>Two &amp; three</div>")}}
     assert _body_text(part) == "One\n Two & three"
+
+
+# ------------------------------------------------------------- signing in from the Apps page
+@pytest.fixture
+def token_server(monkeypatch):
+    """A stand-in for the address where Google swaps a code for a sign-in."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from urllib.parse import parse_qs
+    got, answer = [], {"access_token": "at", "refresh_token": "rt", "expires_in": 3600, "token_type": "Bearer"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append({k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()).items()})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"scope": " ".join(SCOPES)} | answer).encode())
+
+        def log_message(self, *_):
+            pass
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("OAUTHLIB_INSECURE_TRANSPORT", "1")
+    server.url, server.got, server.answer = f"http://127.0.0.1:{server.server_port}/token", got, answer
+    yield server
+    server.shutdown()
+
+
+def test_connecting_google_from_the_apps_page(token_server, tmp_path, monkeypatch):
+    pytest.importorskip("google_auth_oauthlib")
+    from urllib.parse import parse_qs, urlsplit
+
+    from fastapi.testclient import TestClient
+
+    from lifepilot.server import build_api
+    monkeypatch.setattr(Google, "profile", lambda self: {"emailAddress": "asha@example.com"})
+    lp = LifePilot(Settings(use_activitywatch=False, shadow_mode=False, db_path=tmp_path / "x.db"), Ledger(":memory:"))
+    with TestClient(build_api(lp, token="s3cret", heartbeat_s=None), base_url="https://pc.example.ts.net") as client:
+        auth = {"Authorization": "Bearer s3cret"}
+        state = lambda: client.get("/v1/connections", headers=auth).json()["google"]["state"]  # noqa: E731
+        assert state() == "setup"
+        asked = lp.commands.run("connect_app", {"name": "my Google Calendar"})
+        assert not asked.ok and asked.data["link"]["path"] == "/apps#google"
+        for bad in ({}, {"client_id": "x", "client_secret": "GOCSPX-abcdefghij"},
+                    {"client_id": "1-a.apps.googleusercontent.com", "client_secret": "no"}):
+            assert client.post("/v1/google/signin", headers=auth, json=bad).status_code == 422
+        good = {"client_id": " 1-a.apps.googleusercontent.com ", "client_secret": "GOCSPX-abcdefghij"}
+        assert client.post("/v1/google/signin", json=good).status_code == 401
+        path = client.post("/v1/google/signin", headers=auth, json=good).json()["path"]
+        assert state() == "sign_in" and lp.google.client_file.stat().st_mode & 0o077 == 0
+        saved = json.loads(lp.google.client_file.read_text())
+        saved["web"]["token_uri"] = token_server.url
+        lp.google.client_file.write_text(json.dumps(saved))
+
+        def google_page():
+            page = client.get(path).text
+            url = page.split('href="')[1].split('"')[0].replace("&amp;", "&")
+            return {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}, url
+        q, url = google_page()
+        assert url.startswith("https://accounts.google.com/") and set(q["scope"].split()) == set(SCOPES)
+        assert q["redirect_uri"] == "https://pc.example.ts.net/oauth/google/callback" and q["access_type"] == "offline"
+
+        # another browser can't finish it, and saying no changes nothing
+        cookies = dict(client.cookies)
+        client.cookies.clear()
+        assert client.get(f"/oauth/google/callback?state={q['state']}&code=abc").status_code == 400
+        client.cookies.update(cookies)
+        q, _ = google_page()
+        r = client.get(f"/oauth/google/callback?state={q['state']}&error=access_denied")
+        assert "didn't allow it" in r.text.replace("&#x27;", "'") and not lp.google.connected
+
+        # a box left unticked is noticed
+        token_server.answer["scope"] = SCOPES[0]
+        q, _ = google_page()
+        assert "tick every box" in client.get(f"/oauth/google/callback?state={q['state']}&code=abc").text
+        del token_server.answer["scope"]
+
+        q, _ = google_page()
+        done = f"/oauth/google/callback?state={q['state']}&code=abc"
+        r = client.get(done)
+        assert r.status_code == 200 and "Signed in as asha@example.com" in r.text and state() == "ready"
+        assert token_server.got[-1]["code"] == "abc" and token_server.got[-1]["code_verifier"]
+        assert lp.google.token_file.stat().st_mode & 0o077 == 0
+        assert Google(lp.s).connected and "GOCSPX" not in client.get("/v1/connections", headers=auth).text
+        assert client.get(done).status_code == 400                                          # used up
+        assert "connected already" in lp.commands.run("connect_app", {"name": "gmail"}).message
+        assert "Google Calendar and Gmail are connected" in lp.conversation.thread()[-1]["text"]
+        assert client.delete("/v1/google", headers=auth).json() == {"ok": True} and state() == "sign_in"
+
+
+def test_apps_on_the_phone_need_no_connecting(lp):
+    for name in ("WhatsApp", "spotify", "YouTube Music", "my contacts"):
+        res = lp.commands.run("connect_app", {"name": name})
+        assert res.ok and "needs no connecting" in res.message

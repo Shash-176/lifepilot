@@ -9,6 +9,16 @@ from urllib.parse import urlsplit
 
 from fastapi.responses import HTMLResponse
 
+# The app's own pages: scripts and styles from this server only, and nobody else may put them in a frame.
+PAGE_HEADERS = {"Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' "
+                                           "'unsafe-inline'; img-src 'self' data: https:; media-src 'self' blob:; "
+                                           "frame-src 'self' data:; object-src 'none'; base-uri 'none'; "
+                                           "form-action 'self'; frame-ancestors 'none'",
+                "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
+ASSETS = {"app.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8",
+          "manifest.webmanifest": "application/manifest+json", "icon.svg": "image/svg+xml",
+          "icon-192.png": "image/png", "icon-512.png": "image/png"}
+
 _HEADERS = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
                                        "form-action 'none'; frame-ancestors 'none'",
             "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
@@ -29,7 +39,7 @@ def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
         f"<body><main><h1>{escape(title)}</h1>{body}</main></body></html>", status_code=status, headers=_HEADERS)
 
 
-def message(title: str, text: str, *, status: int = 200, back: str = "/chat") -> HTMLResponse:
+def message(title: str, text: str, *, status: int = 200, back: str = "/talk") -> HTMLResponse:
     where = {"/apps": "Open Apps"}.get(back, "Back to LifePilot")
     return _page(title, f'<p>{escape(text)}</p><a class="back" href="{escape(back, quote=True)}">{where}</a>', status)
 

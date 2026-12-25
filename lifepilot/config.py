@@ -83,6 +83,7 @@ class Settings:
 
     # Server (python -m lifepilot serve)
     api_token: str = ""                # bearer token every API client must send
+    trust_my_devices: bool = True      # let this computer and your own Tailscale devices in without the token (pair.py)
     host: str = "127.0.0.1"            # 0.0.0.0 inside Docker; keep it private (see docs/deploy.md)
     port: int = 8080
     public_url: str = ""               # how the phone reaches the server, e.g. https://pc.tailnet.ts.net
@@ -92,7 +93,8 @@ class Settings:
     google_api_key: str = ""           # Gemini Live, for the voice concierge
     voice_model: str = "models/gemini-live-1"
     voice_name: str = "Charon"
-    call_max_silence_s: int = 90       # hang up after this long with nobody speaking
+    call_max_silence_s: int = 90       # it called you: hang up after this long with nobody speaking
+    talk_max_silence_s: int = 45       # you started the talk: stop listening after this long
     browser_channel: str = "auto"      # the laptop browser: auto (Edge on Windows), msedge, chrome, or "" for Chromium
     google_client_file: str = ""       # OAuth client JSON for Calendar and Gmail; default data/google-client.json
     fcm_service_account: str = ""      # path to a Firebase service-account JSON, to ring the phone
@@ -137,6 +139,7 @@ class Settings:
         s.use_activitywatch = _bool(e("USE_ACTIVITYWATCH"), s.use_activitywatch)
         s.piper_model = e("PIPER_MODEL", s.piper_model)
         s.api_token = e("LIFEPILOT_API_TOKEN", s.api_token)
+        s.trust_my_devices = _bool(e("LIFEPILOT_TRUST_MY_DEVICES"), s.trust_my_devices)
         s.host = e("LIFEPILOT_HOST", s.host)
         s.port = int(e("LIFEPILOT_PORT", s.port))
         s.public_url = e("LIFEPILOT_PUBLIC_URL", s.public_url).rstrip("/")
@@ -145,6 +148,7 @@ class Settings:
         s.voice_model = e("LIFEPILOT_VOICE_MODEL", s.voice_model)
         s.voice_name = e("LIFEPILOT_VOICE", s.voice_name)
         s.call_max_silence_s = int(e("CALL_MAX_SILENCE_S", s.call_max_silence_s))
+        s.talk_max_silence_s = int(e("TALK_MAX_SILENCE_S", s.talk_max_silence_s))
         s.google_client_file = e("GOOGLE_CLIENT_FILE", s.google_client_file)
         s.browser_channel = e("LIFEPILOT_BROWSER", s.browser_channel)
         s.fcm_service_account = e("FCM_SERVICE_ACCOUNT", s.fcm_service_account)

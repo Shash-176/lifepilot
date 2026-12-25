@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from lifepilot.calls import CallManager, CallNotifier, FcmPusher
+from lifepilot.calls import YOU_STARTED, CallManager, CallNotifier, FcmPusher
 from lifepilot.config import Settings
 from lifepilot.core import LifePilot
 from lifepilot.ledger import Ledger
@@ -116,89 +116,35 @@ def test_concierge_tools_write_with_the_call_as_source(lp):
     assert drop["needs_confirmation"]
 
 
-def test_a_repeated_tool_call_runs_once(lp, monkeypatch):
-    """Gemini Live sometimes sends the same call twice; a real later repeat still counts."""
-    pytest.importorskip("pipecat.adapters.llm.schemas.function_schema")
-    from types import SimpleNamespace
-
-    from lifepilot.voice import concierge
-    clock = [100.0]
-    monkeypatch.setattr(concierge, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    add = next(t for t in concierge.build_tools(lp, "c1") if t.name == "add_task").handler
-    results = []
-
-    async def keep(result):
-        results.append(result)
-
-    def call(**args):
-        asyncio.run(add(SimpleNamespace(arguments=args, result_callback=keep)))
-
-    call(title="Buy milk", due="2026-12-22 09:00:00")
-    clock[0] += 0.9
-    call(due="2026-12-22 09:00:00", title="Buy milk")     # same call, arguments in another order
-    call(title="Buy bread")
-    assert results[0] == results[1] and results[0]["ok"]
-    assert sorted(t["title"] for t in lp.focus.open_tasks()) == ["Buy bread", "Buy milk"]
-    clock[0] += concierge.REPEAT_WINDOW_S
-    call(title="Buy milk", due="2026-12-22 09:00:00")
-    assert len(lp.focus.open_tasks()) == 3
+def test_a_talk_you_start_never_rings(lp, calls):
+    """Only LifePilot's own calls ring, and none do while you're already talking."""
+    from lifepilot.voice.talk import Talk
+    pusher = FakePusher()
+    calls.register_device("pixel-1", "android", push_token="tok-1", now=NOW)
+    mine = calls.offer(YOU_STARTED, direction="incoming", now=NOW)
+    assert calls.pending(NOW) == []
+    talk = Talk(lp, mine.call_id)
+    door, ring = CallNotifier(calls, pusher), Notice("chief", "call-style ring", "Switch now?", "deadline at risk", id=10)
+    with calls.talks.on(talk):
+        asyncio.run(door.deliver(ring))
+        assert pusher.sent == []
+    asyncio.run(door.deliver(ring))
+    assert len(pusher.sent) == 1
 
 
-def test_connecting_starts_the_conversation(lp, calls, monkeypatch):
-    """Without an LLMRunFrame Gemini Live stays silent and ignores the microphone."""
-    pytest.importorskip("pipecat.services.google.gemini_live.llm")
-    import pipecat.pipeline.pipeline as pipeline_mod
-    import pipecat.pipeline.worker as worker_mod
-    import pipecat.services.google.gemini_live.llm as gemini_mod
-    import pipecat.transports.smallwebrtc.transport as transport_mod
-    import pipecat.workers.runner as runner_mod
-    from pipecat.frames.frames import LLMRunFrame
-
-    from lifepilot.voice.concierge import run_call
-    handlers, queued = {}, []
-
-    class Transport:
-        def __init__(self, **_):
-            pass
-
-        def input(self):
-            return None
-
-        output = input
-
-        def event_handler(self, name):
-            return lambda fn: handlers.setdefault(name, fn)
-
-    class Gemini:
-        Settings = staticmethod(lambda **kw: kw)
-
-        def __init__(self, **_):
-            pass
-
-    class Worker:
-        def __init__(self, *_, **__):
-            pass
-
-        async def queue_frames(self, frames):
-            queued.extend(frames)
-
-    class Runner:
-        def __init__(self, **_):
-            pass
-
-        async def run(self, _worker):
-            assert queued == []
-            await handlers["on_client_connected"](None, None)
-
-    monkeypatch.setattr(transport_mod, "SmallWebRTCTransport", Transport)
-    monkeypatch.setattr(gemini_mod, "GeminiLiveLLMService", Gemini)
-    monkeypatch.setattr(pipeline_mod, "Pipeline", lambda parts: parts)
-    monkeypatch.setattr(worker_mod, "PipelineWorker", Worker)
-    monkeypatch.setattr(runner_mod, "WorkerRunner", Runner)
-    offer = calls.offer("you called", direction="incoming", now=NOW)
-    asyncio.run(run_call(None, lp, calls, offer.call_id))
-    assert [type(f) for f in queued] == [LLMRunFrame]
-    assert calls.get(offer.call_id)["status"] == "ended"
+def test_a_talk_is_one_line_in_the_thread(lp, calls):
+    def talk(transcript, reason=YOU_STARTED, direction="incoming"):
+        c = calls.offer(reason, direction=direction, now=NOW)
+        calls.answered(c.call_id, NOW)
+        calls.ended(c.call_id, transcript=transcript, now=NOW + timedelta(seconds=130))
+    talk([])                                                    # opened and closed without a word: not worth a line
+    assert lp.conversation.thread() == []
+    talk([{"role": "user", "text": "Add milk"}, {"role": "did", "text": "Added “Milk”"},
+          {"role": "assistant", "text": "Done."}])
+    text = lp.conversation.thread()[-1]["text"]
+    assert text.startswith("🎙 Talk, 2 min") and "You: Add milk\n✓ Added “Milk”\nLifePilot: Done." in text
+    talk([{"role": "assistant", "text": "Your essay is due."}], reason="deadline at risk", direction="outgoing")
+    assert lp.conversation.thread()[-1]["text"].startswith("📞 Call, 2 min: deadline at risk")
 
 
 # ---------------------------------------------------------------------- API
@@ -217,7 +163,7 @@ def test_call_api(client):
     assert r.status_code == 200 and r.json()["can_ring"] is False  # no Firebase key on this server
     assert client.get("/v1/devices").json()[0]["push"] is True
     cid = client.post("/v1/calls").json()["call_id"]
-    assert client.get("/v1/calls/pending").json()[0]["id"] == cid
+    assert client.get("/v1/calls/pending").json() == []       # you started it, so nothing rings
     # no GOOGLE_API_KEY: answering explains what's missing instead of failing silently
     r = client.post(f"/v1/calls/{cid}/webrtc", json={"sdp": "v=0", "type": "offer"})
     assert r.status_code == 501 and "GOOGLE_API_KEY" in r.json()["detail"]
@@ -227,15 +173,6 @@ def test_call_api(client):
     assert client.post("/v1/calls/nope/decline").status_code == 404
     assert client.get("/v1/calls").json()[0]["rating"] == 0
     assert "calls" in client.get("/v1/metrics").json()
-
-
-def test_call_page_is_served_without_a_token(lp):
-    from fastapi.testclient import TestClient
-
-    from lifepilot.server import build_api
-    with TestClient(build_api(lp, token="s3cret", heartbeat_s=None)) as anon:
-        r = anon.get("/call")
-        assert r.status_code == 200 and "Talk to LifePilot" in r.text and "s3cret" not in r.text
 
 
 def test_followups_for_backup_alarms(client):

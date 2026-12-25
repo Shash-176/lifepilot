@@ -1,11 +1,12 @@
 """Google Calendar and Gmail, for your own account only.
 
-Connect once on the computer running LifePilot (see docs/google.md):
+Connect once (see docs/google.md): on the Apps page, from any of your devices, or on the computer running
+LifePilot with
 
     python -m lifepilot google-connect
 
-That opens Google's sign-in page in the browser, asks you to allow the scopes below, and saves a
-token to data/google-token.json on that computer. Nothing else leaves it except the API calls.
+Google's own sign-in page asks you to allow the scopes below, and a token is saved to
+data/google-token.json on that computer. Nothing else leaves it except the API calls.
 
 What LifePilot can do with it:
 
@@ -29,6 +30,9 @@ from email.message import EmailMessage
 from html import unescape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, urlsplit
+
+from . import private
 
 if TYPE_CHECKING:  # pragma: no cover
     from .config import Settings
@@ -43,6 +47,8 @@ SCOPES = [
 CAL = "https://www.googleapis.com/calendar/v3"
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
 CACHE_S = 300
+SIGN_IN_S = 600          # a sign-in page left open longer than this has to be started again
+CALLBACK = "/oauth/google/callback"
 
 
 class GoogleError(RuntimeError):
@@ -58,6 +64,7 @@ class Google:
         self._http = http
         self._creds = creds
         self._cache: dict[str, tuple[float, Any]] = {}
+        self._signing_in: dict[str, tuple[Any, str, float]] = {}     # state -> flow, browser session, until
 
     # ---------------------------------------------------------------- auth
     @property
@@ -74,20 +81,86 @@ class Google:
             raise GoogleError(f"Put your OAuth client file at {self.client_file} first (see docs/google.md)")
         flow = InstalledAppFlow.from_client_secrets_file(str(self.client_file), SCOPES)
         creds = flow.run_local_server(port=0, open_browser=True, prompt="consent")
-        self.token_file.parent.mkdir(parents=True, exist_ok=True)
-        self.token_file.write_text(creds.to_json(), encoding="utf-8")
+        private.keep(self.token_file, creds.to_json())
         self._creds = creds
         return self.profile().get("emailAddress", "your account")
 
     def disconnect(self) -> None:
         self.token_file.unlink(missing_ok=True)
         self._creds = None
+        self._cache.clear()
+
+    # ------------------------------------------------- signing in from the Apps page
+    @property
+    def has_client(self) -> bool:
+        """Whether it knows your own Google project well enough to sign in from any browser."""
+        return bool(self._web_client())
+
+    def _web_client(self) -> dict[str, Any]:
+        try:
+            client = json.loads(self.client_file.read_text(encoding="utf-8")).get("web") or {}
+        except (OSError, ValueError, AttributeError):
+            return {}
+        return client if client.get("client_id") and client.get("client_secret") else {}
+
+    def set_client(self, client_id: str, client_secret: str) -> None:
+        """Save the ID and secret of your own Google project's web client. They stay on this computer."""
+        client_id, client_secret = client_id.strip(), client_secret.strip()
+        if not re.fullmatch(r"[\w-]+\.apps\.googleusercontent\.com", client_id):
+            raise GoogleError("The client ID ends in .apps.googleusercontent.com. Copy it again from Google")
+        if not re.fullmatch(r"[\w-]{10,200}", client_secret):
+            raise GoogleError("That doesn't look like the client secret. Copy it again from Google")
+        private.keep(self.client_file, json.dumps({"web": {
+            "client_id": client_id, "client_secret": client_secret,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token"}}))
+
+    def begin_sign_in(self, *, session: str, base: str) -> str:
+        """Google's own sign-in address. `base` is how the browser reached LifePilot, and where it comes back to."""
+        client = self._web_client()
+        if not client:
+            raise GoogleError("Google needs setting up first. The Apps page shows how")
+        try:
+            from google_auth_oauthlib.flow import Flow
+        except ImportError as exc:
+            raise GoogleError('Install the Google extra first: pip install -e ".[google]"') from exc
+        flow = Flow.from_client_config({"web": client}, SCOPES, redirect_uri=base.rstrip("/") + CALLBACK)
+        url, state = flow.authorization_url(access_type="offline", prompt="consent")
+        now = _time.monotonic()
+        self._signing_in = {k: v for k, v in self._signing_in.items() if v[2] > now}
+        self._signing_in[state] = (flow, session, now + SIGN_IN_S)
+        return url
+
+    def finish_sign_in(self, url: str, *, session: str) -> str:
+        """Google sent the browser back. Saves the sign-in and returns the account's address."""
+        q = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+        flow, started_in, until = self._signing_in.pop(q.get("state", ""), (None, "", 0.0))
+        if flow is None or until < _time.monotonic():
+            raise GoogleError("That sign-in ran out or was already used. Start again from the Apps page")
+        if started_in != session:
+            raise GoogleError("That was started in a different browser. Start again from the Apps page")
+        if not q.get("code"):
+            raise GoogleError("You didn't allow it, so nothing changed" if q.get("error") == "access_denied"
+                              else "Google didn't finish the sign-in. Start again from the Apps page")
+        try:
+            flow.fetch_token(code=q["code"])
+        except Warning as exc:                       # how the library says that some boxes were left unticked
+            raise GoogleError("Google shared only part of what LifePilot needs. Sign in again and tick every "
+                              "box") from exc
+        except Exception as exc:  # noqa: BLE001
+            log.warning("google sign-in failed: %s", type(exc).__name__)
+            raise GoogleError("Google didn't accept the client ID and secret. Check them on the Apps page") from exc
+        if not flow.credentials.refresh_token:
+            raise GoogleError("Google didn't give a lasting sign-in. Start again from the Apps page")
+        private.keep(self.token_file, flow.credentials.to_json())
+        self._creds = flow.credentials
+        self._cache.clear()
+        return self.profile().get("emailAddress", "your account")
 
     def _token(self) -> str:
         if self._creds is None:
             if not self.token_file.exists():
-                raise GoogleError("Google isn't connected yet. On the LifePilot computer run: "
-                                  "python -m lifepilot google-connect")
+                raise GoogleError("Google isn't connected yet. Connect it on the Apps page")
             from google.oauth2.credentials import Credentials
             self._creds = Credentials.from_authorized_user_file(str(self.token_file), SCOPES)
         c = self._creds
@@ -96,8 +169,8 @@ class Google:
             try:
                 c.refresh(Request())
             except Exception as exc:  # noqa: BLE001
-                raise GoogleError("Google sign-in expired. Run python -m lifepilot google-connect again") from exc
-            self.token_file.write_text(c.to_json(), encoding="utf-8")
+                raise GoogleError("The Google sign-in has expired. Sign in again on the Apps page") from exc
+            private.keep(self.token_file, c.to_json())
         return c.token
 
     def _call(self, method: str, url: str, **kw) -> Any:
@@ -110,7 +183,7 @@ class Google:
         except Exception as exc:  # noqa: BLE001
             raise GoogleError(f"couldn't reach Google ({type(exc).__name__})") from exc
         if r.status_code == 401:
-            raise GoogleError("Google sign-in expired. Run python -m lifepilot google-connect again")
+            raise GoogleError("The Google sign-in has expired. Sign in again on the Apps page")
         if r.status_code == 403:
             raise GoogleError("Google refused: the API may be off in your Cloud project (see docs/google.md)")
         if r.status_code >= 400:

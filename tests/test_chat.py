@@ -235,7 +235,7 @@ def test_chat_api_thread_paging_search_and_approval_answers(lp, client):
 def test_pair_link_puts_the_token_after_the_hash():
     from lifepilot.pair import link, page
     s = Settings(api_token="a/b+c=", public_url="https://pc.example.ts.net")
-    assert link(s) == "https://pc.example.ts.net/chat#token=a%2Fb%2Bc%3D"
+    assert link(s) == "https://pc.example.ts.net/talk#token=a%2Fb%2Bc%3D"
     assert "<script" not in page("https://x<script>", "<svg></svg>").split("<svg>")[0].replace("<style>", "")
 
 

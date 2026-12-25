@@ -2,35 +2,21 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0e14">
 <title>Money · LifePilot</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="stylesheet" href="/static/app.css">
 <style>
-  :root { color-scheme: light dark; --page: #f9f9f9; --surface: #fff; --ink: #191919; --muted: #666; --line: #e7e7e7;
-          --base: #c2c2c2; --bar: #257de0; --track: #cce3fd; --accent: #2370cd; --warn: #fbb315; --warn-track: #fdeec8;
-          --bad: #dc3c3d; --bad-track: #f8d8d8; }
-  @media (prefers-color-scheme: dark) {
-    :root { --page: #0b0b0b; --surface: #191919; --ink: #efefef; --muted: #9c9c9c; --line: #303030; --base: #474747;
-            --bar: #338ced; --track: #0e3d7e; --accent: #6aabf1; --warn-track: #4a3a12; --bad-track: #4d2021; }
-  }
-  * { box-sizing: border-box; }
-  [hidden] { display: none !important; }
-  body { font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0 auto; max-width: 46rem;
-         background: var(--page); color: var(--ink); padding: 0 1rem 3rem; }
-  header { display: flex; align-items: center; gap: 1rem; padding: .6rem 0; }
-  header h1 { font-size: 1.1rem; margin: 0; flex: 1; }
-  a, button.link { color: var(--accent); text-decoration: none; background: none; border: 0; padding: .5rem 0;
-                   font: inherit; cursor: pointer; min-height: 2.75rem; display: inline-flex; align-items: center; }
+  :root { --page: var(--bg); --surface: var(--raise); --muted: var(--dim); --base: #35475c; --bar: var(--accent);
+          --track: #1d4552; --warn: var(--amber); --warn-track: #4a3a12; --bad-track: #4d2021; }
+  #money { max-width: 46rem; margin: 0 auto; padding: .5rem 1rem 3rem; }
   section { background: var(--surface); border-radius: .9rem; padding: 1rem; margin-bottom: .8rem; }
   h2 { font-size: 1rem; margin: 0 0 .6rem; }
   p { margin: .2rem 0; }
   small, .muted { color: var(--muted); font-size: .88rem; }
-  button { font: inherit; padding: .45rem .9rem; border-radius: .6rem; border: 1px solid var(--base);
-           background: var(--surface); color: var(--ink); cursor: pointer; min-height: 2.75rem; }
-  button.primary { background: #2370cd; border-color: #2370cd; color: #fff; }
-  button:disabled { opacity: .45; cursor: default; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  input, select { font: inherit; padding: .5rem .6rem; border-radius: .6rem; border: 1px solid var(--base);
-                  background: var(--surface); color: var(--ink); min-height: 2.75rem; min-width: 0; }
+  input, select { background: var(--page); width: auto; min-width: 0; }
   label { font-size: .88rem; color: var(--muted); display: grid; gap: .2rem; }
   .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
   .row .grow { flex: 1; min-width: 0; }
@@ -52,7 +38,7 @@
   #axis span { flex: 1; text-align: center; white-space: nowrap; width: 0; }
   #tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--page); padding: .35rem .6rem;
          border-radius: .5rem; font-size: .85rem; z-index: 5; }
-  .cat { display: grid; grid-template-columns: 7rem 1fr; gap: .6rem; align-items: center; width: 100%; text-align: left;
+  .cat { display: grid; grid-template-columns: 7.5rem 1fr; gap: .6rem; align-items: center; width: 100%; text-align: left;
          border: 0; padding: .25rem 0; background: none; border-radius: .3rem; }
   .cat .plot { display: flex; align-items: center; gap: .5rem; }
   .cat .fill { height: 14px; background: var(--bar); border-radius: 0 4px 4px 0; min-width: 2px; }
@@ -64,22 +50,16 @@
   ul { margin: 0; padding-left: 1.1rem; } li { margin: .3rem 0; }
   table { border-collapse: collapse; font-size: .9rem; } td, th { text-align: left; padding: .15rem 1rem .15rem 0; }
   summary { cursor: pointer; padding: .5rem 0; color: var(--muted); font-size: .88rem; }
-  @media (max-width: 480px) { .pay { flex-wrap: wrap; } .pay .tools { width: 100%; } .cat { grid-template-columns: 5.8rem 1fr; } }
+  @media (max-width: 480px) { .pay { flex-wrap: wrap; } .pay .tools { width: 100%; } .cat { grid-template-columns: 6.9rem 1fr; } }
 </style>
 </head>
 <body>
-<header>
-  <h1>Money</h1>
-  <a href="/chat">Chat</a>
-  <a href="/call">Call</a>
+<header class="bar">
+  <a class="name" href="/talk">LifePilot</a>
+  <nav aria-label="Pages"><a href="/talk">Talk</a><a href="/chat">Chat</a><a href="/apps">Apps</a><a href="/money" aria-current="page">Money</a></nav>
 </header>
+<main id="money">
 <p id="error" role="alert"></p>
-
-<section id="setup" hidden>
-  <label>Server token (LIFEPILOT_API_TOKEN)
-    <input id="token" type="password" autocomplete="off" placeholder="paste your token"></label>
-  <p class="muted">It's in the .env file on the computer running LifePilot. This browser remembers it.</p>
-</section>
 
 <div id="page" hidden>
   <section>
@@ -133,14 +113,13 @@
   <section><h2 id="payTitle">Payments</h2><div id="payments"></div><button id="more" hidden>Show more</button></section>
   <section id="impBox" hidden><h2>Imported statements</h2><div id="imports"></div></section>
 </div>
+</main>
 <div id="tip" hidden></div>
 
+<script src="/static/app.js"></script>
 <script>
 (() => {
-  const $ = (id) => document.getElementById(id), KEY = "lifepilot-token", PAGE = 50;
-  const fromLink = new URLSearchParams(location.hash.slice(1)).get("token");
-  if (fromLink) { localStorage.setItem(KEY, fromLink); history.replaceState(null, "", location.pathname); }
-  const token = () => localStorage.getItem(KEY) || "";
+  const $ = (id) => document.getElementById(id), PAGE = 50, { api } = LP;
   let data = null, month = null, category = null, shown = 0, asked = 0;
 
   const rs = (p) => (p < 0 ? "−" : "") + "₹" + (Math.abs(p) / 100).toLocaleString("en-IN", { maximumFractionDigits: p % 100 ? 2 : 0, minimumFractionDigits: p % 100 ? 2 : 0 });
@@ -153,15 +132,8 @@
   const fail = (e) => { $("error").textContent = e ? String(e.message || e) : ""; };
   const say = (text) => el("p", "muted", text);
 
-  async function api(path, options = {}) {
-    const res = await fetch(path, { ...options, headers: { Authorization: "Bearer " + token(), "Content-Type": "application/json" } });
-    if (res.status === 401) { $("setup").hidden = false; $("page").hidden = true; throw new Error("Enter your server token."); }
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "That didn't work (" + res.status + ").");
-    return body;
-  }
   async function command(name, args) {
-    const r = await api("/v1/commands/" + name, { method: "POST", body: JSON.stringify({ args, source: "web" }) });
+    const r = await api("/v1/commands/" + name, { json: { args, source: "web" } });
     if (!r.ok) throw new Error(r.message);
   }
   async function act(button, fn) {
@@ -303,7 +275,7 @@
     if (mine !== asked) return;
     data = got;
     if (category && !(category in data.by_category)) category = null;
-    $("setup").hidden = true; $("page").hidden = false;
+    $("page").hidden = false;
     draw(); await loadPayments(true);
   }
   const step = (n) => {
@@ -314,7 +286,6 @@
   $("prev").addEventListener("click", () => step(-1));
   $("next").addEventListener("click", () => step(1));
   $("more").addEventListener("click", () => act($("more"), () => loadPayments(false)));
-  $("token").addEventListener("change", () => { localStorage.setItem(KEY, $("token").value.trim()); fail(""); load().catch(fail); });
   $("budgetForm").addEventListener("submit", (e) => {
     e.preventDefault();
     act(e.submitter, async () => { await command("set_budget", { category: $("budgetCat").value, amount_rupees: Number($("budgetAmt").value) }); $("budgetAmt").value = ""; await load(); });
@@ -334,7 +305,7 @@
     if ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff)) return new TextDecoder(b[0] === 0xff ? "utf-16le" : "utf-16be").decode(b);
     try { return new TextDecoder("utf-8", { fatal: true }).decode(b); } catch { return new TextDecoder("windows-1252").decode(b); }
   }
-  const send = (dry_run) => api("/v1/finance/import", { method: "POST", body: JSON.stringify({ text, name: $("file").files[0].name, account: $("account").value.trim(), dry_run }) });
+  const send = (dry_run) => api("/v1/finance/import", { json: { text, name: $("file").files[0].name, account: $("account").value.trim(), dry_run } });
   $("importForm").addEventListener("submit", (e) => {
     e.preventDefault();
     act($("check"), async () => {
@@ -353,7 +324,7 @@
     month = r.to.slice(0, 7); await load();
   }));
 
-  if (token()) load().catch(fail); else $("setup").hidden = false;
+  load().catch(fail);
 })();
 </script>
 </body>

@@ -76,6 +76,20 @@ AGENTS: tuple[KnownAgent, ...] = (
 )
 
 
+# Google isn't here because it has no MCP server for everyone: LifePilot talks to Calendar and Gmail itself.
+GOOGLE = frozenset("google gmail googlemail mail email calendar googlecalendar googleaccount".split())
+# These need no connecting: the phone app opens them, plays in them and writes messages in them.
+ON_PHONE = frozenset("""whatsapp sms messages textmessages spotify youtube youtubemusic jiosaavn gaana wynk
+    maps googlemaps phone calls contacts clock alarm alarms music notifications""".split())
+
+
+def elsewhere(name: str) -> str | None:
+    """"google" or "phone" for something that connects another way than the apps above, else None."""
+    want = _plain(name).removeprefix("my")
+    wants = {want, want.removesuffix("app")}
+    return "google" if wants & GOOGLE else "phone" if wants & ON_PHONE else None
+
+
 def app(app_id: str) -> App | None:
     return next((a for a in APPS if a.id == app_id), None)
 

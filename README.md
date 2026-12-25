@@ -99,7 +99,7 @@ LifePilot can now call you, and you can call it. See [docs/android.md](docs/andr
 | Backup alarms | The phone keeps local alarms for follow-ups you agreed to and uses them only if the server can't be reached then | `BackupAlarms.kt`, `/v1/followups` |
 | Voice concierge | Pipecat pipeline with Gemini Live (speech to speech). Opens with why it called, knows your running task, plan, overflow and spending today, and changes things only through the typed commands, so every change is traceable to what you said. Dropping a task needs a spoken yes | `lifepilot/voice/` |
 | Call records | `call.offered/answered/declined/missed/ended/rated` in the ledger, with the transcript. Unanswered rings expire after 60 s. Calls show up in `/v1/metrics` | `lifepilot/calls.py` |
-| Browser test phone | `/call` on your server: talk to LifePilot from any browser on your tailnet, no app needed | `lifepilot/static/call.html` |
+| Talk page | `/talk` on your server: one button to talk to LifePilot, from any browser on your tailnet | `lifepilot/static/talk.html` |
 
 New routes: `POST/GET /v1/devices`, `GET /v1/calls`, `GET /v1/calls/pending`, `POST /v1/calls`,
 `POST /v1/calls/{id}/decline`, `POST /v1/calls/{id}/rate`, `POST/PATCH /v1/calls/{id}/webrtc`,

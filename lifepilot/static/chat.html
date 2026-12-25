@@ -2,120 +2,91 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
-<meta name="theme-color" content="#2f6fdf">
-<title>LifePilot</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0a0e14">
+<title>Chat · LifePilot</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="stylesheet" href="/static/app.css">
 <style>
-  :root { color-scheme: light dark; --accent: #2f6fdf; --line: color-mix(in srgb, CanvasText 14%, transparent);
-          --soft: color-mix(in srgb, CanvasText 6%, Canvas); --muted: color-mix(in srgb, CanvasText 60%, Canvas); }
-  * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
-  body { font: 16px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; max-width: 46rem; margin: 0 auto; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .75rem; padding: .4rem 1rem 0; border-bottom: 1px solid var(--line); }
-  header nav { flex-basis: 100%; display: flex; gap: .25rem; overflow-x: auto; }
-  header nav > * { flex: none; display: inline-flex; align-items: center; white-space: nowrap; }
-  header nav > [hidden] { display: none; }
-  header a.call { font-weight: 600; border: 0; display: inline-flex; align-items: center; }
-  header h1 { font-size: 1.1rem; margin: 0; flex: 1; }
-  header .model { font-size: .8rem; color: var(--muted); font-weight: normal; }
-  @media (max-width: 480px) { header .model { display: none; } }
-  #ring { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .6rem 1rem;
-          background: #1b7f3b; color: white; font-weight: 600; }
-  #ring[hidden] { display: none; }
-  #ring span { flex: 1 1 12rem; }
-  #ring a, #ring button { border-radius: .6rem; padding: .5rem .9rem; min-height: 2.75rem; display: inline-flex;
-                          align-items: center; font: inherit; text-decoration: none; border: 1px solid white; }
-  #ring a { background: white; color: #1b7f3b; }
-  #ring button { background: transparent; color: white; }
-  iframe.suggest { border: 0; width: 100%; height: 64px; margin-top: .4rem; background: transparent; }
-  #viewer { margin-top: .6rem; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: .6rem; }
-  #viewer h2, #viewer h3, #viewer h4 { margin: .6rem 0 .3rem; font-size: 1.05rem; }
-  #viewer p { margin: .35rem 0; } #viewer ul { margin: .3rem 0; padding-left: 1.2rem; }
-  .working { color: var(--muted); font-size: .9rem; padding: .3rem 0; }
-  header a, header button.link { color: var(--accent); text-decoration: none; font: inherit; background: none;
-                                 border: 0; cursor: pointer; padding: .4rem .3rem; min-height: 2.75rem; }
-  header button.link[aria-expanded="true"] { text-decoration: underline; text-underline-offset: .3em; }
-  #setup { padding: 1rem; border-bottom: 1px solid var(--line); }
-  #setup label { display: block; font-weight: 600; margin-bottom: .3rem; }
-  #setup p { margin: .4rem 0 0; color: var(--muted); font-size: .9rem; }
-  input, textarea { font: inherit; padding: .6rem .7rem; border-radius: .6rem; border: 1px solid var(--line);
-                    background: Canvas; color: CanvasText; width: 100%; }
-  .panel { padding: .6rem 1rem; border-bottom: 1px solid var(--line); max-height: 55vh; overflow-y: auto; }
-  .panel .hint { margin: 0 0 .5rem; color: var(--muted); font-size: .9rem; }
-  form.inline { display: flex; gap: .4rem; flex-wrap: wrap; }
-  form.inline input { flex: 1 1 12rem; }
-  select { font: inherit; padding: .5rem; border-radius: .6rem; border: 1px solid var(--line); background: Canvas; color: CanvasText; }
-  .list .item { display: flex; gap: .5rem; align-items: center; padding: .45rem 0; border-top: 1px solid var(--line); }
-  .list .item .body { flex: 1; min-width: 0; }
-  .list .item small { color: var(--muted); display: block; }
+  body { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+  body > * { width: 100%; max-width: 46rem; margin-inline: auto; }
+  body > .bar { max-width: none; }
+  #tools { display: flex; gap: .1rem; overflow-x: auto; padding: 0 .5rem; border-bottom: 1px solid var(--line); flex: none; }
+  #tools button { flex: none; border: 0; color: var(--dim); padding: .4rem .6rem; }
+  #tools button[aria-expanded="true"] { color: var(--accent); }
+  #ring { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .7rem 1rem; background: #143524; flex: none; }
+  #ring span { flex: 1 1 12rem; font-weight: 600; }
+  .panel { padding: .9rem 1rem; border-bottom: 1px solid var(--line); max-height: 55vh; overflow-y: auto; flex: none; }
+  .panel .hint { margin-bottom: .6rem; color: var(--dim); font-size: .92rem; }
+  form.inline { display: flex; gap: .5rem; flex-wrap: wrap; }
+  form.inline input { flex: 1 1 12rem; width: auto; } form.inline select { width: auto; }
+  .list .item { display: flex; gap: .5rem; align-items: center; padding: .5rem 0; border-top: 1px solid var(--line); }
+  .list .item .body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .list .item small { color: var(--faint); display: block; }
   .list .item input { flex: 1; }
-  .list .item button { min-height: 2.4rem; padding: .3rem .7rem; }
+  .list .item button { flex: none; }
   .paused { opacity: .55; }
-  #results { margin-top: .5rem; font-size: .92rem; }
-  #results div { padding: .35rem 0; border-top: 1px solid var(--line); white-space: pre-wrap; }
-  #results small { color: var(--muted); }
-  main { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: .55rem; }
-  .msg { max-width: 85%; padding: .55rem .8rem; border-radius: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .you { align-self: flex-end; background: var(--accent); color: white; border-bottom-right-radius: .3rem; }
-  .assistant { align-self: flex-start; background: var(--soft); border-bottom-left-radius: .3rem; }
-  .notice, .call, .approval { border: 1px solid var(--line); background: Canvas; }
-  .tag { display: block; font-size: .75rem; color: var(--muted); margin-bottom: .15rem; }
-  .you .tag { color: color-mix(in srgb, white 80%, transparent); }
-  .tools { display: block; font-size: .78rem; color: var(--muted); margin-top: .3rem; }
+  #results { margin-top: .5rem; font-size: .95rem; }
+  #results div { padding: .45rem 0; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+  #results small { color: var(--faint); }
+  #viewer { margin-top: .7rem; }
+  #viewer h2, #viewer h3, #viewer h4 { margin: .8rem 0 .3rem; font-size: 1.05rem; } #viewer h2:first-child { margin-top: 0; }
+  #viewer p { margin: .4rem 0; } #viewer ul { margin: .3rem 0; padding-left: 1.2rem; }
+  .working { color: var(--amber); font-size: .92rem; padding: .3rem 0; }
+  main { flex: 1; min-height: 0; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: .6rem; }
+  .msg { max-width: 85%; padding: .6rem .9rem; border-radius: 1.1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .you { align-self: flex-end; background: #17414d; border-bottom-right-radius: .3rem; }
+  .assistant { align-self: flex-start; background: var(--raise); border-bottom-left-radius: .3rem; }
+  .notice, .call, .approval { border: 1px solid var(--line); background: transparent; }
+  .approval { border-color: var(--amber); }
+  .tag, .did { display: block; font-size: .8rem; color: var(--faint); }
+  .you .tag { color: var(--dim); }
+  .tag { margin-bottom: .1rem; } .did { margin-top: .3rem; }
+  .msg dl { margin: .6rem 0 0; display: grid; gap: .4rem; } .msg dt { color: var(--faint); font-size: .85rem; } .msg dd { margin: 0; }
   details summary { cursor: pointer; }
-  .actions { display: flex; gap: .4rem; flex-wrap: wrap; margin-top: .45rem; }
-  button { font: inherit; padding: .5rem .9rem; border-radius: .6rem; border: 1px solid var(--line);
-           background: Canvas; color: CanvasText; cursor: pointer; min-height: 2.75rem; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: white; }
-  button:disabled { opacity: .45; cursor: default; }
+  .actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .6rem; }
+  iframe.suggest { border: 0; width: 100%; height: 64px; margin-top: .4rem; }
   #older { align-self: center; }
-  #quick { display: flex; gap: .4rem; padding: 0 1rem; }
-  footer { display: flex; gap: .5rem; padding: .6rem 1rem calc(.6rem + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+  #quick { display: flex; gap: .5rem; padding: 0 1rem .5rem; flex: none; } #quick:empty { display: none; }
+  #error { color: var(--bad); padding: 0 1rem .4rem; flex: none; } #error:empty { display: none; }
+  footer { display: flex; gap: .5rem; padding: .6rem 1rem max(.8rem, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); flex: none; }
   footer textarea { resize: none; height: 2.9rem; max-height: 9rem; }
-  #error { color: #c62828; padding: 0 1rem; font-size: .9rem; min-height: 0; }
 </style>
 </head>
 <body>
-<header>
-  <h1>LifePilot <span class="model" id="model"></span></h1>
-  <a href="/call" class="call">📞 Call</a>
-  <nav>
-    <button class="link" data-panel="search" aria-expanded="false">Search</button>
-    <button class="link" data-panel="outputs" aria-expanded="false">Outputs</button>
-    <button class="link" data-panel="memory" aria-expanded="false">Memory</button>
-    <button class="link" data-panel="routines" aria-expanded="false">Routines</button>
-    <a href="/money">Money</a>
-    <button class="link" id="alerts" hidden>🔔 Call alerts</button>
-  </nav>
+<header class="bar">
+  <a class="name" href="/talk">LifePilot</a>
+  <nav aria-label="Pages"><a href="/talk">Talk</a><a href="/chat" aria-current="page">Chat</a><a href="/apps">Apps</a><a href="/money">Money</a></nav>
 </header>
+<div id="tools">
+  <button data-panel="search" aria-expanded="false">Search</button>
+  <button data-panel="outputs" aria-expanded="false">Saved</button>
+  <button data-panel="memory" aria-expanded="false">Memory</button>
+  <button data-panel="routines" aria-expanded="false">Routines</button>
+  <button id="alerts" hidden>Turn on call alerts</button>
+</div>
 
 <div id="ring" role="alertdialog" aria-live="assertive" hidden>
-  <span id="ringText">📞 LifePilot is calling</span>
-  <a id="ringAnswer" class="primary" href="/call">Answer</a>
+  <span id="ringText">LifePilot is calling</span>
+  <a id="ringAnswer" class="button primary" href="/call">Answer</a>
   <button id="ringDecline">Decline</button>
 </div>
 
-<section id="setup" hidden>
-  <label for="token">Server token (LIFEPILOT_API_TOKEN)</label>
-  <input id="token" type="password" autocomplete="off" placeholder="paste your token">
-  <p>It's in the .env file on the computer running LifePilot. Or run <code>python -m lifepilot pair</code> there
-    and scan the QR code. This browser remembers it.</p>
-</section>
-
 <section id="search" class="panel" hidden>
-  <input id="q" type="search" placeholder="Search chats, calls, tasks, ideas, payments" aria-label="Search">
+  <input id="q" type="search" placeholder="Search chats, talks, tasks, ideas, payments" aria-label="Search">
   <div id="results"></div>
 </section>
 
 <section id="outputs" class="panel" hidden>
-  <p class="hint">Plans, lists and summaries LifePilot made for you. Ask for one in the chat: “plan my exam week and save it”.</p>
+  <p class="hint">Plans, lists and summaries LifePilot made for you. Ask for one: “plan my exam week and save it”.</p>
   <div id="jobsNow"></div>
   <div id="outputList" class="list"></div>
-  <div id="viewer" hidden></div>
+  <div id="viewer" class="card" hidden></div>
 </section>
 
 <section id="memory" class="panel" hidden>
-  <p class="hint">What LifePilot remembers about you. It uses these in every chat and call.</p>
+  <p class="hint">What LifePilot remembers about you. It uses these whenever you talk or write.</p>
   <form id="memForm" class="inline">
     <input id="memText" maxlength="300" placeholder="Add something to remember" aria-label="New memory">
     <select id="memKind" aria-label="Kind"></select>
@@ -125,7 +96,7 @@
 </section>
 
 <section id="routines" class="panel" hidden>
-  <p class="hint">What runs on a schedule. To add one, ask in the chat: “every weekday at 9 call me to plan the day”.</p>
+  <p class="hint">What runs on a schedule. To add one, just say it: “every weekday at 9 call me to plan the day”.</p>
   <div id="routineList" class="list"></div>
 </section>
 
@@ -139,28 +110,15 @@
   <button id="send" class="primary">Send</button>
 </footer>
 
+<script src="/static/app.js"></script>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const KEY = "lifepilot-token";
-  const fromLink = new URLSearchParams(location.hash.slice(1)).get("token");   // from the pairing QR code
-  if (fromLink) { localStorage.setItem(KEY, fromLink); history.replaceState(null, "", location.pathname); }
-  const token = () => localStorage.getItem(KEY) || "";
+  const { api, el, safe, host, token } = LP;
 
   let first = null, last = 0, busy = false;
   const seen = new Set();
 
-  async function api(path, options = {}) {
-    const res = await fetch(path, { ...options,
-      headers: { "Authorization": "Bearer " + token(), "Content-Type": "application/json" } });
-    if (res.status === 401 || res.status === 403) { $("setup").hidden = false; throw new Error("Enter your server token above."); }
-    if (!res.ok) {
-      let detail = res.statusText;
-      try { const body = await res.json(); detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail); } catch {}
-      throw new Error(detail);
-    }
-    return res.json();
-  }
   const showError = (e) => { $("error").textContent = e ? String(e.message || e) : ""; };
 
   function when(ts) {
@@ -168,60 +126,39 @@
     const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     return d.toDateString() === now.toDateString() ? time : d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + time;
   }
-  const LABEL = { notice: "Reminder", call: "Call", approval: "Needs your OK" };
+  const LABEL = { notice: "From LifePilot", approval: "Needs your yes" };
 
   function bubble(m) {
-    const el = document.createElement("div");
-    el.className = `msg ${m.role} ${m.kind}`;
-    el.dataset.id = m.id;
-    const tag = document.createElement("span");
-    tag.className = "tag";
-    tag.textContent = (LABEL[m.kind] ? LABEL[m.kind] + " · " : "") + when(m.ts);
-    el.append(tag);
+    const meta = m.meta || {}, box = el("div", { class: `msg ${m.role} ${m.kind}`, "data-id": m.id },
+      el("span", { class: "tag" }, (LABEL[m.kind] ? LABEL[m.kind] + " · " : "") + when(m.ts)));
     if (m.kind === "call" && m.text.includes("\n")) {
       const [head, ...rest] = m.text.split("\n");
-      const det = document.createElement("details");
-      const sum = document.createElement("summary");
-      sum.textContent = head;
-      const body = document.createElement("div");
-      body.textContent = rest.join("\n");
-      det.append(sum, body);
-      el.append(det);
-    } else {
-      el.append(document.createTextNode(m.text));
+      box.append(el("details", {}, el("summary", {}, head), el("div", {}, rest.join("\n"))));
+    } else box.append(m.text);
+    const links = (meta.links || []).filter((l) => safe(l.url || l.path || ""));
+    if (links.length) box.append(el("div", { class: "actions" }, links.map((l) => {
+      const to = safe(l.path || l.url);          // the path works on whichever address this page was opened at
+      return el("a", { class: "button primary", href: to, target: "_blank", rel: "noopener noreferrer" }, l.label || host(to));
+    })));
+    if (meta.details) box.append(el("dl", {}, meta.details.map((d) => el("div", {}, el("dt", {}, d.label), el("dd", {}, d.value)))));
+    for (const html of meta.search_suggestions || []) {
+      const frame = el("iframe", { class: "suggest", sandbox: "allow-popups allow-popups-to-escape-sandbox", title: "Google Search suggestions" });
+      frame.srcdoc = '<base target="_blank">' + html;
+      box.append(frame);
     }
-    for (const html of (m.meta && m.meta.search_suggestions) || []) {
-      const f = document.createElement("iframe");
-      f.className = "suggest";
-      f.setAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");
-      f.setAttribute("title", "Google Search suggestions");
-      f.srcdoc = '<base target="_blank">' + html;
-      el.append(f);
-    }
-    const tools = (m.meta && m.meta.tools) || [];
-    if (tools.length) {
-      const t = document.createElement("span");
-      t.className = "tools";
-      t.textContent = "Did: " + tools.map((x) => x.name.replaceAll("_", " ") + (x.ok ? "" : x.asked ? " (waiting for your yes)" : " (not done)")).join(", ");
-      el.append(t);
-    }
+    const did = [...new Set((meta.tools || []).filter((t) => t.ok).map((t) => t.name.replaceAll("_", " ")))];
+    if (did.length) box.append(el("span", { class: "did" }, "Used " + did.join(", ")));
     if (m.kind === "approval" && m.status === "pending") {
-      const row = document.createElement("div");
-      row.className = "actions";
-      for (const [answer, words, cls] of [["allow_once", "Allow once", "primary"], ["always", "Always allow", ""], ["deny", "Don't", ""]]) {
-        const b = document.createElement("button");
-        b.textContent = words;
-        if (cls) b.className = cls;
-        b.addEventListener("click", async () => {
-          row.querySelectorAll("button").forEach((x) => (x.disabled = true));
-          try { await api(`/v1/approvals/${m.meta.approval}`, { method: "POST", body: JSON.stringify({ answer }) }); row.remove(); await poll(); }
-          catch (e) { showError(e); row.querySelectorAll("button").forEach((x) => (x.disabled = false)); }
-        });
-        row.append(b);
-      }
-      el.append(row);
+      const row = el("div", { class: "actions" });
+      const answers = [["allow_once", m.always ? "Yes, this once" : "Yes", "primary"], ...(m.always ? [["always", "Yes, always", ""]] : []), ["deny", "No", ""]];
+      row.append(...answers.map(([answer, words, cls]) => el("button", { class: cls, onclick: async () => {
+        row.querySelectorAll("button").forEach((x) => (x.disabled = true));
+        try { await api(`/v1/approvals/${m.meta.approval}`, { json: { answer } }); row.remove(); await poll(); }
+        catch (e) { showError(e); row.querySelectorAll("button").forEach((x) => (x.disabled = false)); }
+      } }, words)));
+      box.append(row);
     }
-    return el;
+    return box;
   }
 
   function add(messages, { prepend = false } = {}) {
@@ -281,9 +218,9 @@
     $("thread").scrollTop = $("thread").scrollHeight;
     $("text").value = "";
     try {
-      const res = await api("/v1/chat", { method: "POST", body: JSON.stringify({ text, door: "web" }) });
+      const messages = await LP.say(text, (...what) => { $("thread").append(el("div", { class: "msg assistant" }, what)); $("thread").scrollTop = $("thread").scrollHeight; });
       pending.remove();
-      add(res.messages);
+      add(messages);
     } catch (e) {
       pending.remove(); $("text").value = text; showError(e);
     } finally {
@@ -302,15 +239,11 @@
       add(msgs, { prepend: true });
     } catch (e) { showError(e); }
   });
-  $("token").addEventListener("change", async () => {
-    localStorage.setItem(KEY, $("token").value.trim());
-    try { await start(); } catch (e) { showError(e); }
-  });
   const panels = { search: () => $("q").focus(), memory: loadMemories, routines: loadRoutines, outputs: loadOutputs };
-  document.querySelectorAll("header [data-panel]").forEach((btn) => btn.addEventListener("click", () => {
+  document.querySelectorAll("#tools [data-panel]").forEach((btn) => btn.addEventListener("click", () => {
     const name = btn.dataset.panel, open = $(name).hidden;
     document.querySelectorAll(".panel").forEach((p) => (p.hidden = true));
-    document.querySelectorAll("header [data-panel]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+    document.querySelectorAll("#tools [data-panel]").forEach((b) => b.setAttribute("aria-expanded", "false"));
     if (open) { $(name).hidden = false; btn.setAttribute("aria-expanded", "true"); Promise.resolve(panels[name]()).catch(showError); }
   }));
 
@@ -322,7 +255,7 @@
   async function loadMemories() {
     const rows = await api("/v1/memories");
     const list = $("memList");
-    if (!rows.length) { list.textContent = "Nothing yet. Tell LifePilot about yourself in the chat, or add something here."; return; }
+    if (!rows.length) { list.textContent = "Nothing yet. Tell LifePilot about yourself, or add something here."; return; }
     list.replaceChildren(...rows.map((m) => {
       const item = document.createElement("div"); item.className = "item";
       const body = document.createElement("div"); body.className = "body";
@@ -332,7 +265,7 @@
       const edit = btn("Edit", () => {
         const input = document.createElement("input"); input.value = m.text; input.maxLength = 300;
         const save = btn("Save", async () => {
-          try { await api(`/v1/memories/${m.id}`, { method: "PUT", body: JSON.stringify({ text: input.value, kind: m.kind }) }); await loadMemories(); }
+          try { await api(`/v1/memories/${m.id}`, { method: "PUT", json: { text: input.value, kind: m.kind } }); await loadMemories(); }
           catch (e) { showError(e); }
         }, "primary");
         item.replaceChildren(input, save, btn("Cancel", loadMemories));
@@ -350,7 +283,7 @@
     e.preventDefault();
     const text = $("memText").value.trim();
     if (!text) return;
-    try { await api("/v1/memories", { method: "POST", body: JSON.stringify({ text, kind: $("memKind").value }) }); $("memText").value = ""; await loadMemories(); }
+    try { await api("/v1/memories", { json: { text, kind: $("memKind").value } }); $("memText").value = ""; await loadMemories(); }
     catch (err) { showError(err); }
   });
 
@@ -409,7 +342,7 @@
   }
 
   async function command(name, args) {
-    return api(`/v1/commands/${name}`, { method: "POST", body: JSON.stringify({ args, source: "web" }) });
+    return api(`/v1/commands/${name}`, { json: { args, source: "web" } });
   }
   async function loadRoutines() {
     const rows = await api("/v1/routines");
@@ -486,7 +419,7 @@
     if (!c) { if (ringing) stopRing(); return; }
     if (ringing === c.id) return;
     ringing = c.id;
-    $("ringText").textContent = "📞 LifePilot is calling: " + c.reason;
+    $("ringText").textContent = "LifePilot is calling: " + c.reason;
     $("ringAnswer").href = "/call#answer=" + encodeURIComponent(c.id) + "&reason=" + encodeURIComponent(c.reason || "");
     $("ring").hidden = false;
     beep(); beeper = setInterval(beep, 2000);
@@ -503,10 +436,6 @@
   setInterval(checkRing, 5000);
 
   async function start() {
-    if (!token()) { $("setup").hidden = false; return; }
-    const info = await api("/v1/chat");
-    $("setup").hidden = true; showError("");
-    $("model").textContent = info.model ? "· " + info.model : "· no model, rules only";
     await load();
     checkRing();
   }

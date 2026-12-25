@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0e14">
+<title>Apps · LifePilot</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  main { max-width: 42rem; margin: 0 auto; padding: 1rem 1.25rem max(3rem, env(safe-area-inset-bottom)); display: grid; gap: 1.75rem; }
+  section { display: grid; gap: .6rem; }
+  .app { display: grid; gap: .3rem; }
+  .app header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+  .app p { overflow-wrap: anywhere; }
+  .state { font-size: .9rem; color: var(--amber); text-align: right; }
+  .state.ready { color: var(--good); } .state.off, .state.missing { color: var(--faint); } .state.trouble { color: var(--bad); }
+  .app .row { margin-top: .5rem; }
+  .options { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .8rem; display: grid; gap: .8rem; }
+  fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: .15rem; }
+  legend { font-weight: 600; padding: 0; margin-bottom: .3rem; }
+  fieldset label { display: flex; gap: .7rem; align-items: flex-start; padding: .45rem 0; cursor: pointer; }
+  input[type="radio"] { width: 1.2rem; height: 1.2rem; min-height: 0; margin: .15rem 0 0; flex: none; accent-color: var(--accent); padding: 0; }
+  .plainrow { display: flex; gap: 1rem; align-items: center; justify-content: space-between; padding: .7rem 0; border-top: 1px solid var(--line); }
+  .plainrow > div { min-width: 0; overflow-wrap: anywhere; }
+  .plainrow button { flex: none; }
+  summary { cursor: pointer; color: var(--dim); padding: .5rem 0; }
+  .tools { margin: 0; padding-left: 1.1rem; color: var(--dim); font-size: .9rem; }
+  form.line { display: flex; gap: .5rem; }
+  form.line button { flex: none; }
+  form.fields { display: grid; gap: .7rem; }
+  form.fields label { display: grid; gap: .25rem; color: var(--dim); font-size: .9rem; }
+  ol { margin: 0; padding-left: 1.2rem; display: grid; gap: .55rem; }
+  code { font-size: .88em; overflow-wrap: anywhere; user-select: all; background: var(--bg); padding: .1rem .35rem; border-radius: 6px; }
+  dialog { max-height: calc(100dvh - 2rem); overflow-y: auto; }
+  dialog h2 { margin-bottom: .7rem; }
+  #said { min-height: 0; } #said:empty { display: none; } #said.bad { color: var(--bad); } #said.good { color: var(--good); }
+</style>
+</head>
+<body>
+<header class="bar">
+  <a class="name" href="/talk">LifePilot</a>
+  <nav aria-label="Pages"><a href="/talk">Talk</a><a href="/chat">Chat</a><a href="/apps" aria-current="page">Apps</a><a href="/money">Money</a></nav>
+</header>
+<main>
+  <section>
+    <h1>Apps</h1>
+    <p class="dim">Connect an app once, then just ask for things in it. You can also say “connect Notion”.</p>
+    <p id="said" role="status"></p>
+  </section>
+  <section id="mine" hidden><h2>Your apps</h2><div id="connected" class="options" style="border:0;margin:0;padding:0"></div></section>
+  <section><h2>Add an app</h2><div id="more"></div>
+    <form id="find" class="line"><input id="q" type="search" placeholder="Find another app" aria-label="Find another app"><button>Search</button></form>
+    <div id="found" aria-live="polite"></div>
+    <details><summary>I have an address</summary>
+      <form id="address" class="fields card">
+        <label>What is it?<select name="kind"><option value="app">An app (MCP server)</option><option value="agent">Another AI agent (A2A)</option></select></label>
+        <label>Address<input name="url" inputmode="url" placeholder="https://" required maxlength="500"></label>
+        <label>Name<input name="name" maxlength="60" placeholder="What you'll call it"></label>
+        <label>Key, if it needs one<input name="key" type="password" autocomplete="off" maxlength="4000"></label>
+        <button class="primary">Connect</button>
+      </form></details>
+  </section>
+  <section><h2>Other AI agents</h2>
+    <p class="dim">Say “ask Claude to…” and LifePilot hands over the whole task, then tells you when it's done.</p><div id="agents"></div></section>
+  <section><h2>On your phone</h2>
+    <p class="dim">WhatsApp, Spotify, YouTube, calls, alarms, maps and your notifications need no connecting. In the LifePilot app, just ask: “message Riya that I'm late”, “play some jazz”, “wake me at 6”.</p></section>
+</main>
+<dialog id="box"></dialog>
+
+<script src="/static/app.js"></script>
+<script>
+"use strict";
+(() => {
+  const { api, el, hash } = LP;
+  const $ = (id) => document.getElementById(id);
+  const at = (id) => "/v1/connections/" + encodeURIComponent(id);
+  const STATE = { ready: "Ready", sign_in: "Needs you to sign in", key: "Needs its key", trouble: "Not working", off: "Turned off", missing: "Not installed" };
+  const MAY = [["auto", "Look things up and change my own things. Ask me before sending, sharing or deleting."],
+               ["ask", "Look things up. Ask me before any change."], ["read", "Only look things up."]];
+  const RISK = { read: "Looks things up", change: "Changes your things", ask: "Asks you first", never: "Never does" };
+  let open = null;                                // whose options are open
+
+  function say(text, good = false) { $("said").textContent = text || ""; $("said").className = good ? "good" : "bad"; if (text) scrollTo({ top: 0, behavior: "smooth" }); }
+  /** A button that waits for its work, and says what went wrong. */
+  const button = (label, work, cls = "") => el("button", { type: "button", class: cls, onclick: async (e) => {
+    const b = e.currentTarget; b.disabled = true; say("");
+    try { await work(b); } catch (err) { say(err.message); } finally { b.disabled = false; }
+  } }, label);
+  /** A button that asks once more before it does something that can't be undone. */
+  const sure = (label, question, work) => button(label, async (b) => { if (b.dataset.sure) return work(); b.dataset.sure = 1; b.textContent = question; }, "danger");
+
+  function dialog(...what) { const d = $("box"); d.replaceChildren(...what); d.showModal(); return d; }
+  const close = () => $("box").close();
+  $("box").addEventListener("click", (e) => { if (e.target === $("box")) close(); });
+
+  // -------------------------------------------------------------- connecting
+  const signIn = async (id) => { location.href = (await api(at(id) + "/signin", { method: "POST" })).path; };
+
+  async function added(conn) {                    // after connecting: whatever is still needed comes up by itself
+    if (conn.state === "sign_in") return signIn(conn.id);
+    await load();
+    if (conn.state === "key") return askKey(conn);
+    if (conn.state === "ready") say(`${conn.name} is connected.${conn.say ? ` Try: “${conn.say}”` : ""}`, true);
+    else say(`${conn.name}: ${conn.detail}.`);
+  }
+  const connect = async (json) => { const conn = await api("/v1/connections", { json }); await added({ ...conn, ...known(conn.id) }); };
+  const known = (id) => { const c = [...all.apps, ...all.agents, ...all.more].find((x) => x.id === id); return c ? { say: c.say, key_help: c.key_help, key_url: c.key_url } : {}; };
+
+  function askKey(conn) {
+    const input = el("input", { type: "password", autocomplete: "off", required: true, maxlength: 4000, "aria-label": "Key" });
+    const wrong = el("p", { class: "small", style: "color:var(--bad)", role: "alert" });
+    dialog(el("form", { onsubmit: async (e) => {
+      e.preventDefault(); wrong.textContent = "";
+      try { const now = await api(at(conn.id) + "/key", { method: "PUT", json: { key: input.value.trim() } });
+        if (now.state !== "ready") { wrong.textContent = now.detail + "."; return; }
+        close(); await added({ ...now, ...known(conn.id) });
+      } catch (err) { wrong.textContent = err.message; }
+    } }, el("h2", {}, `The key for ${conn.name}`), conn.key_help && el("p", { class: "dim" }, conn.key_help),
+      conn.key_url && el("p", {}, el("a", { href: conn.key_url, target: "_blank", rel: "noopener noreferrer" }, "Get the key")),
+      input, el("p", { class: "dim small" }, "It's saved on your laptop only, and never shown again."), wrong,
+      el("div", { class: "row" }, el("button", { class: "primary" }, "Save"), el("button", { type: "button", class: "plain", onclick: close }, "Cancel"))));
+    input.focus();
+  }
+
+  function setUpGoogle() {
+    const out = (href, text) => el("a", { href, target: "_blank", rel: "noopener noreferrer" }, text), G = "https://console.cloud.google.com/";
+    const id = el("input", { required: true, autocomplete: "off", placeholder: "….apps.googleusercontent.com", "aria-label": "Client ID" });
+    const secret = el("input", { required: true, type: "password", autocomplete: "off", placeholder: "GOCSPX-…", "aria-label": "Client secret" });
+    const wrong = el("p", { class: "small", style: "color:var(--bad)", role: "alert" });
+    dialog(el("form", { onsubmit: async (e) => {
+      e.preventDefault(); wrong.textContent = "";
+      try { location.href = (await api("/v1/google/signin", { json: { client_id: id.value.trim(), client_secret: secret.value.trim() } })).path; }
+      catch (err) { wrong.textContent = err.message; }
+    } }, el("h2", {}, "Google Calendar and Gmail"),
+      el("p", { class: "dim" }, "LifePilot runs on your own laptop, so Google wants you to register it as your own app. It's free, takes about ten minutes, and you do it once."),
+      el("ol", {},
+        el("li", {}, out(G + "projectcreate", "Create a project"), " and call it LifePilot."),
+        el("li", {}, "Turn on the ", out(G + "apis/library/calendar-json.googleapis.com", "Calendar API"), " and the ", out(G + "apis/library/gmail.googleapis.com", "Gmail API"), "."),
+        el("li", {}, out(G + "auth/overview", "Set up the sign-in screen"), ": choose External and use your own email. Then, under Audience, press Publish app, or Google asks you to sign in again every week."),
+        el("li", {}, out(G + "auth/clients/create", "Create a client"), " of type Web application, and add this as an authorised redirect URI: ", el("code", {}, location.origin + "/oauth/google/callback")),
+        el("li", {}, "Copy the client ID and secret it shows into here.")),
+      id, secret,
+      el("p", { class: "dim small" }, "Google will warn that it hasn't verified the app. That's yours, so choose Advanced, then Go to LifePilot. LifePilot can read mail and write drafts; it never sends."),
+      wrong, el("div", { class: "row" }, el("button", { class: "primary" }, "Continue to Google"), el("button", { type: "button", class: "plain", onclick: close }, "Later"))));
+  }
+  const googleSignIn = async () => { location.href = (await api("/v1/google/signin", { json: {} })).path; };
+
+  // -------------------------------------------------------------- the lists
+  let all = { apps: [], agents: [], more: [], google: { state: "setup" } };
+
+  function row(name, about, action, note = "") {
+    return el("div", { class: "plainrow" }, el("div", {}, el("h3", {}, name), el("p", { class: "dim small" }, about), note && el("p", { class: "small", style: "color:var(--amber)" }, note)), action);
+  }
+  function appCard(c) {
+    const fix = { sign_in: ["Sign in", () => signIn(c.id)], key: ["Add the key", () => askKey(c)], trouble: ["Try again", async () => added({ ...await api(at(c.id) + "/check", { method: "POST" }), say: c.say })],
+                  off: ["Turn on", async () => { await api(at(c.id), { method: "PATCH", json: { enabled: true } }); await load(); }] }[c.state];
+    const card = el("article", { class: "card app", id: c.id }, el("header", {}, el("h3", {}, c.name), el("span", { class: "state " + c.state }, STATE[c.state])),
+      el("p", { class: "dim small" }, c.state === "trouble" ? c.detail : c.state === "ready" && c.say ? `“${c.say}”` : c.about),
+      el("div", { class: "row" }, fix && button(fix[0], fix[1], "primary"),
+        button(open === c.id ? "Close" : "Options", async () => { open = open === c.id ? null : c.id; draw(); }, "plain")));
+    if (open === c.id) card.append(options(c));
+    return card;
+  }
+  function options(c) {
+    const group = "may-" + c.id;
+    const box = el("div", { class: "options" }, el("fieldset", {}, el("legend", {}, "What LifePilot may do there"),
+      MAY.map(([mode, text]) => { const r = el("input", { type: "radio", name: group, value: mode, onchange: async () => {
+        try { await api(at(c.id), { method: "PATCH", json: { mode } }); await load(); } catch (e) { say(e.message); } } });
+        r.checked = c.mode === mode; return el("label", {}, r, text); })));
+    if (c.state === "ready") {
+      const list = el("div", {}, el("p", { class: "dim small" }, "Looking at what it offers…"));
+      box.append(list);
+      api(at(c.id) + "/check", { method: "POST" }).then((now) => list.replaceChildren(...Object.entries(RISK).flatMap(([risk, title]) => {
+        const some = now.tools.filter((t) => t.risk === risk);
+        return some.length ? [el("details", {}, el("summary", {}, `${title}: ${some.length}`), el("ul", { class: "tools" }, some.map((t) => el("li", { title: t.about }, t.title || t.name.replaceAll(/[_-]/g, " ")))))] : [];
+      }))).catch((e) => list.replaceChildren(el("p", { class: "dim small" }, e.message)));
+    }
+    box.append(el("div", { class: "row" }, c.state !== "off" && button("Turn off", async () => { await api(at(c.id), { method: "PATCH", json: { enabled: false } }); await load(); }),
+      sure("Disconnect", "Forget its sign-in too?", async () => { await api(at(c.id), { method: "DELETE" }); open = null; await load(); })));
+    return box;
+  }
+  function draw() {
+    const g = all.google.state, google = "Google Calendar and Gmail";
+    const cards = all.apps.map(appCard);
+    if (g === "ready") cards.unshift(el("article", { class: "card app" }, el("header", {}, el("h3", {}, google), el("span", { class: "state ready" }, "Ready")),
+      el("p", { class: "dim small" }, "“What's on tomorrow?”"), el("div", { class: "row" }, sure("Disconnect", "Forget its sign-in too?", async () => { await api("/v1/google", { method: "DELETE" }); await load(); }))));
+    $("mine").hidden = !cards.length;
+    $("connected").replaceChildren(...cards);
+    const more = all.more.map((a) => row(a.name, a.about, button("Connect", () => connect({ known: a.id })), a.note));
+    if (g !== "ready") more.unshift(row(google, "your events, free time, mail and drafts", g === "sign_in" ? button("Sign in", googleSignIn, "primary") : button("Set up", async () => setUpGoogle())));
+    $("more").replaceChildren(...more);
+    $("agents").replaceChildren(...all.agents.map((a) => a.source === "catalogue"
+      ? row(a.name, a.state === "ready" ? `Ready. “${a.say}”` : a.about, a.state === "missing" ? el("a", { class: "button", href: a.install, target: "_blank", rel: "noopener noreferrer" }, "How to install")
+          : a.state === "off" ? button("Turn on", async () => { await api(at(a.id), { method: "PATCH", json: { enabled: true } }); await load(); })
+          : button("Turn off", async () => { await api(at(a.id), { method: "PATCH", json: { enabled: false } }); await load(); }, "plain"), a.state === "ready" ? "" : a.note)
+      : appCard(a)));
+  }
+  async function load() { all = await api("/v1/connections"); draw(); }
+
+  $("find").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = $("q").value.trim();
+    if (!q) return $("found").replaceChildren();
+    $("found").replaceChildren(el("p", { class: "dim" }, "Searching…"));
+    try {
+      const hits = await api("/v1/connections/search?q=" + encodeURIComponent(q));
+      $("found").replaceChildren(...(hits.length ? [el("p", { class: "dim small" }, "From the public app directory. Anyone can publish there, so check who made it: an app sees what you ask of it."),
+        ...hits.map((h) => row(h.name, h.about, button("Connect", () => connect({ name: h.name, url: h.url, about: h.about, sign_in: h.sign_in, header: h.header, source: "registry" })), "By " + h.publisher))]
+        : [el("p", { class: "dim" }, "Nothing by that name. Many more apps work through Zapier, in the list above.")]));
+    } catch (err) { $("found").replaceChildren(); say(err.message); }
+  });
+  $("address").addEventListener("submit", async (e) => {
+    e.preventDefault(); say("");
+    const f = Object.fromEntries(new FormData(e.target)), b = e.submitter;
+    b.disabled = true;
+    try { await connect({ kind: f.kind, url: f.url.trim(), name: f.name.trim(), key: f.key.trim(), sign_in: f.key.trim() ? "key" : "auto" }); e.target.reset(); }
+    catch (err) { say(err.message); } finally { b.disabled = false; }
+  });
+
+  /** A link from the chat or a talk can lead straight to one app: /apps#notion, /apps#google. */
+  function jump() {
+    const id = location.hash.slice(1);
+    if (id === "google" && all.google.state === "setup") return setUpGoogle();
+    const app = all.apps.find((a) => a.id === id);
+    if (!app) return;
+    document.getElementById(id)?.scrollIntoView({ block: "center" });
+    if (app.state === "key") askKey(app);
+  }
+  load().then(jump).catch((e) => say(e.message));
+  window.addEventListener("hashchange", jump);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("box").open) load().catch(() => {}); });
+  window.addEventListener("pageshow", (e) => { if (e.persisted) load().catch(() => {}); });
+})();
+</script>
+</body>
+</html>
