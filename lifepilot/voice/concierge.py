@@ -65,7 +65,8 @@ async def try_voice(s: "Settings") -> None:
     """Have Gemini say a word, to see that it does. Raises what's in the way, for `trouble_words`."""
     from google import genai
     from google.genai.types import HttpOptions
-    client = genai.Client(api_key=s.google_api_key, http_options=HttpOptions(async_client_args=CHECKS))
+    # The library goes to v1 by itself, where Google has no voice. Pipecat picks v1beta, too.
+    client = genai.Client(api_key=s.google_api_key, http_options=HttpOptions(api_version="v1beta", async_client_args=CHECKS))
     how = {"response_modalities": ["AUDIO"],
            "speech_config": {"voice_config": {"prebuilt_voice_config": {"voice_name": s.voice_name}}}}
 

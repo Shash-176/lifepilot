@@ -18,6 +18,7 @@ people wrote goes past `trust.Trust` as well, so that a page or an email can't g
 from __future__ import annotations
 
 import functools
+import inspect
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
@@ -233,8 +234,8 @@ class Commands:
         """Run a command that the policy already allowed. Use `run` instead."""
         spec = self.specs[name]
         args = {k: v for k, v in args.items() if k != "confirm"}
-        more = {"source": source, "utterance": utterance, "confirmed": confirmed} if spec.own_yes else \
-            {"source": source} if spec.needs == "phone" or spec.here else {}
+        takes = inspect.signature(spec.fn).parameters        # each function gets what it asks for
+        more = {k: v for k, v in (("source", source), ("utterance", utterance), ("confirmed", confirmed)) if k in takes}
         if not spec.writes:
             return spec.fn(args, now=now, actor=actor, cause=None, **more)
         before = self._last_event_id()
@@ -788,8 +789,9 @@ class Commands:
         return Result(True, f"I'll check back {self._say(due, now)} about {a['about']}.", {"followup_id": eid})
 
     # ---- read-only
-    def _search(self, a, *, now, actor, cause) -> Result:
-        hits = self.lp.ledger.search(a["query"], limit=8)
+    def _search(self, a, *, now, actor, cause, utterance) -> Result:
+        hits = [h for h in self.lp.ledger.search(a["query"], limit=9)
+                if h["role"] != "you" or h["text"] != utterance][:8]           # not the question itself
         if not hits:
             return Result(True, f"Nothing found for “{a['query']}”.", data={"hits": []})
         lines = []

@@ -119,17 +119,30 @@ def test_several_things_at_once(lp):
 
 
 @pytest.mark.parametrize("text", ["why is the sky blue", "tell me a joke", "how much did I spend yesterday?", "don't call me at 5",
-                                  "text Riya that I'm late", "what's my name?", "open YouTube", "is the shop open", "kya chal raha hai"])
+                                  "text Riya that I'm late", "what's my name?", "open YouTube", "is the shop open", "kya chal raha hai",
+                                  "read https://www.python.org/downloads/", "summarise www.example.com for me",
+                                  "Ask Claude to write a poem", "use Claude for the essay", "add a page called Trip to my Notion",
+                                  "find the lentil recipe in Notion", "in Notion, add a page"])
 def test_questions_and_orders_never_become_tasks(lp, text):
+    lp.connections.add(known="notion")
     assert isinstance(one(lp, text), Unsaid)
 
 
 @pytest.mark.parametrize("text", ["essay due friday 5pm", "240 lunch at mcd", "spent 240 on lunch", "call mom tomorrow",
-                                  "health checkup on monday", "do the maths test", "have lunch with Riya at 1", "check the oven",
+                                  "finish the page on Notion", "pay for Notion", "ask Riya about the notes", "health checkup on monday", "do the maths test", "have lunch with Riya at 1", "check the oven",
                                   "idea: an app that waters plants", "buy eggs, submit the form by 5 and pay the rent",
                                   "my exam went well"])
 def test_what_you_tell_it_goes_to_the_router(lp, text):
+    lp.connections.add(known="notion")
     assert one(lp, text) == text
+
+
+def test_looking_back_does_not_find_the_question_itself(lp):
+    def ask(text):
+        return asyncio.run(lp.conversation.reply(text, now=NOW, door="web"))["messages"][-1]["text"]
+    assert ask("what did I say about the trip?") == "Nothing found for “the trip”."
+    lp.conversation.post("you", "The flight is on the 5th", now=NOW)
+    assert ask("what did I say about the flight?") == "Found 1:\n25 Dec chat: The flight is on the 5th"
 
 
 def test_the_phone_does_its_part(lp):

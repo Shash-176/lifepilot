@@ -170,6 +170,12 @@ def test_the_checkup_has_it_say_a_word(lp, monkeypatch):
             assert not trying.done()                   # being let in isn't enough
             await live.say("Yes.")
             assert await trying == "Google's voice service answers."
+            tried = live.address
+            async with Line(lp) as line:
+                await line.sees(type="state", state="listening")
+                assert live.address == tried and ".v1beta." in tried      # the same one a talk uses, and the one that exists
+                await line.pc.close()
+                await line.over()
             for refuse, words in (((1008, "API key not valid. Please pass a valid API key."), "GOOGLE_API_KEY"),
                                   ((1011, "You exceeded your current quota"), "at its limit")):
                 live.refuse = refuse

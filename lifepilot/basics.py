@@ -77,7 +77,7 @@ class Here:
         return _meant(words, [dict(r) for r in self.lp.routines.all() if r["once"] and r["enabled"]], "text")
 
 
-Rule = Callable[[re.Match[str], Here], "Step | Answer | None"]
+Rule = Callable[[re.Match[str], Here], "Step | Answer | Unsaid | None"]
 _RULES: list[tuple[re.Pattern[str], Rule]] = []
 
 
@@ -126,7 +126,7 @@ def _asks(part: str) -> bool:
     return part.rstrip().endswith("?") or bool(_QUESTION.match(part) or _QUESTION.match(plain) or _TOLD.match(plain))
 
 
-def _one(part: str, here: Here) -> Step | Answer | None:
+def _one(part: str, here: Here) -> Step | Answer | Unsaid | None:
     said = " ".join(part.replace("’", "'").split())
     for words in dict.fromkeys((_AFTER.sub("", said), _AFTER.sub("", _BEFORE.sub("", said, count=1)))):
         for pattern, rule in _RULES:
@@ -390,6 +390,23 @@ def _mail(m, here):
 @_says(r"(?:(?:search|look on|check) (?:the )?(?:web|internet|net|google)(?: for)?|google|look up) (?P<what>.+)")
 def _web(m, here):
     return Step("web_search", {"query": m["what"]}) if here.offers("web_search") else None
+
+
+@_says(r"(?P<do>open|show me|go to|read|check|look at|summari[sz]e|explain) (?:me )?(?P<url>https?://\S+|www\.\S+)(?: .+)?")
+def _address(m, here):
+    if m["do"].lower() in ("open", "show me", "go to") and m["url"] == m.string.split(" ")[-1] and here.can("open_link"):
+        return Step("open_link", {"url": m["url"] if "://" in m["url"] else f"https://{m['url']}"})
+    return Unsaid(m.string)
+
+
+@_says(r".+")
+def _another(m, here):
+    """“Ask Claude to write a poem”, “find the recipe in Notion”: meant for another app or agent, and that takes a model."""
+    conns = here.lp.connections
+    names = "|".join(re.escape(c["name"]) for c in [*conns.apps(), *conns.agents()])
+    for_it = (rf"(?:(?:ask|tell|let|have|get|use|check|search|in|on|from)|(?:find|look|search|show|add|put|save|create|make|send|post|"
+              rf"get|read|check)\b.* (?:in|on|to|from|with|using)) (?:my )?(?:{names})\b.*")
+    return Unsaid(m.string) if re.fullmatch(for_it, m.string, re.I) else None
 
 
 @_says(r"(?:search|find|look)(?: for)?(?: what i said about| when i)? (?P<what>.+)",

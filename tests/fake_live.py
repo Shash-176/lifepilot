@@ -36,6 +36,7 @@ class FakeLive:
         self.connect_delay = 0.0
         self.refuse: tuple[int, str] | None = None
         self.unreachable: Exception | None = None   # what every new connection fails with
+        self.address = ""                   # where the last one went
         self._ws = None
         self._n = 0
         self._server = None
@@ -52,6 +53,7 @@ class FakeLive:
 
         @contextlib.asynccontextmanager
         async def dial(uri, **how):
+            self.address = uri.split("?")[0]
             if self.unreachable is not None:
                 raise self.unreachable
             checks = {k: how[k] for k in ("ping_interval", "ping_timeout", "close_timeout") if k in how}
