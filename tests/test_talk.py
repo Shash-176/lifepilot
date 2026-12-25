@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from lifepilot.chatmodels import ToolCall, Turn as ModelTurn
+from lifepilot.chatmodels import ModelError, ToolCall, Turn as ModelTurn
 from lifepilot.config import Settings
 from lifepilot.core import LifePilot
 from lifepilot.ledger import Ledger
@@ -465,7 +465,43 @@ def test_an_unfinished_tool_is_reported_later(talk, lp):
     async def go():
         work = asyncio.ensure_future(talk.use("add_task", {"title": "Buy milk"}))
         await work
-        talk.finished_anyway("add_task", work)
+        talk.finished_anyway("add_task", {"title": "Buy milk"}, work)
     asyncio.run(go())
     text, answer = talk.told[-1]
     assert "add_task finished after all" in text and answer is False
+
+
+@pytest.mark.parametrize("name, result, model, says", [
+    ("web_search", {"ok": True, "message": "Title: Spain win\nURL: https://a.example"}, "Spain won it, 2-1.", ["Spain won it, 2-1."]),
+    ("web_search", {"ok": True, "message": "Spain won."}, None, ["Spain won."]),
+    ("web_search", {"ok": True, "message": "Spain won."}, ModelError("Gemini is at its limit"), ["Spain won."]),
+    ("anything_else", {"ok": True, "message": "Share “Trip” with Riya. Shall I go ahead?", "needs_confirmation": True}, "never asked",
+     ["You hung up before I could ask: Share “Trip” with Riya. Shall I go ahead? Tell me again if you still want that."]),
+    ("ask_agent", {"ok": True, "message": "Claude is working on it.", "data": {"working": True}}, "no", []),   # it sends word itself
+    ("add_task", {"ok": True, "message": "Added."}, "no", [])])                                                # done in no time
+def test_what_you_hung_up_on_arrives_as_a_message(talk, lp, name, result, model, says):
+    seen = []
+
+    class Model:
+        def respond(self, system, messages, tools):
+            seen.append((messages[-1]["text"], tools))
+            if isinstance(model, Exception):
+                raise model
+            return ModelTurn(model)
+    if model is not None:
+        lp.conversation._model = Model()
+    talk.heard("Look that up and message me. Bye.")
+    talk.close()
+
+    async def go():
+        work = asyncio.get_running_loop().create_future()
+        work.set_result(result)
+        talk.finished_anyway(name, {"query": "world cup winner"}, work)
+        await asyncio.get_running_loop().shutdown_default_executor()
+    asyncio.run(go())
+    notices = lp.jobs.told()
+    assert [n.text for n in notices] == says and all(n.others for n in notices)
+    if seen:
+        asked, tools = seen[0]
+        assert "message me. Bye." in asked and "world cup winner" in asked and result["message"] in asked and tools == []
+    assert talk.told == []

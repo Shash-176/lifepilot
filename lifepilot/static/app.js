@@ -37,7 +37,8 @@ const LP = (() => {
 
   class Locked extends Error {}
 
-  /** Ask the server. `json` is sent as the body. Fails with words that can be shown as they are. */
+  /** Ask the server. `json` is sent as the body. Fails with words that can be shown as they are, and the answer's status if
+   *  there was one. */
   async function api(path, { json, ...options } = {}, again = true) {
     if (!token()) await pair();
     const headers = { Authorization: "Bearer " + token() };
@@ -53,7 +54,10 @@ const LP = (() => {
     if (!res.ok) {
       let detail = "";
       try { detail = (await res.json()).detail; } catch { /* not JSON */ }
-      throw new Error(typeof detail === "string" && detail ? detail : `That didn't work (${res.status}).`);
+      const away = !detail && res.status >= 502 && res.status <= 504;           // Tailscale answers, and nobody behind it
+      throw Object.assign(new Error(typeof detail === "string" && detail ? detail
+        : away ? "LifePilot isn't running on the laptop right now. If it's just starting, try again in a minute."
+        : `That didn't work (${res.status}).`), { status: away ? 0 : res.status });
     }
     return res.json();
   }
@@ -155,5 +159,5 @@ const LP = (() => {
     } catch { /* the answer itself says what went wrong */ } finally { helping = false; }
   }
 
-  return { api, el, pair, safe, host, hash, token, can, act, say, app, Locked };
+  return { api, el, pair, safe, host, hash, token, can, act, say, app, device, Locked };
 })();

@@ -222,7 +222,8 @@ def got_key(home):
 
 
 def rings(home):
-    return [(c["reason"], c["status"], c["tries"], c["followed"]) for c in home.lp.ledger.query("SELECT * FROM calls ORDER BY offered")]
+    return [(c["reason"], c["status"], c["tries"], c["followed"]) for c in home.lp.ledger.query(
+        "SELECT * FROM calls WHERE direction='outgoing' ORDER BY offered")]
 
 
 def test_a_missed_call_rings_once_more_and_then_leaves_a_note(home):
@@ -249,6 +250,9 @@ def test_a_call_that_breaks_before_you_said_a_word_is_a_missed_one(home):
         home.calls.answered(ring)
         home.now += timedelta(seconds=20)
         home.calls.ended(ring, broke=True, transcript=[{"role": "assistant", "text": "Hi, it's time for"}])
+        back = home.calls.offer(YOU_STARTED, direction="incoming", device="phone", again=ring).call_id
+        home.calls.answered(back)                                       # it dials again by itself, in vain too
+        home.calls.ended(back, broke=True)
     picks_up_in_vain()
     assert rings(home) == [("Take the medicine", "missed", 1, None)]
     home.later(3)
@@ -277,9 +281,15 @@ def test_a_computer_that_went_down_during_a_call(home):
     home.calls.answered(home.calls.pending()[0]["id"])
     yours = home.calls.offer(YOU_STARTED, direction="incoming").call_id
     home.calls.answered(yours)
+    home.now += timedelta(seconds=90)
+    home.calls.so_far(yours, [{"role": "user", "text": "What should I cook?"}], others=True)
     home.now += timedelta(minutes=5)
     home.calls.left_open()
-    assert rings(home)[0] == ("Take the medicine", "missed", 1, None) and home.calls.get(yours)["duration_s"] == 0
+    assert rings(home)[0] == ("Take the medicine", "missed", 1, None) and home.calls.get(yours)["duration_s"] == 90
+    said = home.lp.conversation.thread()[-1]
+    assert said["text"] == "🎙 Talk, 2 min\nYou: What should I cook?" and said["meta"]["others"]
+    home.calls.so_far(yours, [])                                         # a last word that comes too late
+    assert home.lp.ledger.kept(f"talk:{yours}") is None
     home.later()
     assert rings(home)[-1] == ("Take the medicine", "ringing", 2, None)
 

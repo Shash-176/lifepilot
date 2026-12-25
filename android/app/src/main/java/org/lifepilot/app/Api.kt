@@ -21,8 +21,8 @@ import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
-/** The server said no, in words that can be shown. `code` is its HTTP status. */
-class ApiException(message: String, val code: Int = 0) : IOException(message)
+/** The server said no, in words that can be shown. `code` is its HTTP status. `away`: Tailscale answered, and nobody behind it. */
+class ApiException(message: String, val code: Int = 0, val away: Boolean = false) : IOException(message)
 
 /** What the home screen shows before you say anything (GET /v1/home). */
 class Home(val name: String, val glance: List<Pair<String, String>>, val say: List<String>, val voice: Boolean,
@@ -98,8 +98,14 @@ class Api(private val settings: Settings) {
         return home
     }
 
-    /** Opens a line for a talk you start: the phone's WebRTC offer goes out, the server's answer comes back. */
-    fun talk(sdp: String, can: List<String>): JSONObject = JSONObject(send("POST", "/v1/talk", offer(sdp, can)))
+    /**
+     * Opens a line for a talk you start: the phone's WebRTC offer goes out, the server's answer comes back. `again`: the
+     * talk whose line broke, to go on with that one.
+     */
+    fun talk(sdp: String, can: List<String>, again: String = ""): JSONObject = JSONObject(
+        if (again.isEmpty()) send("POST", "/v1/talk", mine(sdp, can)) else send("POST", "/v1/talk", mine(sdp, can).put("again", again), brisk))
+
+    private fun mine(sdp: String, can: List<String>) = offer(sdp, can).put("device", settings.deviceId)
 
     private fun offer(sdp: String, can: List<String>) =
         JSONObject().put("sdp", sdp).put("type", "offer").put("can", JSONArray(can))
@@ -137,6 +143,9 @@ class Api(private val settings: Settings) {
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
 
+        /** For a question that's asked again soon if it isn't answered. */
+        private val brisk: OkHttpClient by lazy { client.newBuilder().callTimeout(8, TimeUnit.SECONDS).build() }
+
         /** For answers that take the model a while. */
         private val patient: OkHttpClient by lazy { client.newBuilder().readTimeout(180, TimeUnit.SECONDS).build() }
 
@@ -146,7 +155,9 @@ class Api(private val settings: Settings) {
             val text = res.body.string()
             if (!res.isSuccessful) {
                 val detail = try { JSONObject(text).optString("detail") } catch (_: JSONException) { "" }
-                throw ApiException(detail.ifBlank { "That didn't work (${res.code})." }, res.code)
+                val away = detail.isBlank() && res.code in 502..504
+                throw ApiException(detail.ifBlank { if (away) "LifePilot isn't running on the laptop right now. If it's just starting, " +
+                    "try again in a minute." else "That didn't work (${res.code})." }, res.code, away)
             }
             text
         }

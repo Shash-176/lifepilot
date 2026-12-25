@@ -114,11 +114,15 @@ class CallManager:
         return self.rings(notice.kind, notice.rung)
 
     def offer(self, reason: str, *, text: str = "", task_id: int | None = None, notice_id: int | None = None,
-              direction: str = "outgoing", tries: int = 1, now: datetime | None = None) -> CallOffer:
+              direction: str = "outgoing", tries: int = 1, device: str | None = None, again: str | None = None,
+              now: datetime | None = None) -> CallOffer:
+        """`device`: the phone or browser you started it on. `again`: the talk this one picks up, because its line broke."""
         call_id = secrets.token_urlsafe(9)
         self.lp.ledger.record("call.offered", "chief", {
             "call": call_id, "reason": reason, "text": text, "task": task_id, "notice": notice_id,
-            "direction": direction, **({"tries": tries} if tries > 1 else {})}, ts=now or self.lp.now(), cause=notice_id)
+            "direction": direction, **({"tries": tries} if tries > 1 else {}), **({"device": device} if device else {}),
+            **({"again": again} if again else {})},
+            ts=now or self.lp.now(), cause=notice_id)
         return CallOffer(call_id, reason, text, task_id, notice_id, asked=self._asked_for(notice_id))
 
     def get(self, call_id: str):
@@ -129,6 +133,12 @@ class CallManager:
         ev = self.lp.ledger.one("SELECT payload FROM events WHERE type='call.offered' "
                                 "AND json_extract(payload,'$.call')=?", call_id)
         return json.loads(ev["payload"]) if ev else {}
+
+    def went_on(self, call_id: str, device: str | None) -> bool:
+        """Whether you've talked somewhere else since then, say on the laptop after your phone lost its line."""
+        since = self.lp.ledger.query("SELECT id FROM calls WHERE status IN ('answered','ended') AND rowid>(SELECT rowid FROM calls "
+                                     "WHERE id=?)", call_id)
+        return any(self.opening(c["id"]).get("device") != device for c in since)
 
     def _require(self, call_id: str, *statuses: str):
         c = self.get(call_id)
@@ -155,6 +165,7 @@ class CallManager:
         if c["status"] == "ended":
             return
         now = now or self.lp.now()
+        self.lp.ledger.keep(f"talk:{call_id}", None)
         if broke and c["direction"] == "outgoing" and not any(m["role"] == "user" for m in transcript or []):
             self.lp.ledger.record("call.missed", "concierge", {"call": call_id, "broke": True}, ts=now)
             return
@@ -163,10 +174,18 @@ class CallManager:
             "call": call_id, "duration_s": max(0, int((now - start).total_seconds())),
             "transcript": transcript or []} | ({"others": True} if others else {}) | ({"broke": True} if broke else {}), ts=now)
 
+    def so_far(self, call_id: str, transcript: list[dict], *, others: bool = False, now: datetime | None = None) -> None:
+        """Keep what has been said in a talk that's still going on, in case the computer goes down in the middle of it."""
+        if self.get(call_id)["status"] == "answered":
+            self.lp.ledger.keep(f"talk:{call_id}", {"at": (now or self.lp.now()).isoformat(timespec="seconds"),
+                                                    "transcript": transcript, "others": others})
+
     def left_open(self) -> None:
-        """Close the talks that were going on when the computer went down. For the start, before there are new ones."""
+        """Close the talks that were going on when it did. For the start, before there are new ones."""
         for c in self.lp.ledger.query("SELECT id, answered FROM calls WHERE status='answered'"):
-            self.ended(c["id"], broke=True, now=datetime.fromisoformat(c["answered"]))
+            said = self.lp.ledger.kept(f"talk:{c['id']}") or {}
+            self.ended(c["id"], broke=True, transcript=said.get("transcript"), others=said.get("others", False),
+                       now=datetime.fromisoformat(said.get("at") or c["answered"]))
 
     def rate(self, call_id: str, worth_it: bool, now: datetime | None = None) -> None:
         self._require(call_id)
@@ -207,10 +226,17 @@ class CallManager:
         return out
 
     def _in_touch(self, c) -> bool:
-        """Whether you've said or done anything here since this call rang. Picking it up in vain doesn't count."""
-        return self.lp.ledger.one(
-            "SELECT 1 FROM events WHERE ts>? AND actor='user' AND type NOT LIKE 'device.%' AND NOT (type='call.answered' "
-            "AND json_extract(payload,'$.call')=?) LIMIT 1", c["offered"], c["id"]) is not None
+        """Whether you've said or done anything here since this call rang. Picking it up in vain doesn't count, and neither
+        does your phone trying to get its line back."""
+        since = self.lp.ledger.query("SELECT type, json_extract(payload,'$.call') AS call FROM events WHERE ts>? AND actor='user' "
+                                     "AND type NOT LIKE 'device.%'", c["offered"])
+        return any(e["type"] != "call.answered" or e["call"] != c["id"] and not self._in_vain(e["call"]) for e in since)
+
+    def _in_vain(self, call_id: str) -> bool:
+        """A talk whose line broke before you'd said a word."""
+        ev = self.lp.ledger.one("SELECT payload FROM events WHERE type='call.ended' AND json_extract(payload,'$.call')=?", call_id)
+        ended = json.loads(ev["payload"]) if ev else {}
+        return bool(ended.get("broke")) and not any(m["role"] == "user" for m in ended["transcript"])
 
     def _matters(self, c, now: datetime) -> bool:
         """Calls you asked for and deadlines that can't wait. The evening call isn't worth ringing twice, and while you

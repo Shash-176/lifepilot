@@ -115,9 +115,9 @@ server.
    `call.offered`, and the phone hears of it at once.
 2. The phone shows an incoming call, full screen when locked, and rings for up to 60 seconds. If nobody answers, it says
    what it called about, with **Call back**, and tries once more a few minutes later.
-3. **Answer** starts a foreground service that holds the microphone and registers the call with Android (Core-Telecom),
-   so headsets and other calls behave as usual. A talk you start yourself isn't a phone call: it only quiets your music
-   and gives it back afterwards.
+3. **Answer** starts a foreground service that holds the microphone, and tells Android that this is a call. So your headset
+   or car can hang it up, and it ends when you take a phone call. Talks you start yourself aren't calls to Android, and
+   before Android 14 none are: they quiet your music, end when you take a phone call, and give the music back.
 4. The sound goes straight between the phone and your server (WebRTC). There the voice (Pipecat and Gemini Live) opens
    with why it called, and changes your plan through the same commands as everything else.
 5. Afterwards the app asks whether the call was worth it. That's how you can tell if it calls too often.

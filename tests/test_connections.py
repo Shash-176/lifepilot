@@ -14,7 +14,7 @@ from lifepilot.config import Settings
 from lifepilot.connections import AppError, catalogue, check_address
 from lifepilot.connections.helper import MAX_TOOLS, WHAT, _alias, _reached, _relevant, in_words
 from lifepilot.connections.risk import risk
-from lifepilot.connections.runtime import Tool
+from lifepilot.connections.runtime import Tool, Unsure
 from lifepilot.connections.schemas import for_model
 from lifepilot.core import LifePilot
 from lifepilot.ledger import Ledger
@@ -247,6 +247,24 @@ def test_an_app_error_goes_back_to_the_helper_in_words(lp, notes):
     assert use(lp, model, "update x").message == "That page doesn't exist."
     answer = model.seen[1]["messages"][-1]["results"][0][1]
     assert answer["ok"] is False and "no such page" in answer["message"]
+
+
+def test_an_app_that_doesnt_answer_in_time(lp, notes):
+    """It may still be at it, so a change isn't tried again as if nothing had happened."""
+    done = []
+
+    @notes.tool()
+    async def add_line(text: str) -> str:
+        """Add a line, slowly."""
+        await asyncio.sleep(0.6)
+        done.append(text)
+        return "Added"
+    conn = lp.connections.apps()[0]
+    with pytest.raises(AppError, match="^Notes didn't answer within 0 seconds$"):
+        lp.connections.runtime.call(conn, "add_line", {"text": "a"}, changes=False, timeout=0.2)
+    with pytest.raises(Unsure, match="didn't answer within 0 seconds, so I can't tell if that went through"):
+        lp.connections.runtime.call(conn, "add_line", {"text": "b"}, changes=True, timeout=0.2)
+    assert lp.connections.runtime.call(conn, "add_line", {"text": "c"}, changes=True).ok and done[-1] == "c" and len(done) <= 3
 
 
 def test_only_looking_things_up_hides_every_other_tool(lp, notes):

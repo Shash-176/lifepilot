@@ -208,7 +208,7 @@
     if (line) return;
     trouble(""); clearRing();
     if (!home.voice) { openTyping(); if (say) return write(say); trouble("Voice isn't set up on the laptop yet, so type instead."); return; }
-    const mine_ = line = { pc: null, mic: null, channel: null, queue: say ? [{ type: "text", text: say }] : [], ring, over: false };
+    const mine_ = line = { pc: null, mic: null, channel: null, queue: say ? [{ type: "text", text: say }] : [], ring, over: false, redials: 0 };
     try { audio ??= new AudioContext(); audio.resume(); } catch { audio = null; }
     clearWords(); show("connecting");
     try {
@@ -217,20 +217,7 @@
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       if (line !== mine_) return mic.getTracks().forEach((t) => t.stop());     // ended while the browser was asking
       mine = listenTo(mic);
-      const pc = mine_.pc = new RTCPeerConnection({ iceServers: home.ice.map((urls) => ({ urls })) });
-      pc.addTransceiver(mic.getAudioTracks()[0], { direction: "sendrecv", streams: [mic] });
-      const channel = mine_.channel = pc.createDataChannel("lifepilot");
-      channel.addEventListener("open", () => { for (const m of mine_.queue.splice(0)) channel.send(JSON.stringify(m)); });
-      channel.addEventListener("message", (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } if (line === mine_) take(m); });
-      pc.addEventListener("track", (e) => { const s = e.streams[0] || new MediaStream([e.track]); $("speaker").srcObject = s; theirs = listenTo(s); });
-      pc.addEventListener("connectionstatechange", () => watch(mine_));
-      await pc.setLocalDescription();
-      await gathered(pc);
-      const body = { sdp: pc.localDescription.sdp, type: pc.localDescription.type, can: LP.can };
-      const answer = await api(ring ? `/v1/calls/${encodeURIComponent(ring.id)}/webrtc` : "/v1/talk", { json: body });
-      if (line !== mine_) return;
-      mine_.id = ring ? ring.id : answer.call_id;
-      await pc.setRemoteDescription({ sdp: answer.sdp, type: answer.type });
+      await dial(mine_, { ring, within: 12000 });
       navigator.wakeLock?.request("screen").then((lock) => { if (line === mine_) mine_.lock = lock; else lock.release(); }).catch(() => {});
     } catch (e) {
       if (line === mine_) { end(); trouble(e.name === "NotAllowedError" ? "LifePilot needs the microphone. Allow it in the browser's site settings, then tap again."
@@ -238,14 +225,61 @@
     }
   }
 
+  /** Open the line itself: a talk of your own, LifePilot's call (`ring`), or again after it broke (`again`). */
+  async function dial(l, { ring = null, again = null, within }) {
+    const pc = l.pc = new RTCPeerConnection({ iceServers: home.ice.map((urls) => ({ urls })) });
+    const current = () => line === l && l.pc === pc;
+    pc.addTransceiver(l.mic.getAudioTracks()[0], { direction: "sendrecv", streams: [l.mic] });
+    const channel = l.channel = pc.createDataChannel("lifepilot");
+    channel.addEventListener("open", () => { for (const m of l.queue.splice(0)) channel.send(JSON.stringify(m)); });
+    channel.addEventListener("message", (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } if (current()) take(m); });
+    pc.addEventListener("track", (e) => { const s = e.streams[0] || new MediaStream([e.track]); $("speaker").srcObject = s; theirs = listenTo(s); });
+    pc.addEventListener("connectionstatechange", () => { if (current()) watch(l); });
+    await pc.setLocalDescription();
+    await gathered(pc);
+    const body = { sdp: pc.localDescription.sdp, type: pc.localDescription.type, can: LP.can, device: LP.device, ...(again && { again }) };
+    const answer = await api(ring ? `/v1/calls/${encodeURIComponent(ring.id)}/webrtc` : "/v1/talk",
+      { json: body, signal: AbortSignal.timeout(within) });
+    if (!current()) return;
+    l.latest = ring ? ring.id : answer.call_id;
+    await pc.setRemoteDescription({ sdp: answer.sdp, type: answer.type });
+  }
+
+  const DROPPED = "The line dropped. Tap to pick it up again.", BACK = "Getting the line back";
+  const LOST_MS = 5000, REDIAL_MS = 30000;      // how long a line may take to recover by itself, and a new one to be got
+
   function watch(l) {
     const s = l.pc.connectionState;
-    if (l !== line) return;
-    if (s === "failed" || s === "closed") return end(l.over ? "" : "The line dropped. Tap to pick it up again.");
     clearTimeout(l.lost);
+    if (s === "closed" || l.over && s !== "connected") return end();
+    if (s === "failed") return redial(l);
     if (s === "disconnected") {
-      if (l.over) return end();
-      l.lost = setTimeout(() => { if (line === l) end("The line dropped. Tap to pick it up again."); }, 5000);
+      l.before = [now, now === "listening" || now === "speaking" ? "" : $("label").textContent];
+      show("connecting", BACK);
+      l.lost = setTimeout(() => { if (line === l) redial(l); }, LOST_MS);
+    } else if (s === "connected" && l.before) {
+      if (now === "connecting") show(...l.before);
+      l.before = null;
+    }
+  }
+
+  /** The line is gone and nobody hung up: get a new one. LifePilot goes on where you were. */
+  async function redial(l) {
+    if (l.over) return end();
+    if (!l.heard || l.redials++ === 5) return end(DROPPED);          // there was no talk yet, or this leads nowhere
+    l.broke ??= performance.now();
+    l.before = null;
+    document.querySelectorAll("#cards .ask").forEach((c) => c.remove());
+    show("connecting", BACK);
+    for (let pause = 500; line === l; pause = Math.min(4000, pause * 2)) {
+      if (performance.now() - l.broke > REDIAL_MS) return end(DROPPED);
+      l.pc.close();
+      try { return await dial(l, { again: l.latest, within: 8000 }); }
+      catch (e) {
+        if (line !== l) return;
+        if (e.status) return end(e.status === 409 ? "" : e.message);       // you went on elsewhere, or it says why not
+      }                                                                    // otherwise it's away for a moment
+      await new Promise((later) => setTimeout(later, pause));
     }
   }
 
@@ -262,17 +296,17 @@
     document.querySelectorAll("#cards .ask").forEach((c) => c.remove());
     if (l.heard) chime(660, 494);
     show("idle"); trouble(why || l.why);
-    if (l.ring && l.heard) { rated = l.id; $("worth").hidden = $("notworth").hidden = false; $("typing").hidden = true; }
+    if (l.ring && l.heard) { rated = l.ring.id; $("worth").hidden = $("notworth").hidden = false; $("typing").hidden = true; }
   }
 
   /** Something from LifePilot over the open line. */
   function take(m) {
-    if (m.type === "state") { if (!line.heard) { line.heard = true; chime(494, 660); } show(m.state, m.what); }
-    else if (m.type === "caption") caption(m);
+    if (m.type === "state") { if (!line.heard || line.broke) { line.heard = true; line.broke = null; chime(494, 660); } line.before = null; show(m.state, m.what); }
+    else if (m.type === "caption") { line.redials = 0; caption(m); }
     else if (m.type === "card") card(m);
     else if (m.type === "do") LP.act(m, tap).then((r) => send({ type: "did", id: m.id, ...r }));
     else if (m.type === "bye") { line.over = true; line.why = m.why === "trouble" ? m.text : ""; }
-    else if (m.type === "signalling" && m.message && m.message.type === "peerLeft") end();
+    else if (m.type === "signalling" && m.message && m.message.type === "peerLeft") redial(line);
   }
   function send(m) {
     if (!line) return;
@@ -415,6 +449,7 @@
       if (mic && mic.state === "granted") start({ ring: ringing });
     } else if (hash.has("talk") || want) start({ say: want });
     setInterval(checkRing, 5000);
+    setInterval(() => { if (!line && !ringing && !document.hidden) greet().catch(() => {}); }, 60000);     // what's due moves on
   }
   show("idle");
   open().catch((e) => trouble(e.message));

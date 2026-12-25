@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
@@ -17,6 +18,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -29,6 +31,7 @@ class MainActivity : TalkActivity() {
     private lateinit var settings: Settings
     private var home by mutableStateOf<Home?>(null)
     private var trouble by mutableStateOf<Exception?>(null)  // why the laptop didn't answer, if it didn't
+    private var greeted = 0L                                 // when it was last asked
     private var left by mutableStateOf(0)                    // things not yet allowed on this phone
     private var connecting by mutableStateOf<String?>(null)  // the address being connected to, or null when it's done
     private var linked by mutableStateOf(false)             // that address came from a link, which anyone can make
@@ -46,6 +49,7 @@ class MainActivity : TalkActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { Line.watchOpen { if (!it) greet() } }
+                launch { while (true) { delay(RETRY_MS); if (!Line.view.value.open && stale()) greet() } }
                 launch { withContext(Dispatchers.IO) { keepUp() } }
                 Reach.hold(this@MainActivity, this@MainActivity)
                 try { awaitCancellation() } finally { Reach.letGo(this@MainActivity, this@MainActivity) }
@@ -117,11 +121,15 @@ class MainActivity : TalkActivity() {
     // ------------------------------------------------------------ keeping up with the laptop
     private suspend fun greet() {
         if (!settings.configured) return
+        greeted = SystemClock.elapsedRealtime()
         try {
             home = withContext(Dispatchers.IO) { Api(settings).home() }
             trouble = null
         } catch (e: Exception) { trouble = e }
     }
+
+    /** What's due moves on while you look at the screen, and a laptop that was away comes back. */
+    private fun stale() = trouble != null || SystemClock.elapsedRealtime() - greeted >= FRESH_MS
 
     /** Lets the laptop know this phone, and sends bank alerts that are still waiting. */
     private suspend fun keepUp() {
@@ -188,6 +196,8 @@ class MainActivity : TalkActivity() {
         private const val TALK = "org.lifepilot.app.TALK"
         private const val CONNECT = "org.lifepilot.app.CONNECT"
         private const val SETTINGS = "settings"
+        private const val RETRY_MS = 5_000L
+        private const val FRESH_MS = 60_000L
         private val TALKS = setOf(TALK, Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)
 
         /** Opens the app with a talk already starting. */

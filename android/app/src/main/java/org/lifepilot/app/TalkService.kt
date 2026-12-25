@@ -8,16 +8,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.net.Uri
 import android.os.Build
 import android.os.IBinder
-import android.telecom.DisconnectCause
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import androidx.core.telecom.CallAttributesCompat
-import androidx.core.telecom.CallControlScope
-import androidx.core.telecom.CallsManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,13 +43,20 @@ class TalkService : Service() {
 
     /** One talk, from the tap to the last word. */
     private class Talk(val call: IncomingCall?, val byName: Boolean) {
+        var id = ""                                // what the laptop calls it
         var heard = false                          // LifePilot is there and listening
+        var over = false                           // LifePilot said goodbye
         var spoken = false                         // you said something
         var after: PhoneActions.After? = null      // what starts when it's over
         var spokeSince = false                     // it said something after that was agreed
         var leave: Job? = null
-        var lost: Job? = null
-        var telecom: CallControlScope? = null
+        var lost: Job? = null                      // a dropped line may come back by itself. If it doesn't,
+        var again: Job? = null                     // this gets a new one
+        var brokeAt = 0L                           // since when there's none
+        var redials = 0                            // since somebody last said something
+        var before: Pair<Phase, String>? = null    // what the screen said when it dropped
+        val unsent = mutableListOf<JSONObject>()
+        var known: KnownCall? = null
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -119,16 +123,25 @@ class TalkService : Service() {
     }
 
     private suspend fun open(t: Talk, say: String?) {
-        if (t.call != null) tellAndroid(t)
-        sound.start(alone = t.call == null)
+        val known = t.call != null && Build.VERSION.SDK_INT >= 34
+        sound.start(alone = !known)
+        if (known) t.known = KnownCall(this, unknown = { if (talk === t) sound.hold() }) { why -> if (talk === t) end(why) }
+        say?.let { t.unsent += JSONObject().put("type", "text").put("text", it) }
+        connect(t) { api, offer -> if (t.call == null) api.talk(offer, phone.can()) else api.answer(t.call.id, offer, phone.can()) }
+    }
+
+    /** Gets the line itself. `ask` hands the phone's offer to the laptop. */
+    private suspend fun connect(t: Talk, ask: (Api, String) -> JSONObject) {
         val api = Api(settings)
-        val c = dial(this, settings.home?.ice.orEmpty(), Line.mine, Line.theirs,
-            { s -> scope.launch { changed(t, s) } }, { m -> scope.launch { take(t, m) } })
+        var c: Wire? = null
+        c = dial(this, settings.home?.ice.orEmpty(), Line.mine, Line.theirs,
+            { s -> scope.launch { if (line === c) changed(t, s) } }, { m -> scope.launch { if (line === c) take(t, m) } })
         line = c
-        say?.let { c.send(JSONObject().put("type", "text").put("text", it)) }
+        t.unsent.forEach(c::send); t.unsent.clear()
         c.connect(muted = Line.view.value.muted) { offer ->
             withContext(Dispatchers.IO) {
-                val answer = if (t.call == null) api.talk(offer, phone.can()) else api.answer(t.call.id, offer, phone.can())
+                val answer = ask(api, offer)
+                t.id = answer.optString("call_id", t.call?.id.orEmpty())
                 answer.getString("sdp") to answer.optString("type", "answer")
             }
         }
@@ -136,12 +149,50 @@ class TalkService : Service() {
 
     private fun changed(t: Talk, s: PeerConnectionState) {
         if (talk !== t) return
+        Log.i(TAG, "the line is $s")
         t.lost?.cancel()
         when (s) {
-            PeerConnectionState.FAILED -> end(DROPPED)
+            PeerConnectionState.FAILED -> redial(t)
             PeerConnectionState.CLOSED -> end()
-            PeerConnectionState.DISCONNECTED -> t.lost = scope.launch { delay(LOST_MS); end(DROPPED) }
+            PeerConnectionState.DISCONNECTED -> {
+                t.before = Line.view.value.run { phase to what }
+                Line.change { it.copy(phase = Phase.Connecting, what = BACK) }
+                t.lost = scope.launch { delay(LOST_MS); redial(t) }
+            }
+            PeerConnectionState.CONNECTED -> t.before?.let { (phase, what) ->
+                t.before = null
+                Line.change { if (it.phase == Phase.Connecting) it.copy(phase = phase, what = what) else it }
+            }
             else -> {}
+        }
+    }
+
+    /** The line is gone and nobody hung up: gets a new one. LifePilot goes on where you were. */
+    private fun redial(t: Talk) {
+        if (talk !== t) return
+        if (t.over || t.after != null) return end()              // it was about to end anyway
+        if (!t.heard || t.redials++ == MOST_REDIALS) return end(DROPPED)
+        if (t.brokeAt == 0L) t.brokeAt = SystemClock.elapsedRealtime()
+        t.before = null
+        Line.change { v -> v.copy(phase = Phase.Connecting, what = BACK, cards = v.cards.filterNot { it is Card.Ask }) }
+        hangUp()
+        t.again?.cancel()
+        t.again = scope.launch {
+            var pause = 500L
+            while (SystemClock.elapsedRealtime() - t.brokeAt < REDIAL_MS) {
+                try {
+                    return@launch connect(t) { api, offer -> api.talk(offer, phone.can(), again = t.id) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {                         // the laptop or the network is away for a moment
+                    Log.i(TAG, "no line yet: $e")
+                    hangUp()
+                    if (e is ApiException && !e.away) return@launch end(if (e.code == 409) "" else Api.words(e, this@TalkService))
+                }
+                delay(pause)
+                pause = minOf(pause * 2, 4_000)
+            }
+            end(DROPPED)
         }
     }
 
@@ -150,13 +201,11 @@ class TalkService : Service() {
         if (talk !== t) return
         when (m.optString("type")) {
             "do" -> scope.launch { carryOut(t, m) }
-            "signalling" -> if (m.optJSONObject("message")?.optString("type") == "peerLeft") end()
+            "signalling" -> if (m.optJSONObject("message")?.optString("type") == "peerLeft") redial(t)     // or it was goodbye
             "state" -> {
-                if (!t.heard) {
-                    t.heard = true
-                    Sound.chime(listening = true)
-                    if (t.byName) scope.launch { delay(NOBODY_MS); if (talk === t && !t.spoken) end() }
-                }
+                if (!t.heard || t.brokeAt != 0L) Sound.chime(listening = true)
+                if (!t.heard && t.byName) scope.launch { delay(NOBODY_MS); if (talk === t && !t.spoken) end() }
+                t.heard = true; t.brokeAt = 0L; t.before = null
                 Line.change { it.after(m) }
                 if (t.after != null) when (Line.view.value.phase) {
                     Phase.Speaking -> { t.spokeSince = true; leaveIn(t, LAST_WORDS_MS) }
@@ -165,7 +214,10 @@ class TalkService : Service() {
                 }
             }
             else -> {
-                if (m.optString("type") == "caption" && m.optString("who") == "you") t.spoken = true
+                when (m.optString("type")) {
+                    "caption" -> { t.redials = 0; if (m.optString("who") == "you") t.spoken = true }
+                    "bye" -> t.over = true
+                }
                 Line.change { it.after(m) }
             }
         }
@@ -186,7 +238,9 @@ class TalkService : Service() {
         t.leave = scope.launch { delay(ms); if (talk === t) end() }
     }
 
-    private fun send(m: JSONObject) { line?.send(m) }
+    private fun send(m: JSONObject) { line?.send(m) ?: talk?.unsent?.add(m) }
+
+    private fun hangUp() { line?.close(); line = null }
 
     private fun mute() {
         val muted = !Line.view.value.muted
@@ -198,11 +252,9 @@ class TalkService : Service() {
     private fun end(why: String = "") {
         val t = talk ?: return
         talk = null
-        t.leave?.cancel(); t.lost?.cancel()
-        line?.close(); line = null
-        t.telecom?.let { call -> CoroutineScope(Dispatchers.Main).launch {
-            try { call.disconnect(DisconnectCause(DisconnectCause.LOCAL)) } catch (_: Exception) { }
-        } }
+        t.leave?.cancel(); t.lost?.cancel(); t.again?.cancel()
+        hangUp()
+        if (Build.VERSION.SDK_INT >= 34) t.known?.end()
         sound.stop()
         if (t.heard) Sound.chime(listening = false)
         Line.change { v -> v.copy(phase = Phase.Idle, what = "", open = false, muted = false, call = null,
@@ -216,24 +268,7 @@ class TalkService : Service() {
         }
     }
 
-    // ------------------------------------------------------------ LifePilot calling you, as Android sees it
-    private fun tellAndroid(t: Talk) {
-        try {
-            val calls = CallsManager(this)
-            calls.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE)
-            val about = CallAttributesCompat("LifePilot", Uri.parse("lifepilot:assistant"),
-                CallAttributesCompat.DIRECTION_INCOMING, CallAttributesCompat.CALL_TYPE_AUDIO_CALL)
-            scope.launch {
-                try {
-                    calls.addCall(about, onAnswer = { }, onDisconnect = { scope.launch { if (talk === t) end() } },
-                        onSetActive = { }, onSetInactive = { scope.launch { if (talk === t) end("Ended for another call.") } }) {
-                        t.telecom = this
-                        launch { answer(CallAttributesCompat.CALL_TYPE_AUDIO_CALL) }
-                    }
-                } catch (e: Exception) { Log.w(TAG, "Telecom unavailable, carrying on without it", e) }
-            }
-        } catch (e: Exception) { Log.w(TAG, "Telecom unavailable, carrying on without it", e) }
-    }
+    // ------------------------------------------------------------ between talks
 
     // ------------------------------------------------------------ between talks
     /** Listens for its name when you turned that on, stays in touch with the laptop, or goes away when it needn't do either. */
@@ -289,7 +324,10 @@ class TalkService : Service() {
         private const val ID = "id"
         private const val REASON = "reason"
         private const val DROPPED = "The line dropped. Tap to pick it up again."
-        private const val LOST_MS = 5_000L          // a dropped line may come back by itself
+        private const val BACK = "Getting the line back"
+        private const val LOST_MS = 5_000L          // how long a dropped line may take to come back by itself,
+        private const val REDIAL_MS = 30_000L       // and a new one to be got
+        private const val MOST_REDIALS = 5
         private const val LAST_WORDS_MS = 8_000L
         private const val BREATH_MS = 900L          // it pauses between sentences
         private const val HANDOVER_MS = 300L

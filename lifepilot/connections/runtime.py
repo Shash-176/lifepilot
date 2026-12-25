@@ -257,13 +257,19 @@ class Runtime:
 
     async def _call(self, conn: Mapping[str, Any], name: str, args: dict[str, Any], changes: bool,
                     timeout: float, chars: int) -> Outcome:
-        from mcp.shared.exceptions import MCPError, SessionNotFoundError
+        from mcp.shared.exceptions import MCPError, RequestTimeoutError, SessionNotFoundError
         for attempt in (1, 2):
             link = await self._open(conn)
             try:
                 res = await link.client.call_tool(name, args, read_timeout_seconds=timeout)
                 link.used = time.monotonic()
                 return Outcome(_text(res, chars), not res.is_error)
+            except RequestTimeoutError as exc:         # it may still be at it, so a change isn't tried twice
+                link.used = time.monotonic()
+                said = f"{conn['name']} didn't answer within {round(timeout)} seconds"
+                if changes:
+                    raise Unsure(f"{said}, so I can't tell if that went through") from exc
+                raise AppError(said) from exc
             except Exception as exc:  # noqa: BLE001
                 if isinstance(exc, MCPError) and not _broken(exc) and not _wants_sign_in(exc):
                     said = ASKED_BACK.format(app=conn["name"]) if "elicitation not supported" in str(exc).lower() else str(exc)

@@ -31,12 +31,12 @@ def lp():
 class Line:
     """The other end: a page or app that talks to LifePilot, through the server's own API."""
 
-    def __init__(self, lp, *, reason=YOU_STARTED, can=(), to=None, arrives=True):
-        """`to`: another line to the same server."""
+    def __init__(self, lp, *, reason=YOU_STARTED, can=(), to=None, arrives=True, device="phone", again=None):
+        """`to`: another line to the same server. `again`: the talk this device lost the line to."""
         self.lp, self.calls, self.can, self.reason = lp, to.calls if to else CallManager(lp), list(can), reason
         self.app = to.app if to else build_api(lp, token="s3cret", heartbeat_s=None, calls=self.calls)
         self.server = None if to else self.app.router.lifespan_context(self.app)
-        self.arrives, self.got = arrives, []
+        self.arrives, self.device, self.again, self.got = arrives, device, again, []
 
     async def __aenter__(self):
         if self.server:
@@ -52,7 +52,8 @@ class Line:
         if self.reason != YOU_STARTED:
             self.call_id = self.calls.offer(self.reason, text="Your essay is due").call_id
             path = f"/v1/calls/{self.call_id}/webrtc"
-        r = await self.api.post(path, json={"sdp": self.pc.localDescription.sdp, "type": "offer", "can": self.can})
+        r = await self.api.post(path, json={"sdp": self.pc.localDescription.sdp, "type": "offer", "can": self.can,
+                                            "device": self.device, "again": self.again})
         assert r.status_code == 200, r.text
         self.call_id = r.json().get("call_id") or self.call_id
         if self.arrives:
@@ -328,6 +329,50 @@ def test_a_phone_that_never_arrives(lp, monkeypatch):
     run(go())
 
 
+def test_a_device_gets_the_talk_back_it_lost(lp):
+    """The app and the page dial again by themselves, and say which talk it was. Unless you've gone on somewhere else."""
+    async def go():
+        async with FakeLive() as live, Line(lp) as phone:
+            await live.connected()
+            await phone.sees(type="state", state="listening")
+            await live.heard("What should I cook tonight?")
+            await live.say("How about dal?", 0.2)
+            await phone.sees(type="caption", who="me", text="How about dal?", done=True)
+            await phone.pc.close()                        # as the laptop sees it, you hung up
+            await phone.over()
+            assert not json.loads(lp.ledger.one("SELECT payload FROM events WHERE type='call.ended'")["payload"]).get("broke")
+            live.answer_wanted = 0
+            async with Line(lp, to=phone, again=phone.call_id) as back:
+                await live.until(lambda: live.setups == 2 and live.answer_wanted)
+                assert "How about dal?" in json.dumps(live.setup)
+                await back.sees(type="state", state="listening")
+            async with Line(lp, to=phone, device="laptop") as laptop:
+                await laptop.sees(type="state", state="listening")
+                late = {"sdp": "v=0", "type": "offer", "device": "phone", "again": back.call_id}
+                r = await phone.api.post("/v1/talk", json=late)
+                assert r.status_code == 409 and [t.call_id for t in laptop.calls.talks] == [laptop.call_id]
+    run(go())
+
+
+def test_a_try_to_get_the_talk_back_that_gets_lost_itself(lp):
+    """LifePilot heard the first try, but its answer never reached the phone. The next one still goes on with the talk."""
+    async def go():
+        async with FakeLive() as live, Line(lp) as phone:
+            await live.connected()
+            await phone.sees(type="state", state="listening")
+            await live.heard("What should I cook tonight?")
+            await live.say("How about dal?", 0.2)
+            await phone.sees(type="caption", who="me", text="How about dal?", done=True)
+            async with Line(lp, to=phone, again=phone.call_id, arrives=False) as lost:
+                await live.until(lambda: live.setups == 2)
+                async with Line(lp, to=phone, again=phone.call_id) as back:
+                    assert lost.calls.get(lost.call_id)["status"] == "ended"
+                    await live.until(lambda: live.setups == 3 and live.answer_wanted)
+                    assert "How about dal?" in json.dumps(live.setup)
+                    await back.sees(type="state", state="listening")
+    run(go())
+
+
 def test_a_restart_in_the_middle_of_a_talk(lp):
     """What was said still gets into the log, so the next talk can go on from there."""
     async def go():
@@ -341,6 +386,23 @@ def test_a_restart_in_the_middle_of_a_talk(lp):
     run(go())
     ended = json.loads(lp.ledger.one("SELECT payload FROM events WHERE type='call.ended'")["payload"])
     assert ended["broke"] and ended["transcript"] == [{"role": "user", "text": "What should I cook tonight?"}]
+
+
+def test_what_is_said_is_written_down_as_it_goes(lp, monkeypatch):
+    """So that a computer that loses its power in the middle of a talk still knows it (CallManager.left_open)."""
+    monkeypatch.setattr(concierge, "KEEP_S", 0.1)
+
+    async def go():
+        async with FakeLive() as live, Line(lp) as line:
+            await live.connected()
+            await line.sees(type="state", state="listening")
+            await live.heard("What should I cook tonight?")
+            await live.until(lambda: lp.ledger.kept(f"talk:{line.call_id}"))
+            assert lp.ledger.kept(f"talk:{line.call_id}")["transcript"] == [{"role": "user", "text": "What should I cook tonight?"}]
+            await line.pc.close()
+            await line.over()
+            assert lp.ledger.kept(f"talk:{line.call_id}") is None
+    run(go())
 
 
 def test_a_new_talk_picks_up_the_one_that_broke(lp):

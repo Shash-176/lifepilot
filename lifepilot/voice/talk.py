@@ -395,11 +395,34 @@ class Talk:
             self._answered(ask)
         return self._shown_result(name, args, result)
 
-    def finished_anyway(self, name: str, work: asyncio.Future, *, answer: bool = False) -> None:
-        """The model never heard how a tool went, because you cut in or the line broke while it ran. Let it know."""
-        if self._over or work.cancelled() or work.exception() is not None:
+    def finished_anyway(self, name: str, args: dict[str, Any], work: asyncio.Future, *, answer: bool = False) -> None:
+        """The model never heard how a tool went, because you cut in, the line broke or you hung up while it ran. Let it
+        know or, once the talk is over, you."""
+        if work.cancelled() or work.exception() is not None:
             return
-        self._to_model(f"({name} finished after all: {work.result()['message'][:1000]})", answer)
+        result, spec = work.result(), self.lp.commands.specs.get(name)
+        if not self._over:
+            self._to_model(f"({name} finished after all: {result['message'][:1000]})", answer)
+        elif (name == ANYTHING_ELSE or spec and (spec.slow or spec.needs not in (None, "phone"))) and name != "connect_app" \
+                and not (result.get("data") or {}).get("working"):       # that one sends word itself
+            asyncio.get_running_loop().run_in_executor(None, self._write, name, args, result)
+
+    def _write(self, name: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        """“Message me when you have it. Bye.” What came of it, as a message."""
+        from ..chatmodels import ModelError
+        came, text = to_read(name, result["message"], result.get("data") or {}), ""
+        if result.get("needs_confirmation"):
+            text = f"You hung up before I could ask: {came} Tell me again if you still want that."
+        elif (conv := self.lp.conversation).model is not None:
+            said = "\n".join(f"{'Them' if t.who == 'you' else 'You'}: {t.text.strip()[:300]}" for t in self.turns[-6:]
+                             if t.who != "did")
+            with contextlib.suppress(ModelError):
+                text = conv.model.respond(conv.system(self.lp.now()), [{"role": "user", "text":
+                    "(From LifePilot itself: they hung up while you were still busy with something for them. Now it's done. "
+                    f"Write them what came of it, in one to three sentences, without a greeting.\nThe end of that talk:\n{said}\n"
+                    f"What you did: {name} {json.dumps(args, ensure_ascii=False, default=str)[:1000]}\n"
+                    f"What came back: {result['message']})"}], []).text.strip()
+        self.lp.jobs.tell(text or came[:CARD_CHARS], "what you asked for in our talk")
 
     def _what(self, name: str, args: dict[str, Any]) -> str:
         """What the screen says while it runs. Empty for the quick ones, which only look like thinking."""
@@ -515,7 +538,7 @@ class Talk:
             for step in data["did"]:
                 self._did(step)
         elif result["ok"] and "\n" in (text := to_read(name, message, data)):
-            self.card("text", text, title=TITLES.get(name) or self._what(name, args).split(" ", 1)[-1])
+            self.card("text", text, title=TITLES.get(name) or self._what(name, args).removeprefix("Working in ").removeprefix("Asking "))
         if data.get("approvals"):
             self.card("note", "Waiting for your yes in the chat.")
         out = {"ok": result["ok"], "message": message[:RESULT_CHARS]}

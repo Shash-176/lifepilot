@@ -84,6 +84,8 @@ class OfferIn(BaseModel):
 
 class TalkIn(OfferIn):
     reason: str | None = Field(default=None, max_length=200)       # only when it isn't you starting to talk
+    device: str | None = Field(default=None, max_length=100)       # which phone or browser this is
+    again: str | None = Field(default=None, max_length=40)         # the talk it lost the line to and wants back
 
 
 class DidIn(BaseModel):
@@ -196,6 +198,15 @@ def voice_trouble(s: Settings) -> str | None:
     return None
 
 
+def load_voice() -> None:
+    """The voice library takes a few seconds to load. Doing that now makes the first talk open as fast as the next ones."""
+    try:
+        from .voice.concierge import load
+        load()
+    except Exception:  # noqa: BLE001 - the talk that needs it will say what's wrong
+        log.exception("couldn't load the voice library")
+
+
 def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
               notifier: Notifier | None = None, calls: CallManager | None = None,
               heartbeat_s: float | None = 60.0, extra_startup=None, extra_shutdown=None,
@@ -271,6 +282,8 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         jobs_task = (asyncio.create_task(lp.jobs.keep_working(deliver, stop, jobs_poll_s))
                      if heartbeat_s and jobs_poll_s else None)
         watcher = asyncio.create_task(watch_control(stop)) if request_exit else None
+        if heartbeat_s and voice_trouble(lp.s) is None:
+            app.state.warming = asyncio.create_task(asyncio.to_thread(load_voice))
         if extra_startup:
             await extra_startup()
         try:
@@ -553,8 +566,10 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         """You start talking: one request, so the line is open as soon as possible."""
         if trouble := voice_trouble(lp.s):
             raise HTTPException(status_code=501, detail=trouble)
+        if body.again and calls.went_on(body.again, body.device):
+            raise HTTPException(status_code=409, detail="The talk went on somewhere else.")
         await calls.talks.make_way()
-        offer = calls.offer(body.reason or YOU_STARTED, direction="incoming")
+        offer = calls.offer(body.reason or YOU_STARTED, direction="incoming", device=body.device, again=body.again)
         calls.answered(offer.call_id)
         try:
             return {"call_id": offer.call_id, **await join(offer.call_id, body)}

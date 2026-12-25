@@ -7,6 +7,7 @@ import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.media.AudioManager
+import android.os.SystemClock
 import android.telecom.TelecomManager
 import kotlinx.coroutines.CompletableDeferred
 import org.json.JSONObject
@@ -63,7 +64,7 @@ class TalkServiceTest {
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         TalkService.dial = { _, _, _, _, state, message -> Fake(state, message).also { wires += it } }
         TalkService.listen = { _, called -> Ears(called).also { ears += it } }
-        laptop.on("POST /v1/talk") { """{"sdp":"its answer","type":"answer"}""" }
+        laptop.on("POST /v1/talk") { """{"call_id":"t1","sdp":"its answer","type":"answer"}""" }
         Settings(app).reach = false                // staying in touch between talks has tests of its own, below
         InFront.onActivityStarted(screen)
         service = Robolectric.buildService(TalkService::class.java).create()
@@ -183,13 +184,96 @@ class TalkServiceTest {
     @Test fun aLineThatComesBackGoesOn() {
         talk()
         wire.state(PeerConnectionState.DISCONNECTED); pass(3_000)
+        assertEquals("Getting the line back", view.label)
         wire.state(PeerConnectionState.CONNECTED); pass(10_000)
-        assertTrue(view.open)
-        wire.state(PeerConnectionState.DISCONNECTED); pass(6_000)
-        assertFalse(view.open)
+        assertEquals("Listening" to 1, view.label to wires.size)
+    }
+
+    /** Out of the Wi-Fi's reach, or the laptop restarted: the talk goes on by itself, without a tap. */
+    @Test fun aLineThatDroppedIsDialledAgain() {
+        talk("What should I cook?")
+        wire.says("type" to "caption", "who" to "me", "text" to "How about dal?")
+        wire.says("type" to "card", "kind" to "confirm", "id" to "a1", "text" to "Add lentils? Say yes to confirm.")
+        until("the question") { view.cards.isNotEmpty() }
+        laptop.on("POST /v1/talk") { """{"call_id":"t2","sdp":"its answer","type":"answer"}""" }
+        wire.state(PeerConnectionState.DISCONNECTED); pass(5_100)
+        until("a second line") { wires.size == 2 && wire.answered.isCompleted }
+        assertTrue(wires[0].closed)
+        assertEquals("t1", laptop.asked.last().body.getString("again"))
+        assertEquals("Getting the line back", view.label)
+        assertEquals("what was said stays, and the open question goes", "How about dal?" to 0, view.me to view.cards.size)
+        wires[0].state(PeerConnectionState.CLOSED); pass(100)
+        assertTrue("the old line has no say any more", view.open)
+        wire.state(PeerConnectionState.CONNECTED)
+        wire.says("type" to "state", "state" to "listening")
+        until("listening again") { view.label == "Listening" }
+
+        laptop.on("POST /v1/talk") { """{"call_id":"t3","sdp":"its answer","type":"answer"}""" }
+        wire.state(PeerConnectionState.FAILED); pass(100)
+        until("a third line") { wires.size == 3 && wire.answered.isCompleted }
+        assertEquals("t2", laptop.asked.last().body.getString("again"))
+        TalkService.end()
+        assertEquals("", view.trouble)
+    }
+
+    private fun lose() { wire.state(PeerConnectionState.FAILED); pass(100) }
+
+    @Test fun aLaptopThatStaysAwayIsGivenUp() {
+        talk()
+        laptop.on("POST /v1/talk", code = 502) { "" }              // Tailscale answers, and LifePilot isn't there
+        val from = SystemClock.elapsedRealtime()
+        lose()
+        until("the end") { pass(100); !view.open }
+        val tried = SystemClock.elapsedRealtime() - from
+        assertTrue("for half a minute, and not $tried ms", tried in 30_000..36_000)
+        assertTrue("${wires.size} lines", wires.size in 8..14 && wires.all { it.closed })
         assertEquals("The line dropped. Tap to pick it up again.", view.trouble)
+        laptop.on("POST /v1/talk") { """{"call_id":"t2","sdp":"its answer","type":"answer"}""" }
         talk()
         assertEquals("trouble is forgotten once it works again", "", view.trouble)
+        assertFalse("and it's a talk of its own", laptop.asked.last().body.has("again"))
+    }
+
+    @Test fun whatYouTypeWhileTheresNoLineIsSentAfterwards() {
+        talk()
+        laptop.on("POST /v1/talk", code = 502) { "" }
+        lose()
+        until("no line") { wires.size > 1 && wire.closed }
+        assertTrue(TalkService.say("And milk."))
+        laptop.on("POST /v1/talk") { """{"call_id":"t2","sdp":"its answer","type":"answer"}""" }
+        until("the line") { pass(500); wire.answered.isCompleted && !wire.closed }
+        assertTrue(wires.any { w -> w.sent.any { it.getString("text") == "And milk." } })
+    }
+
+    @Test fun aTalkThatWentOnElsewhereJustEnds() {
+        talk()
+        laptop.on("POST /v1/talk", code = 409) { """{"detail":"The talk went on somewhere else."}""" }
+        lose()
+        until("the end") { !view.open }
+        assertEquals("", view.trouble)
+    }
+
+    @Test fun afterAGoodbyeNobodyDialsAgain() {
+        talk()
+        wire.says("type" to "bye", "why" to "moved", "text" to "")
+        lose()
+        until("the end") { !view.open }
+        assertEquals(1 to "", wires.size to view.trouble)
+    }
+
+    /** The laptop restarts LifePilot, say for an update, and closes its lines properly first. */
+    @Test fun aLineTheLaptopClosedWithoutAGoodbyeIsDialledAgain() {
+        talk()
+        fun leaves() = wire.says("type" to "signalling", "message" to JSONObject().put("type", "peerLeft"))
+        repeat(5) { n ->
+            leaves()
+            until("line ${n + 2}") { wires.size == n + 2 && wire.answered.isCompleted }
+            wire.says("type" to "state", "state" to "listening")
+            until("listening again") { view.label == "Listening" }
+        }
+        leaves()
+        until("the end, because this leads nowhere") { !view.open }
+        assertEquals("The line dropped. Tap to pick it up again.", view.trouble)
     }
 
     @Test fun lifePilotHangsUp() {

@@ -29,7 +29,8 @@ How you talk:
 - When they ask for something you can do, do it, then say in a few words what changed. Don't explain your steps, and
   don't end every answer with an offer to help.
 - If a tool takes a moment, say two or three words first ("One moment.", "Checking."), keep talking with them if they
-  talk, and tell them once it's in. Never claim something is done before the tool says so.
+  talk, and tell them once it's in. Never claim something is done before the tool says so. If they want to go before
+  it's in, say you'll message them, which happens by itself, and hang up.
 - Use their name, or what they've asked to be called, now and then.
 - If you didn't catch something, ask. Never guess names, amounts, dates or times, and never invent tasks.
 - A screen shows them your words, links, lists and what changed. Say the gist; never read out links, ids or long lists.
@@ -88,20 +89,21 @@ def briefing(lp: "LifePilot", *, reason: str, said: str = "", now: datetime | No
     return "\n".join([*lines, *again])
 
 
-def broken_off(lp: "LifePilot", now: datetime | None = None) -> list[str]:
-    """The end of the last talk, if its line broke a moment ago, so the next one can pick it up where it stopped."""
-    ev = lp.ledger.one("SELECT ts, payload FROM events WHERE type IN ('call.ended','call.missed') ORDER BY id DESC LIMIT 1")
-    last = json.loads(ev["payload"]) if ev else {}
-    if not last.get("broke") or (now or lp.now()) - datetime.fromisoformat(ev["ts"]) > PICK_UP_WITHIN:
-        return []
-    call = lp.ledger.one("SELECT reason, direction FROM calls WHERE id=?", last["call"])
-    said = [m for m in last.get("transcript") or [] if m["role"] != "did"][-8:]
-    if not said and call["direction"] == "incoming":
-        return []
-    return ["The line between you and them broke a moment ago, in the middle of a talk"
-            + (f" (you had called them: {call['reason']})" if call["direction"] == "outgoing" else "")
-            + ". This is the same talk, going on. The end of it so far:",
-            *(f"- {'They' if m['role'] == 'user' else 'You'}: {m['text'][:500]}" for m in said)]
+def broken_off(lp: "LifePilot", lost: str | None = None, now: datetime | None = None) -> list[str]:
+    """The end of the last talk, if its line broke a moment ago, so the next one can pick it up where it stopped. `lost`:
+    your phone or browser says it lost the line to this one."""
+    for ev in lp.ledger.query("SELECT ts, payload FROM events WHERE type IN ('call.ended','call.missed') ORDER BY id DESC LIMIT 9"):
+        last = json.loads(ev["payload"])
+        if not (last["call"] == lost or last.get("broke")) or (now or lp.now()) - datetime.fromisoformat(ev["ts"]) > PICK_UP_WITHIN:
+            break
+        call = lp.ledger.one("SELECT reason, direction FROM calls WHERE id=?", last["call"])
+        said = [m for m in last.get("transcript") or [] if m["role"] != "did"][-8:]
+        if said or call["direction"] == "outgoing":          # or it was only an attempt to get the line back
+            return ["The line between you and them broke a moment ago, in the middle of a talk"
+                    + (f" (you had called them: {call['reason']})" if call["direction"] == "outgoing" else "")
+                    + ". This is the same talk, going on. They may not have heard the last thing you said. The end of it so far:",
+                    *(f"- {'They' if m['role'] == 'user' else 'You'}: {m['text'][:500]}" for m in said)]
+    return []
 
 
 def idea_to_resurface(lp: "LifePilot", topic: str, now: datetime):

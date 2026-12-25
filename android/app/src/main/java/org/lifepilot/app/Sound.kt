@@ -31,23 +31,26 @@ class Sound(context: Context, private val taken: () -> Unit) {
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = route()
     }
 
-    /** `alone` is a talk you started. A call from LifePilot is known to Android, which quiets the rest itself. */
+    /** `alone`: unless this is a call that Android knows of (KnownCall.kt), which quiets the rest itself. */
     fun start(alone: Boolean) {
         on = true
         speaker = true
-        if (alone) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setOnAudioFocusChangeListener({
-                    if (it == AudioManager.AUDIOFOCUS_LOSS || it == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) taken()
-                }, Handler(Looper.getMainLooper())).build()
-            am.requestAudioFocus(request)
-            focus = request
-        }
+        if (alone) hold()
         am.mode = AudioManager.MODE_IN_COMMUNICATION
         am.registerAudioDeviceCallback(changes, Handler(Looper.getMainLooper()))
         route()
+    }
+
+    fun hold() {
+        if (!on || focus != null) return
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setOnAudioFocusChangeListener({
+                if (it == AudioManager.AUDIOFOCUS_LOSS || it == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) taken()
+            }, Handler(Looper.getMainLooper())).build()
+        am.requestAudioFocus(request)
+        focus = request
     }
 
     fun speaker(loud: Boolean) { speaker = loud; route() }

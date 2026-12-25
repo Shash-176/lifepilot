@@ -44,8 +44,19 @@ START_S = 6.0          # how long to keep trying when a talk begins,
 BACK_S = 25.0          # and when the line breaks in the middle of one
 STEADY_S = 10.0        # a line that has held this long is fine again
 ARRIVE_S = 20.0        # your phone or browser has to be on the line by then
+KEEP_S = 2.0           # how often what's been said so far is written down
 # How often to check that the line is still there. A silent break is noticed within 14 seconds, and not after 40.
 CHECKS = {"ping_interval": 5, "ping_timeout": 8, "close_timeout": 1}
+
+
+def load() -> None:
+    """Bring in the voice library, which takes a few seconds, so the first talk doesn't have to wait for it."""
+    import pipecat.pipeline.worker  # noqa: F401
+    import pipecat.processors.aggregators.llm_response_universal  # noqa: F401
+    import pipecat.services.google.gemini_live.llm  # noqa: F401
+    import pipecat.transports.smallwebrtc.request_handler  # noqa: F401
+    import pipecat.transports.smallwebrtc.transport  # noqa: F401
+    import pipecat.workers.runner  # noqa: F401
 
 
 def build_tools(talk: Talk) -> list[tuple[Any, Callable, bool]]:
@@ -54,16 +65,16 @@ def build_tools(talk: Talk) -> list[tuple[Any, Callable, bool]]:
 
     def handler_for(name: str):
         async def handler(params) -> None:
-            line = talk.lines
-            work = asyncio.ensure_future(talk.use(name, dict(params.arguments or {})))
+            line, args = talk.lines, dict(params.arguments or {})
+            work = asyncio.ensure_future(talk.use(name, args))
             try:
                 result = await asyncio.shield(work)
-            except asyncio.CancelledError:       # you cut in while it ran: it still finishes, so say how it went
-                work.add_done_callback(lambda w: talk.finished_anyway(name, w))
+            except asyncio.CancelledError:       # you cut in or hung up while it ran: it still finishes, so say how it went
+                work.add_done_callback(lambda w: talk.finished_anyway(name, args, w))
                 raise
             await params.result_callback(result)
             if talk.lines != line:               # the line broke meanwhile, and the one that's back never asked for this
-                talk.finished_anyway(name, work, answer=True)
+                talk.finished_anyway(name, args, work, answer=True)
         return handler
 
     async def end_call(params) -> None:
@@ -297,7 +308,7 @@ async def run_call(connection, lp: "LifePilot", calls: "CallManager", call_id: s
 
     talk = Talk(lp, call_id, can=can, send=to_screen, inject=to_model)
     with lp.phones.here(talk.source, talk.phone):
-        again = broken_off(lp) if yours else []
+        again = broken_off(lp, opening.get("again")) if yours else []
         system = briefing(lp, reason=reason, said=opening.get("text", ""), name=s.user_name or "the user", again=again)
         # When LifePilot is the one to speak first, this is what it goes by. In a talk you start, you do.
         first = ""
@@ -350,10 +361,14 @@ async def run_call(connection, lp: "LifePilot", calls: "CallManager", call_id: s
         async def mind() -> None:
             """End a talk nobody is in any more, and one whose voice is gone for good."""
             limit = s.talk_max_silence_s if yours else s.call_max_silence_s
-            started = loop.time()
+            started = kept_at = loop.time()
+            kept: list[dict[str, str]] = []
             while not talk.leaving:
                 await asyncio.sleep(0.5)
                 await llm.mind()
+                if loop.time() - kept_at > KEEP_S and (said := talk.transcript()) != kept:
+                    kept, kept_at = said, loop.time()
+                    await asyncio.to_thread(calls.so_far, call_id, said, others=talk.trust.reads > 0)
                 if llm.broke is not None:
                     talk.bye("trouble", trouble_words(llm.broke, s.voice_model))
                     await asyncio.sleep(0.2)         # let that reach the screen before the line closes

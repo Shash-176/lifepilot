@@ -361,6 +361,19 @@ class Ledger:
             self._apply(ev)
         return ev.id
 
+    def keep(self, key: str, value: Any | None) -> None:
+        """Hold on to something for a while that isn't part of the log. None lets go of it."""
+        with self._lock, contextlib.nullcontext() if self._batching else self.db:
+            if value is None:
+                self.db.execute("DELETE FROM meta WHERE key=?", (f"kept:{key}",))
+            else:
+                self.db.execute("INSERT INTO meta(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                                (f"kept:{key}", json.dumps(value, ensure_ascii=False)))
+
+    def kept(self, key: str) -> Any | None:
+        row = self.one("SELECT value FROM meta WHERE key=?", f"kept:{key}")
+        return json.loads(row["value"]) if row else None
+
     # ----------------------------------------------------------- projections
     def _apply(self, ev: Event) -> None:
         p, x = ev.payload, self.db.execute
