@@ -42,10 +42,13 @@ class Perfect:
 
 
 class Paced:
-    """The real model, not faster than its free limit allows, and patient when it's busy."""
+    """The real model, not faster than its free limit allows, and patient when it's busy. Only that one: the others
+    that would take over in real use have to pass the exam themselves (LIFEPILOT_CHAT_MODEL)."""
 
     def __init__(self, model, every_s: float):
         self.inner, self.every_s, self.last = model, every_s, 0.0
+        if hasattr(model, "models"):
+            model.models = model.models[:1]
         self.provider, self.model, self.asked = model.provider, model.model, 0
         self.held = 0.0            # how long it was kept waiting here, which is no wait of yours
         if hasattr(model, "search"):
@@ -60,9 +63,9 @@ class Paced:
             try:
                 return self.inner.respond(system, messages, tools)
             except ModelError as exc:
-                if again == 3 or "API key" in str(exc) or "model name" in str(exc):
+                if again == 3 or exc.kind in ("refused", "retired") or "for today" in str(exc):
                     raise
-                time.sleep(20 * (again + 1) if "free limit" in str(exc) else 3)
+                time.sleep(20 * (again + 1) if exc.kind == "limit" else 3)
         raise AssertionError
 
 

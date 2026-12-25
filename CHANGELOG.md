@@ -16,6 +16,15 @@ with other AI agents.
   runs is what the question described.
 * The voice model gets the tools a talk needs most. `anything_else` passes the rest to the chat model.
 * The weather, now or for a day in the next two weeks, from Open-Meteo.com (free, no key). It asks once where you live.
+* Web search works with a free Gemini key: it goes through search services that need none. Google leaves its own search out
+  of free keys, so it's now the choice for a paid one (`LIFEPILOT_SEARCH=google`).
+
+**When Google doesn't answer**
+* A second free model takes over when the first has used up its limit, is overloaded or has been retired.
+* It says what's wrong in plain words: offline, a limit, a key that isn't accepted.
+* Everyday requests still work without any model: your list, reminders, calls, quiet, spending, the weather, a web search.
+  A question it can't answer is said to be one. It used to become a task.
+* An empty answer from the model is asked for again. It used to be shown as "Done.", with nothing done.
 
 **Other apps and agents** ([docs/connections.md](docs/connections.md))
 * Connect Notion, Todoist, Canva, Linear, GitHub, Zapier, Hugging Face, DeepWiki, or any app with an MCP server, by
@@ -87,7 +96,6 @@ with other AI agents.
   A clock time was sometimes read as the end of the day.
 * A plain "yes" does exactly what the question described.
 * When the model fails halfway, the answer is what was already done. It used to start over, and could log a payment twice.
-* A full minute of Gemini's free limit is waited out instead of failing the message.
 * The app's pages no longer slip under the status and navigation bars on Android 15.
 * The app says so when it's your phone that's offline, and a page that stops working can be opened again.
 * Background jobs, and answers from other agents, also run and arrive when only the Telegram bot is running.

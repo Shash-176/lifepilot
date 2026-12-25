@@ -26,6 +26,7 @@ from .quiet import Quiet
 from .routines import Routines
 from .router import Item, route
 from .router.when import label
+from .search import Search
 from .weather import Weather
 
 
@@ -70,6 +71,7 @@ class LifePilot:
         self.weather = Weather(self)             # once it knows where you live
         self.jobs = Jobs(self)
         self.connections = Connections(self)     # apps and other agents, once you connect them
+        self.search = Search(self)               # the web
         self.distraction = DistractionWatch(self)
         self._browser = None
         self.google = Google(self.s)               # Calendar and Gmail, once you connect them

@@ -90,6 +90,15 @@ and it answers:
 | Risk | Sorts every tool of an app into look, change, ask first and never | `lifepilot/connections/risk.py` |
 | Desk | Work handed to other agents, up to three at once, each on its own thread | `lifepilot/connections/desk.py`, `agents.py`, `a2a.py` |
 
+### Looking things up
+
+| Piece | What it does | Where |
+| --- | --- | --- |
+| Web search | Asks a search service that needs no key, and the next one when that has had enough. Reads whatever shape they answer in | `lifepilot/search.py` |
+| Page reader and browser | Read and use public pages, only through the gate below | `lifepilot/web.py`, `browser.py` |
+| Weather | Forecasts from Open-Meteo, for a town it was told | `lifepilot/weather.py` |
+| Without a model | Everyday requests by their wording, for when no model answers | `lifepilot/basics.py` |
+
 ## Rules and approvals
 
 Every change goes through a rules layer (`lifepilot/policy.py`) before it happens. For each command,

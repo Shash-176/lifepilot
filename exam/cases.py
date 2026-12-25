@@ -447,11 +447,13 @@ def _(w: World) -> Iterator[str]:
         yield "it didn't answer the question"
 
 
-@case("look it up", "What time does the Taj Mahal open tomorrow, and is it closed on Fridays?", online=True,
-      ideal=(do("web_search", query="Taj Mahal opening hours closed Friday"), "Sunrise to sunset, closed on Fridays."))
+@case("look it up", "Who won the last football World Cup?", online=True, aloud=True,
+      ideal=(do("web_search", query="football World Cup 2026 winner"), "Spain, 1-0 against Argentina in the final in July 2026."))
 def _(w: World) -> Iterator[str]:
-    if not w.has("friday"):
-        yield "it didn't answer about Fridays"
+    if "web_search" not in w.tools:
+        yield "it answered from memory, which ends before that final"
+    if not w.has("spain"):
+        yield "it didn't say Spain"
     yield from nothing_changed(w)
 
 

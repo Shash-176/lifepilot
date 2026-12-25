@@ -147,12 +147,13 @@ class Runtime:
                     link.closing.set()
 
     # -------------------------------------------------------- what others use
-    def tools(self, conn: Mapping[str, Any], *, refresh: bool = False) -> list[Tool]:
-        return self.run(self._tools(conn, refresh), CONNECT_S * 2)
+    def tools(self, conn: Mapping[str, Any], *, refresh: bool = False, within: float = CONNECT_S * 2) -> list[Tool]:
+        return self.run(self._tools(conn, refresh), within)
 
     def call(self, conn: Mapping[str, Any], name: str, args: dict[str, Any], *, changes: bool,
-             timeout: float = CALL_S) -> Outcome:
-        return self.run(self._call(conn, name, args, changes, timeout), timeout + CONNECT_S)
+             timeout: float = CALL_S, within: float | None = None, chars: int = RESULT_CHARS) -> Outcome:
+        """`timeout` is for the app to answer. `within` also counts connecting to it. `chars`: the most of an answer."""
+        return self.run(self._call(conn, name, args, changes, timeout, chars), within or timeout + CONNECT_S)
 
     def close(self, app_id: str) -> None:
         """Drop an open connection, so the next use connects afresh (a new key, a new sign-in, or none)."""
@@ -255,14 +256,14 @@ class Runtime:
         raise AssertionError("unreachable")
 
     async def _call(self, conn: Mapping[str, Any], name: str, args: dict[str, Any], changes: bool,
-                    timeout: float) -> Outcome:
+                    timeout: float, chars: int) -> Outcome:
         from mcp.shared.exceptions import MCPError, SessionNotFoundError
         for attempt in (1, 2):
             link = await self._open(conn)
             try:
                 res = await link.client.call_tool(name, args, read_timeout_seconds=timeout)
                 link.used = time.monotonic()
-                return Outcome(_text(res), not res.is_error)
+                return Outcome(_text(res, chars), not res.is_error)
             except Exception as exc:  # noqa: BLE001
                 if isinstance(exc, MCPError) and not _broken(exc) and not _wants_sign_in(exc):
                     said = ASKED_BACK.format(app=conn["name"]) if "elicitation not supported" in str(exc).lower() else str(exc)
@@ -289,7 +290,7 @@ def _tool(t: Any) -> Tool:
                 t.input_schema or {}, hints)
 
 
-def _text(res: Any) -> str:
+def _text(res: Any, chars: int = RESULT_CHARS) -> str:
     """A tool's answer as text for the model, cut to a length it can work with."""
     out = []
     for c in res.content or []:
@@ -305,11 +306,11 @@ def _text(res: Any) -> str:
     text = "\n".join(out).strip()
     if not text and res.structured_content is not None:
         text = json.dumps(res.structured_content, ensure_ascii=False, default=str)
-    return _short(text or ("It didn't work." if res.is_error else "Done."))
+    return _short(text or ("It didn't work." if res.is_error else "Done."), chars)
 
 
-def _short(text: str) -> str:
-    return text if len(text) <= RESULT_CHARS else text[:RESULT_CHARS] + "\n… (cut: ask for less at a time)"
+def _short(text: str, chars: int = RESULT_CHARS) -> str:
+    return text if len(text) <= chars else text[:chars] + "\n… (cut: ask for less at a time)"
 
 
 def _leaves(exc: BaseException) -> list[BaseException]:

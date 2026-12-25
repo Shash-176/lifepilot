@@ -77,5 +77,6 @@ uses some battery.
 * A talk is kept as text in the same thread as the chat, so you can find it later: "what did we say about the trip?"
 * It speaks English, Hindi or Hinglish, whichever you use. `LIFEPILOT_LANGUAGE` fixes one.
 * `LIFEPILOT_VOICE` picks another voice, and `LIFEPILOT_USER_NAME` is what it calls you.
+* When it looks something up, the pages it found are on the screen. [Where it searches](jobs.md#web-search-and-pages)
 * For the weather it asks once where you live. Forecasts come from [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0),
   which gets the place you ask about and nothing about you.

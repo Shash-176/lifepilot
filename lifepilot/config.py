@@ -54,7 +54,9 @@ class Settings:
 
     # The conversation (chat page, Telegram free text): auto | gemini | claude | ollama | off
     chat: str = "auto"                 # auto = Gemini if GOOGLE_API_KEY is set, else no model (rules only)
-    chat_model: str = ""               # default per provider; Gemini: gemini-3.1-flash-lite
+    chat_model: str = ""               # default per provider; Gemini's are in chatmodels.py
+
+    search: str = "free"               # the web: free (services that need no key) | google (needs a paid key) | off
 
     # Voice notes -> text (faster-whisper, runs locally)
     whisper_model: str = "small"
@@ -119,6 +121,7 @@ class Settings:
         s.ollama_model = e("OLLAMA_MODEL", s.ollama_model)
         s.chat = e("LIFEPILOT_CHAT", s.chat).lower()
         s.chat_model = e("LIFEPILOT_CHAT_MODEL", s.chat_model)
+        s.search = e("LIFEPILOT_SEARCH", s.search).lower()
         s.whisper_model = e("WHISPER_MODEL", s.whisper_model)
         s.shadow_mode = _bool(e("SHADOW_MODE"), s.shadow_mode)
         s.debrief_time = _parse_time(e("DEBRIEF_TIME", ""), s.debrief_time)

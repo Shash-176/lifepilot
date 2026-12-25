@@ -18,8 +18,9 @@ view and is searchable (`search_history`).
 When a step needs a yes, the question and the exact step are kept together. If your next message is a plain yes, that
 step runs, as it was asked, before the model gets a say in it.
 
-Without a model (LIFEPILOT_CHAT=off, or no key), a message is routed by the rules router like a
-capture, and a few plain questions ("what now", "my tasks", "plan", "money") get direct answers.
+Without a model (LIFEPILOT_CHAT=off, no key, or one that can't answer right now), the everyday requests
+are understood by their wording (basics.py), what you tell it goes through the rules router like a
+capture, and for the rest it says that it can't.
 """
 from __future__ import annotations
 
@@ -31,8 +32,9 @@ import re
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from . import basics
 from .chatmodels import ChatModel, ModelError, ToolCall, Turn, chat_model
-from .commands import CommandError
+from .commands import CommandError, to_read
 from .phone import Phone
 from .trust import Trust, of_thread
 
@@ -100,6 +102,11 @@ _YES_WORDS = re.compile(
 def plain_yes(text: str) -> bool:
     """A yes and nothing else. “Yes, but tomorrow” isn't one: what they add may change what's to be done."""
     return _yes(text) and _YES_WORDS.fullmatch(text.strip()) is not None
+
+
+def _as_links(sources: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Where a search found something, to tap."""
+    return [{"label": s["title"], "url": s["url"], "source": True} for s in sources[:3]]
 
 
 def _with_user(history: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
@@ -219,15 +226,15 @@ class Conversation:
         history, trust = self._history(channel), of_thread(self.lp, channel=channel, limit=HISTORY)
         trust.heard(text)
         mine = self.post("you", text, channel=channel, source=door, now=now)
+        without = functools.partial(asyncio.to_thread, self._without_model, text, waiting, door=door, now=now, cause=mine)
         if self.model is None:
-            answer, meta = self._without_model(text, door=door, now=now, cause=mine)
+            answer, meta = await without()
         else:
             try:
                 answer, meta = await self._with_model(text, history, waiting, door=door, now=now, trust=trust)
             except ModelError as exc:
                 log.warning("chat model failed: %s", exc)
-                answer, meta = self._without_model(text, door=door, now=now, cause=mine)
-                answer = f"{exc}, so I handled this without it.\n{answer}"
+                answer, meta = await without(why=str(exc))
                 meta["model_error"] = str(exc)
         self.post("assistant", answer, channel=channel, source=door, meta=meta, now=now, cause=mine)
         return {"messages": self.thread(channel=channel, after=mine - 1, limit=50)}
@@ -270,8 +277,10 @@ class Conversation:
         approvals: list[int] = []
         usage = {"in": 0, "out": 0}
         suggestions: list[str] = []
-        links: list[dict[str, str]] = []
+        links: list[dict[str, Any]] = []
+        sources: list[dict[str, Any]] = []
         details: list[dict[str, str]] = []
+        told: list[str] = []
         turn, trouble = Turn(""), ""
         may_confirm = {w["name"] for w in yes_to}
         reads = trust.reads
@@ -286,9 +295,12 @@ class Conversation:
                 suggestions.append(data.pop("suggestions_html"))
             if data.get("link"):                    # for the screen; the model only hears that it's there
                 links.append(data.pop("link"))
+            if data.get("sources"):
+                sources[:] = _as_links(data["sources"])
             if data.get("details"):
                 details[:] = data.pop("details")
             approvals.extend(data.get("approvals", []))
+            told.append(to_read(call.name, r["message"], data) or r["message"])
             used.append({"name": call.name, "ok": r["ok"], "message": r["message"]}
                         | ({"asked": True} if r.get("needs_confirmation") else {}))
             if r.get("needs_confirmation"):
@@ -320,12 +332,14 @@ class Conversation:
             for k in usage:
                 usage[k] += turn.usage.get(k, 0)
             if not turn.calls:
+                if not turn.text and not used:
+                    raise ModelError("the language model sent nothing back")          # and that's no "Done."
                 break
             msgs.append({"role": "assistant", "text": turn.text, "calls": turn.calls, "raw": turn.raw})
             results = [(call, await run(call)) for call in turn.calls]
             may_confirm = set()                 # one yes, one use
             msgs.append({"role": "tool", "results": results})
-        answer = turn.text or "\n".join(u["message"] for u in used) or "Done."
+        answer = turn.text or "\n".join(told) or "Done."
         meta: dict[str, Any] = {"model": f"{model.provider}:{model.model}", "usage": usage}
         if trouble:
             meta["model_error"] = trouble
@@ -338,8 +352,8 @@ class Conversation:
             meta["approvals"] = approvals
         if suggestions:
             meta["search_suggestions"] = suggestions[-3:]   # Google asks for these next to grounded results
-        if links:
-            meta["links"] = links[-4:]
+        if links or sources:
+            meta["links"] = links[-4:] + sources
         if details and asked:
             meta["details"] = details                       # exactly what a yes would send
         if trust.reads > reads:
@@ -388,23 +402,58 @@ class Conversation:
         return answer, meta, [*msgs, {"role": "assistant", "text": answer}][-12:]
 
     # ------------------------------------------------------ without a model
-    _QUESTIONS = (
-        (re.compile(r"^\s*(what now|what next|what should i do|next)\b", re.I), "what_now", {}),
-        (re.compile(r"^\s*(my )?tasks\b|^\s*list\b", re.I), "list_tasks", {}),
-        (re.compile(r"^\s*(plan|today'?s plan|plan today)\b", re.I), "plan_today", {}),
-        (re.compile(r"^\s*(money|spent|spending)\b", re.I), "money_summary", {}),
-    )
-
-    def _without_model(self, text: str, *, door: str, now: datetime, cause: int) -> tuple[str, dict[str, Any]]:
+    def _without_model(self, text: str, waiting: list[dict[str, Any]], *, door: str, now: datetime, cause: int,
+                       why: str = "") -> tuple[str, dict[str, Any]]:
+        """Answer by the rules alone. `waiting`: the steps the last reply asked a yes for. `why`: what keeps the model
+        from answering, when there is one."""
         from .core import describe
-        for pattern, name, args in self._QUESTIONS:
-            if pattern.search(text):
-                res = self.lp.commands.run(name, args, actor="user", source=f"chat:{door}", utterance=text, now=now)
-                return res.message, {"model": None, "tools": [{"name": name, "ok": res.ok, "message": res.message}]}
-        m = re.match(r"\s*(?:search|find)\s+(.+)", text, re.I)
-        if m:
-            res = self.lp.commands.run("search_history", {"query": m.group(1)}, source=f"chat:{door}", now=now)
-            return res.message, {"model": None, "tools": [{"name": "search_history", "ok": True, "message": res.message}]}
-        res = self.lp.capture(text, source=f"chat:{door}", now=now, cause=cause)
-        lines = [describe(c) for c in res.captured] or ["Got it."]
-        return "\n".join(lines), {"model": None, "captured": [c.id for c in res.captured]}
+        source = f"chat:{door}"
+        parts = ([basics.Step(w["name"], {**w["args"], "confirm": True}) for w in waiting] if waiting and plain_yes(text) else
+                 basics.understand(text, self.lp, now, source=source))
+        lines: list[str] = []
+        used: list[dict[str, Any]] = []
+        asked: list[dict[str, Any]] = []
+        links: list[dict[str, Any]] = []
+        captured: list[int] = []
+        for part in parts:
+            if isinstance(part, basics.Answer):
+                lines.append(part.text)
+            elif isinstance(part, basics.Step):
+                try:
+                    res = self.lp.commands.run(part.name, part.args, actor="user", source=source, utterance=text, now=now)
+                except CommandError as exc:
+                    used.append({"name": part.name, "ok": False, "message": f"Couldn't do that: {exc}."})
+                else:
+                    used.append({"name": part.name, "ok": res.ok, "message": res.message})
+                    if res.needs_confirmation:
+                        asked.append({"name": part.name, "args": part.args})
+                    if res.data.get("link"):
+                        links.append(res.data["link"])
+                    links += _as_links(res.data.get("sources", []))
+                    if res.ok:
+                        lines.append(to_read(part.name, res.message, res.data) or res.message)
+                        continue
+                lines.append(used[-1]["message"])
+            elif isinstance(part, str):
+                res = self.lp.capture(part, source=source, now=now, cause=cause)
+                captured += [c.id for c in res.captured]
+                lines += [describe(c) for c in res.captured] or ["Got it."]
+        why = why[:1].upper() + why[1:]
+        if any(isinstance(p, basics.Unsaid) for p in parts):
+            can = f"What still works is {basics.WORKS}."
+            lines.append(f"{why}, so I can't {'do the rest' if lines else 'help with that'} right now. {can}" if why else
+                         "For that I need a language model. A Gemini key is free: put it in the .env file as GOOGLE_API_KEY and "
+                         f"restart me. {can}")
+        elif why:
+            lines.insert(0, f"{why}, so I handled this without it.")
+        meta: dict[str, Any] = {"model": None}
+        if used:
+            meta["tools"] = used
+        if asked:
+            meta["asked"] = sorted({a["name"] for a in asked})
+            meta["waiting"] = asked
+        if links:
+            meta["links"] = links[-4:]
+        if captured or not used:
+            meta["captured"] = captured
+        return "\n".join(lines), meta

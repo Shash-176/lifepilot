@@ -17,11 +17,14 @@ you when it's done. Open outputs from `/chat` → Outputs (with Copy), or ask "s
 
 ## Web search and pages
 
-* `web_search` asks Gemini with Google Search grounding, in a separate request, and returns an
-  answer with its sources. Google's terms ask apps to show its search suggestions next to grounded
-  answers; the chat page shows them under the message. Gemini 3 models include 5,000 grounded
-  searches a month free, then Google charges per search; LifePilot only searches when an answer needs
-  current facts.
+* `web_search` finds pages, with the passages that fit, and the answer shows where it's from. It asks one of three search
+  services that need no account or key: [Parallel](https://parallel.ai/blog/free-web-search-mcp), then
+  [Exa](https://exa.ai/docs/get-started/exa-mcp), then [You.com](https://you.com/resources/free-web-search-mcp). When one
+  has had enough of you or is down, the next one is asked. They get the words to search for, may keep them, and learn
+  nothing else about you. The model is told to leave private details out of those words.
+* Google Search is there too, for a key with billing turned on: `LIFEPILOT_SEARCH=google`. Google doesn't include it with a
+  free key. Its search suggestions are shown under the answer, as its terms ask.
+* `LIFEPILOT_SEARCH=off` turns searching off.
 * `read_webpage` fetches a public page as plain text. Pages that need JavaScript come back thin.
 * Both it and the browser below reach the web only through [the gate](how-it-works.md#other-peoples-words), which
   refuses everything on your own network: this computer, your router, other Tailscale devices.

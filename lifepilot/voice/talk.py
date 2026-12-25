@@ -29,6 +29,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
+from ..commands import to_read
 from ..phone import Phone, did as phone_did
 from ..trust import of_thread
 from .brief import ANYTHING_ELSE, RECENT, run_tool
@@ -82,16 +83,6 @@ def says_no(text: str) -> bool:
         return at
     no = last(_NO, _NO_PHRASES, skip_negated=False)
     return no >= 0 and last(_YES, _YES_PHRASES, skip_negated=True) < no and "why not" not in " ".join(words)
-
-
-def _to_read(name: str, message: str, data: dict[str, Any]) -> str:
-    """An answer as lines to look at. Most already are; two commands answer in one breath and keep the list aside."""
-    if name == "list_tasks":
-        return "\n".join(f"{t['title']} · {t['reason']}" for t in data.get("tasks", [])[:12])
-    if name == "plan_today":
-        return "\n".join(f"{s['start'][11:16]} {s['title']}, {s['minutes']} min" for s in data.get("slots", [])
-                         if s["fits"])
-    return message.strip()
 
 
 @dataclass
@@ -462,7 +453,7 @@ class Talk:
         elif data.get("did"):
             for step in data["did"]:
                 self._did(step)
-        elif result["ok"] and "\n" in (text := _to_read(name, message, data)):
+        elif result["ok"] and "\n" in (text := to_read(name, message, data)):
             self.card("text", text, title=TITLES.get(name) or self._what(name, args).split(" ", 1)[-1])
         if data.get("approvals"):
             self.card("note", "Waiting for your yes in the chat.")

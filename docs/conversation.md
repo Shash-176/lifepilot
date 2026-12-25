@@ -32,7 +32,7 @@ Calls read the latest thread entries when they start, so a call knows what you t
 | `LIFEPILOT_CHAT` | Model | Cost |
 | --- | --- | --- |
 | `auto` (default) | Gemini when `GOOGLE_API_KEY` is set, else none | free tier; paid, about ₹150 a month at 30 messages a day |
-| `gemini` | `LIFEPILOT_CHAT_MODEL`, default `gemini-3.1-flash-lite` | as above |
+| `gemini` | `LIFEPILOT_CHAT_MODEL`, default `gemini-3.1-flash-lite`; `gemini-3.5-flash-lite` stands in for it | as above |
 | `claude` | `LIFEPILOT_CHAT_MODEL`, default `LIFEPILOT_CLAUDE_MODEL` | needs a paid Anthropic key |
 | `ollama` | `LIFEPILOT_CHAT_MODEL`, default `OLLAMA_MODEL` | free, local; see local-models.md |
 | `off` | none | free |
@@ -40,9 +40,15 @@ Calls read the latest thread entries when they start, so a call knows what you t
 On Gemini's free tier Google may use what you send to improve its products, and people may read it.
 The paid tier doesn't. If that matters for something, set `LIFEPILOT_CHAT=off` or use Ollama.
 
-Without a model, a message is routed by the rules router like a capture, and "what now", "tasks",
-"plan", "money" and "search …" get direct answers. If the model fails (no network, free limit used up),
-LifePilot says so and handles the message the same way.
+Google counts its free limits for each model on its own. When the first has none left, is overloaded or has been retired,
+the second answers, in the middle of a reply too, and the first gets its turn back when its limit starts again (the
+limit of the day at midnight in California).
+
+When no model answers (offline, every limit used up, a key that isn't accepted), LifePilot says why and does what it can by
+itself: your list, reminders, calls, alarms and timers, quiet, routines at a time, payments and spending, the weather,
+the calendar, a web search, and what the app does on your phone ([basics.py](../lifepilot/basics.py) has the wordings). It
+says so when something needs a model, and doesn't guess. Things you tell it ("spent 240 on lunch, essay due friday")
+are sorted by the rules router as always.
 
 ## Pairing a browser
 

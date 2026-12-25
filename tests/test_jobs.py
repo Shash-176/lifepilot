@@ -102,7 +102,8 @@ def test_a_background_job_cannot_confirm_risky_changes(lp):
     assert lp.commands.policy.pending()[0]["command"] == "drop_task"
 
 
-def test_web_search_is_offered_with_a_searching_model_and_keeps_google_suggestions(lp):
+def test_google_search_is_offered_with_a_searching_model_and_keeps_its_suggestions(lp):
+    lp.s.search = "google"
     lp.conversation = Conversation(lp, Model())
     assert "web_search" not in [t["name"] for t in lp.commands.schemas()]
     found = {"answer": "Open till 10pm.", "sources": [{"title": "Gym", "url": "https://gym.example"}],
@@ -110,8 +111,8 @@ def test_web_search_is_offered_with_a_searching_model_and_keeps_google_suggestio
     model = Model(Turn("", [ToolCall("web_search", {"query": "gym hours saket"})]), Turn("It's open till 10pm."),
                   search=lambda q: found)
     lp.conversation = Conversation(lp, model)
-    assert "web_search" in model.seen[0][2] if model.seen else True
     res = asyncio.run(lp.conversation.reply("when does the gym close?", now=NOW))
+    assert "web_search" in model.seen[0][2]
     me = res["messages"][-1]
     assert me["meta"]["search_suggestions"] == ["<div>chips</div>"]
     result = model.seen[1][1][-1]["results"][0][1]

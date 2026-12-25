@@ -40,9 +40,9 @@
   .assistant { align-self: flex-start; background: var(--raise); border-bottom-left-radius: .3rem; }
   .notice, .call, .approval { border: 1px solid var(--line); background: transparent; }
   .approval { border-color: var(--amber); }
-  .tag, .did { display: block; font-size: .8rem; color: var(--faint); }
+  .tag, .did, .from { display: block; font-size: .8rem; color: var(--faint); }
   .you .tag { color: var(--dim); }
-  .tag { margin-bottom: .1rem; } .did { margin-top: .3rem; }
+  .tag { margin-bottom: .1rem; } .did, .from { margin-top: .3rem; }
   .msg dl { margin: .6rem 0 0; display: grid; gap: .4rem; } .msg dt { color: var(--faint); font-size: .85rem; } .msg dd { margin: 0; }
   details summary { cursor: pointer; }
   .actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .6rem; }
@@ -135,11 +135,14 @@
       const [head, ...rest] = m.text.split("\n");
       box.append(el("details", {}, el("summary", {}, head), el("div", {}, rest.join("\n"))));
     } else box.append(m.text);
-    const links = (meta.links || []).filter((l) => safe(l.url || l.path || ""));
+    const leads = (meta.links || []).filter((l) => safe(l.url || l.path || ""));
+    const links = leads.filter((l) => !l.source), sources = leads.filter((l) => l.source);
     if (links.length) box.append(el("div", { class: "actions" }, links.map((l) => {
       const to = safe(l.path || l.url);          // the path works on whichever address this page was opened at
       return el("a", { class: "button primary", href: to, target: "_blank", rel: "noopener noreferrer" }, l.label || host(to));
     })));
+    if (sources.length) box.append(el("span", { class: "from" }, "Found on ", sources.flatMap((l, i) =>
+      [i ? ", " : "", el("a", { href: safe(l.url), title: l.label, target: "_blank", rel: "noopener noreferrer" }, host(l.url))])));
     if (meta.details) box.append(el("dl", {}, meta.details.map((d) => el("div", {}, el("dt", {}, d.label), el("dd", {}, d.value)))));
     for (const html of meta.search_suggestions || []) {
       const frame = el("iframe", { class: "suggest", sandbox: "allow-popups allow-popups-to-escape-sandbox", title: "Google Search suggestions" });
