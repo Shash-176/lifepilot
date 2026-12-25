@@ -70,6 +70,13 @@ def one(lp, text, source="chat:web"):
     ("remember that I like filter coffee", "remember", {"text": "I like filter coffee"}),
     ("search swiggy", "search_history", {"query": "swiggy"}),
     ("what did I say about the trip?", "search_history", {"query": "the trip"}),
+    ("is everything working?", "checkup", {}),
+    ("Jarvis, are all systems up and running?", "checkup", {}),
+    ("Hey Jarvis, run a full system check", "checkup", {}),
+    ("run diagnostics", "checkup", {}),
+    ("are you okay?", "checkup", {}),
+    ("Why didn't you call me at 5?", "checkup", {}),
+    ("why didn’t you wake me up this morning", "checkup", {}),
 ])
 def test_everyday_requests(lp, text, name, args):
     assert one(lp, text) == Step(name, args)
@@ -118,6 +125,7 @@ def test_questions_and_orders_never_become_tasks(lp, text):
 
 
 @pytest.mark.parametrize("text", ["essay due friday 5pm", "240 lunch at mcd", "spent 240 on lunch", "call mom tomorrow",
+                                  "health checkup on monday", "do the maths test", "have lunch with Riya at 1", "check the oven",
                                   "idea: an app that waters plants", "buy eggs, submit the form by 5 and pay the rent",
                                   "my exam went well"])
 def test_what_you_tell_it_goes_to_the_router(lp, text):

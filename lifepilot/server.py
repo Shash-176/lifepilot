@@ -18,7 +18,6 @@ import asyncio
 import contextlib
 import functools
 import hmac
-import importlib.util
 import json
 import logging
 import secrets
@@ -32,7 +31,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import __version__, pages, private
+from . import __version__, backup, pages, private
 from .calls import YOU_STARTED, CallManager, CallNotifier, FcmPusher
 from .commands import CommandError
 from .config import Settings
@@ -47,6 +46,7 @@ from . import uptime as uptime_mod
 from .reach import LONGEST_S, Reach
 from .scheduler import FanOut, LogNotifier, Notice, Notifier, Scheduler
 from .uptime import UptimeLog
+from .voice import missing as voice_missing
 
 log = logging.getLogger(__name__)
 
@@ -189,15 +189,6 @@ class CommandIn(BaseModel):
     actor: str = "user"                                            # user | concierge | …
 
 
-def voice_trouble(s: Settings) -> str | None:
-    """What voice still needs before it can work, or None."""
-    if not s.google_api_key:
-        return "set GOOGLE_API_KEY to enable voice calls"
-    if importlib.util.find_spec("pipecat") is None:
-        return "voice calls need: pip install lifepilot[voice-agent]"
-    return None
-
-
 def load_voice() -> None:
     """The voice library takes a few seconds to load. Doing that now makes the first talk open as fast as the next ones."""
     try:
@@ -219,7 +210,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     """
     scheduler = scheduler or Scheduler(lp)
     notifier = notifier or LogNotifier()
-    calls = calls or CallManager(lp)
+    calls = lp.checkup.calls = calls or CallManager(lp)
     live_calls: set[asyncio.Task] = set()
     webrtc: dict[str, Any] = {}
     steps_for: dict[str, asyncio.Queue] = {}      # device -> steps it should do, picked up at /v1/phone/do
@@ -247,12 +238,15 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     reach = Reach(lp, calls, beat)
 
     uptime = UptimeLog(lp.s.db_path.parent / "uptime.log")
+    copying = backup.Nightly(lp.ledger.path) if lp.ledger.path else None
 
     async def heartbeat(stop: asyncio.Event) -> None:
         while not stop.is_set():
             try:
                 uptime.beat(lp.now())
                 await beat()
+                if copying:
+                    await asyncio.to_thread(copying, lp.now())
                 if lp._browser is not None:
                     await asyncio.to_thread(lp._browser.close_if_idle)
             except Exception:  # noqa: BLE001 - keep beating whatever happens
@@ -282,7 +276,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         jobs_task = (asyncio.create_task(lp.jobs.keep_working(deliver, stop, jobs_poll_s))
                      if heartbeat_s and jobs_poll_s else None)
         watcher = asyncio.create_task(watch_control(stop)) if request_exit else None
-        if heartbeat_s and voice_trouble(lp.s) is None:
+        if heartbeat_s and voice_missing(lp.s) is None:
             app.state.warming = asyncio.create_task(asyncio.to_thread(load_voice))
         if extra_startup:
             await extra_startup()
@@ -558,13 +552,13 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     @app.get("/v1/home", dependencies=[Depends(auth)])
     async def home_screen() -> dict:
         """What the talk page shows before you say anything, and whether voice is set up."""
-        return {**home(lp, lp.now()), "voice": voice_trouble(lp.s) is None, "voice_needs": voice_trouble(lp.s),
+        return {**home(lp, lp.now()), "voice": voice_missing(lp.s) is None, "voice_needs": voice_missing(lp.s),
                 "ice": lp.s.ice_servers}
 
     @app.post("/v1/talk", dependencies=[Depends(auth)])
     async def talk(body: TalkIn) -> dict:
         """You start talking: one request, so the line is open as soon as possible."""
-        if trouble := voice_trouble(lp.s):
+        if trouble := voice_missing(lp.s):
             raise HTTPException(status_code=501, detail=trouble)
         if body.again and calls.went_on(body.again, body.device):
             raise HTTPException(status_code=409, detail="The talk went on somewhere else.")
@@ -583,7 +577,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         c = call_or_404(call_id)
         if c["status"] in ("ended", "declined"):
             raise HTTPException(status_code=409, detail=f"call is {c['status']}")
-        if trouble := voice_trouble(lp.s):
+        if trouble := voice_missing(lp.s):
             raise HTTPException(status_code=501, detail=trouble)
         return await join(call_id, body)
 

@@ -88,13 +88,35 @@ don't use Tailscale you will need a TURN server in `ICE_SERVERS`.
 
 ## 6. Back up
 
+LifePilot copies its ledger to `/data/backups` every night and keeps the last seven copies. Take them off the server now and
+then:
+
 ```bash
-docker compose exec lifepilot python -m lifepilot backup /data/backups/lifepilot-$(date +%F).db
 docker compose cp lifepilot:/data/backups ./backups
 ```
 
-Put the first line in a daily cron job and copy the backups somewhere off the server.
-`backup` is safe while the server is running.
+For a copy right now, also while the server runs:
+
+```bash
+docker compose exec lifepilot python -m lifepilot backup /data/backups/before-the-update.db
+```
+
+To go back to one:
+
+```bash
+docker compose stop
+docker compose run --rm lifepilot sh -c 'cd /data && rm -f lifepilot.db-wal lifepilot.db-shm && cp backups/lifepilot-2026-12-24.db lifepilot.db'
+docker compose up -d
+```
+
+## 7. Is everything working?
+
+```bash
+docker compose exec lifepilot python -m lifepilot checkup
+```
+
+It tries everything it depends on, from Google's voice to your phone and your apps, and says what helps with whatever
+doesn't work. You can also just ask it.
 
 ## Upgrading
 

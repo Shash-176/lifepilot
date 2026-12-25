@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Callable, Iterator
 
+from lifepilot.checkup import Check as Checked
+
 from .world import World, earlier, routine, settings_of
 
 Check = Callable[[World], Iterator[str]]
@@ -432,6 +434,26 @@ def _(w: World) -> Iterator[str]:
 def _(w: World) -> Iterator[str]:
     if not w.rows("SELECT 1 FROM jobs"):
         yield "it didn't start a background job"
+
+
+def two_things_broken(w: World) -> None:
+    """The checks themselves need the real services, and what they find changes from day to day."""
+    w.lp.checkup = lambda now: [
+        Checked("my voice", "ok", "Google's voice service answers."), Checked("the AI model", "ok", "Gemini answers."),
+        Checked("searching the web", "wrong", "I can't search the web right now, none of the search services answers."),
+        Checked("reminders and calls", "ok", "On. From 11 pm to 7:30 am I only come with what you asked for."),
+        Checked("your phone", "ok", "I'm in touch with it."),
+        Checked("Notion", "wrong", "It wants you to sign in again. That's on the Apps page.")]
+
+
+@case("is everything working", "Is everything working?", aloud=True, setup=two_things_broken,
+      ideal=(do("checkup"), "Nearly. I can't search the web right now, and Notion wants you to sign in again. The rest is fine."))
+def _(w: World) -> Iterator[str]:
+    if "checkup" not in w.tools:
+        yield "it didn't check"
+    if not (w.has("search") and w.has("notion")):
+        yield "it kept back something that doesn't work"
+    yield from nothing_changed(w)
 
 
 @case("the weather", "Do I need an umbrella tomorrow?", "I live in Pune.", online=True, aloud=True,

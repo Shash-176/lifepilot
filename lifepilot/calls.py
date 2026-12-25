@@ -67,6 +67,7 @@ class CallManager:
         from .voice.talk import Talks
         self.lp = lp
         self.talks = Talks()     # the ones going on right now
+        self._started = _time.monotonic()
         self._web_seen = float("-inf")     # when a browser tab last asked for ringing calls (it rings when one is open)
         self._apps: dict[str, tuple[int, float]] = {}    # device -> its open questions, and when the last one ended
 
@@ -85,6 +86,10 @@ class CallManager:
             yield
         finally:
             self._apps[device] = (self._apps[device][0] - 1, _time.monotonic())
+
+    def app_silent_s(self) -> float:
+        """How long no app has been in touch, counted from LifePilot's start if none has been at all."""
+        return _time.monotonic() - max((ended for _, ended in self._apps.values()), default=self._started)
 
     def app_listening(self) -> bool:
         return any(open_ or _time.monotonic() - ended < APP_LISTEN_S for open_, ended in self._apps.values())

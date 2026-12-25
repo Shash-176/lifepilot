@@ -13,6 +13,7 @@ from .agents.muse import IdeaMuse
 from .agents.planner import Planner
 from .agents.tether import Nudge, Tether
 from .chat import Conversation
+from .checkup import Checkup
 from .commands import Commands
 from .config import Settings
 from .connections import Connections
@@ -72,6 +73,7 @@ class LifePilot:
         self.jobs = Jobs(self)
         self.connections = Connections(self)     # apps and other agents, once you connect them
         self.search = Search(self)               # the web
+        self.checkup = Checkup(self)             # "is everything working?"
         self.distraction = DistractionWatch(self)
         self._browser = None
         self.google = Google(self.s)               # Calendar and Gmail, once you connect them

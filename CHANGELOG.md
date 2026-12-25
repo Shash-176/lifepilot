@@ -99,8 +99,15 @@ with other AI agents.
   it ran another company's script where your token is kept.
 
 **Checked like an assistant**
-* `python -m exam`: 47 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and
+* "Is everything working?" LifePilot tries its voice, the AI model, the web search, the weather, the line to your phone and
+  each connected app, and says what needs a look and what helps. `python -m lifepilot checkup` does the same, and an update
+  on the laptop ends with it.
+* `python -m exam`: 48 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and
   phone, and is marked on what it changed, not only on what it said. `--rehearse` runs it without a model.
+
+**Your data**
+* All it knows is copied every night, and the last seven copies are kept in `data/backups`
+  ([how to go back to one](docs/laptop-server.md#a-copy-every-night)).
 
 **Fixes**
 * Times as people say them: "at 7", "tomorrow 11:00", "half past 5", "by the 28th", "after 10 minutes", "kal subah 7 baje".

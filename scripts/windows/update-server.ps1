@@ -17,3 +17,4 @@ if ($before -eq $after) { Write-Host "Already on the latest code." } else { git 
 & $venvPy -m pip install -e ".[server,chat,google,browser,claude,apps,voice-agent,push]" --quiet
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 & (Join-Path $PSScriptRoot "restart-server.ps1") -Port $Port
+& $venvPy -m lifepilot checkup

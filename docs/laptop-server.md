@@ -40,6 +40,29 @@ LifePilot with the token filled in. Show it only to your own phone.
 The `data` folder holds your days, your money and your sign-ins, and `.env` your keys. At every start LifePilot sees to
 it that other Windows accounts on the laptop can't open them. Administrators still can.
 
+## Is everything working?
+
+Ask LifePilot just that, by voice or in the chat, or run:
+
+```powershell
+.venv\Scripts\python -m lifepilot checkup
+```
+
+It tries everything it depends on: Google's voice, the AI model, the web search, the weather, your phone, your apps, and
+the room on the laptop's disk. Whatever doesn't work comes with what helps. `update-server.ps1` ends with the same check.
+
+## A copy every night
+
+LifePilot copies all it knows to `data\backups` every night, or as soon as the laptop is awake again, and keeps the last
+seven copies. They help when the file breaks. They don't when the disk does, so put one somewhere else now and then.
+
+To go back to one:
+
+1. Run `scripts\windows\stop-server.ps1`.
+2. In `data`, delete `lifepilot.db-wal` and `lifepilot.db-shm` if they're there. Replace `lifepilot.db` with the copy, under
+   the name `lifepilot.db`.
+3. Run `scripts\windows\restart-server.ps1`.
+
 ## Check that it stays up
 
 ```powershell

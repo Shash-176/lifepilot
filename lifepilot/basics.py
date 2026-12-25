@@ -101,8 +101,8 @@ _ORDER = (r"(?:please |can you |could you )?(?:add|put|remind|call me|wake me|se
 _CUT = re.compile(rf"(?<=[.!?])\s+|\n+|\s*;\s*|,?\s+(?:and|then|also)(?:\s+(?:then|also))?\s+(?={_ORDER})", re.I)
 _ONE_CALL = re.compile(r"(?:call|ring|phone|wake) me\b.*\band remind me\b", re.I)      # "call me at 5 and remind me to eat"
 _QUESTION = re.compile(
-    r"^(?:what|when|where|who|whose|whom|which|why|how|is|are|am|was|were|do|does|did|can|could|will|would|should|shall|"
-    r"may|have|has|kya|kab|kahan|kaun|kitna|kitne|kitni|kaise|kyun|kyon)\b", re.I)
+    r"^(?:what|when|where|who|whose|whom|which|why|how|is|are|am|was|were|does|did|can|could|will|would|should|shall|"
+    r"may|has|(?:do|have) (?:i|you|we|they)|kya|kab|kahan|kaun|kitna|kitne|kitni|kaise|kyun|kyon)\b", re.I)
 _TOLD = re.compile(
     r"^(?:(?:don'?t|do not|stop|never)\b.*\bme\b|(?:show|tell|read|give|find|get|send|bring) me\b|look up\b|search\b|"
     r"undo\b|open\b|play\b|turn (?:on|off|up|down)\b|translate\b|explain\b|summari[sz]e\b|connect\b|text \w+ (?:that|saying)\b)", re.I)
@@ -412,6 +412,19 @@ def _time(m, here):
 @_says(r"what(?:'s| is)? (?:the |today'?s )?(?:date|day)(?: is it| is today)?(?: today)?")
 def _date(m, here):
     return Answer(f"It's {WEEKDAYS[here.now.weekday()]}, {here.now.day} {here.now.strftime('%B %Y')}.")
+
+
+# ------------------------------------------------------------------ LifePilot itself
+_CHECKUP = r"(?:(?:self|system)[- ]?(?:check(?:-?up)?|test|status|diagnostics?)|check-?up|diagnostics?)"
+
+
+@_says(r"(?:is|are) (?:everything|all|it all|all systems|you)(?: still| all)? (?:working|running|up and running|set up|ok|okay|fine|good|right)",
+       r"does (?:everything|it all) (?:still )?work", r"(?:check|test) (?:everything|yourself|(?:all|your) systems)",
+       rf"(?:(?:run|do|start) )?(?:a |the |your |some )?(?:quick |full )?{_CHECKUP}",
+       r"why (?:didn't|did not|haven't) you (?:call|called|ring|rung|remind|reminded|wake|woken) me(?: up)?"
+       r"(?: (?:today|yesterday|earlier|last night|this \w+|at [\w:. ]+))?")
+def _checkup(m, here):
+    return Step("checkup")
 
 
 # ------------------------------------------------------------------ on the phone

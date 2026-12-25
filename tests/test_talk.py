@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from lifepilot.chatmodels import ModelError, ToolCall, Turn as ModelTurn
+from lifepilot.checkup import Check
 from lifepilot.config import Settings
 from lifepilot.core import LifePilot
 from lifepilot.ledger import Ledger
@@ -180,6 +181,16 @@ def test_the_same_call_twice_runs_once(talk, lp):
     after(talk, talk_mod.REPEAT_WINDOW_S + 1)
     use(talk, "add_task", title="Buy milk", est_min=5)
     assert len(lp.focus.open_tasks()) == 3
+
+
+def test_what_works_goes_on_the_screen(talk, lp):
+    lp.checkup = lambda now: [Check("my voice", "ok", "We're talking."), Check("Notion", "wrong", "It wants you to sign in again.")]
+    told = use(talk, "checkup")
+    assert told["message"] == "One thing needs a look. Notion: It wants you to sign in again. This works: my voice."
+    assert talk.screen.of("state")[0]["state"] == "listening"
+    assert any(m.get("what") == "Checking everything" for m in talk.screen.of("state"))
+    [card] = talk.screen.cards("text")
+    assert card["title"] == "What works" and card["text"] == "✗ Notion: It wants you to sign in again.\n✓ My voice: We're talking."
 
 
 def test_a_list_goes_on_the_screen(talk, lp):

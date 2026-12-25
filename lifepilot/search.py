@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
@@ -30,6 +31,7 @@ QUERY_CHARS = 300
 SERVICE_S = 15           # for one service to answer, connecting included
 SEARCH_S = 40            # for all of them together
 REST_S = 600             # one that didn't answer is asked last for this long
+NOBODY = "I can't search the web right now, none of the search services answers"
 
 
 class SearchError(RuntimeError):
@@ -92,7 +94,19 @@ class Search:
             answered = answered or pages is not None
         if answered:
             return {"text": "Nothing was found. Other words may help.", "sources": []}
-        raise SearchError("I can't search the web right now, none of the search services answers")
+        raise SearchError(NOBODY)
+
+    def try_out(self) -> tuple[list[str], list[str]]:
+        """A small search with each of them at the same time: the names of those that answered, and of those that didn't."""
+        if self.lp.s.search == "google":
+            self._google("Wikipedia")
+            return ["Google Search"], []
+        with ThreadPoolExecutor(len(SERVICES)) as pool:
+            found = list(pool.map(lambda s: self._ask(s, "Wikipedia", time.monotonic() + SERVICE_S), SERVICES))
+        answered = [s.name for s, pages in zip(SERVICES, found) if pages]
+        if not answered:
+            raise SearchError(NOBODY)
+        return answered, [s.name for s in SERVICES if s.name not in answered]
 
     def _ask(self, service: Service, query: str, until: float) -> list[Page] | None:
         """The pages one service finds. None when it doesn't answer, and then it's asked last for a while."""

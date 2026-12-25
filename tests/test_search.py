@@ -177,8 +177,16 @@ def test_one_that_hangs_is_given_up_on(lp, web, monkeypatch):
     assert time.monotonic() - before < 1.4 and [name for name, _ in web.asked] == ["Parallel", "Exa"]
 
 
+def test_the_checkup_tries_each_of_them(lp, web):
+    web.says["You.com"] = ToolError("limit")
+    assert lp.search.try_out() == (["Parallel", "Exa"], ["You.com"])
+    assert sorted(name for name, _ in web.asked) == ["Exa", "Parallel", "You.com"]
+
+
 def test_with_nobody_answering_it_says_so(lp, web):
     web.says |= dict.fromkeys(web.says, ToolError("down"))
+    with pytest.raises(SearchError, match="none of the search services answers"):
+        lp.search.try_out()
     with pytest.raises(SearchError, match="can't search the web right now"):
         lp.search("taj mahal")
     with pytest.raises(CommandError, match="none of the search services answers"):

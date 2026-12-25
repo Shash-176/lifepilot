@@ -55,12 +55,13 @@ WORKING = {
     "find_free_time": "Checking your calendar", "add_event": "Adding it to your calendar",
     "delete_event": "Changing your calendar", "check_inbox": "Checking your mail", "read_email": "Reading the mail",
     "draft_email": "Writing the draft", "connect_app": "Finding the app", "list_apps": "Checking your apps",
+    "checkup": "Checking everything",
     ANYTHING_ELSE: "Working on it",
 }
 # What a list is called on the screen.
 TITLES = {"list_tasks": "Open tasks", "plan_today": "Today's plan", "morning_brief": "Today", "weekly_review": "Your week",
           "calendar_agenda": "Calendar", "check_inbox": "Inbox", "read_email": "Mail", "list_routines": "Routines",
-          "list_jobs": "Jobs", "search_history": "From before", "list_apps": "Apps", ANYTHING_ELSE: "Here it is",
+          "list_jobs": "Jobs", "search_history": "From before", "list_apps": "Apps", "checkup": "What works", ANYTHING_ELSE: "Here it is",
           "read_notifications": "Notifications"}
 # Free wording that may differ between the question and the yes. What was asked about is what runs.
 _WORDING = frozenset("said reason title text request description label name what".split())

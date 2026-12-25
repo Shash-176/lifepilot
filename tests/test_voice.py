@@ -15,6 +15,7 @@ from aiortc.mediastreams import AudioStreamTrack  # noqa: E402
 from fake_live import FakeLive  # noqa: E402
 
 from lifepilot.calls import YOU_STARTED, CallManager  # noqa: E402
+from lifepilot.checkup import Wrong  # noqa: E402
 from lifepilot.config import Settings  # noqa: E402
 from lifepilot.core import LifePilot  # noqa: E402
 from lifepilot.ledger import Ledger  # noqa: E402
@@ -157,6 +158,30 @@ def test_a_refused_key_is_explained(lp):
                 bye = await line.sees(type="bye")
                 assert bye["why"] == "trouble" and "GOOGLE_API_KEY" in bye["text"]
                 await line.over()
+    run(go())
+
+
+def test_the_checkup_has_it_say_a_word(lp, monkeypatch):
+    async def go():
+        async with FakeLive() as live:
+            trying = asyncio.create_task(asyncio.to_thread(lp.checkup._voice))       # on a thread of its own, as it always runs
+            await live.until(lambda: live.texts)
+            await asyncio.sleep(0.1)
+            assert not trying.done()                   # being let in isn't enough
+            await live.say("Yes.")
+            assert await trying == "Google's voice service answers."
+            for refuse, words in (((1008, "API key not valid. Please pass a valid API key."), "GOOGLE_API_KEY"),
+                                  ((1011, "You exceeded your current quota"), "at its limit")):
+                live.refuse = refuse
+                with pytest.raises(Wrong, match=words):
+                    await asyncio.to_thread(lp.checkup._voice)
+            live.refuse, live.unreachable = None, socket.gaierror(-3, "Temporary failure in name resolution")
+            with pytest.raises(Wrong, match="may be offline"):
+                await asyncio.to_thread(lp.checkup._voice)
+            live.unreachable = None
+            monkeypatch.setattr(concierge, "WORD_S", 0.5)
+            with pytest.raises(Wrong, match="isn't answering"):
+                await asyncio.to_thread(lp.checkup._voice)
     run(go())
 
 

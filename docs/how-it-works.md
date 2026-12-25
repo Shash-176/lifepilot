@@ -64,6 +64,8 @@ and it answers:
 | Heartbeat | One scheduler for every door: focus tether, chief check-ins, follow-ups you agreed to, the night debrief. Every delivered notice is logged, so an offline phone can catch up from `/v1/notices` | `lifepilot/scheduler.py` |
 | Follow-ups | "Check back at 6 about the assignment" is a ledger event the heartbeat fires once | `commands.py`, `ledger.py` |
 | Baseline | Forgotten and late tasks, median overrun, prediction grades, auto-categorised payments and revived ideas over any window: `python -m lifepilot metrics 7` or `/v1/metrics` | `lifepilot/metrics.py` |
+| Checkup | "Is everything working?" or `python -m lifepilot checkup`: tries the voice, the chat model, the web search, the weather, the line to your phone, the disk and each connected app, all at the same time, and says what helps with whatever doesn't work | `lifepilot/checkup.py` |
+| Nightly copy | The heartbeat copies the ledger to `backups` once a day, makes sure the copy can be read, and keeps the last seven. A damaged ledger never pushes out a good copy | `lifepilot/backup.py` |
 | Docker | `docker compose up -d` on any always-on Linux box; data in a volume; `backup` command | `Dockerfile`, `docs/deploy.md` |
 
 ### Talking

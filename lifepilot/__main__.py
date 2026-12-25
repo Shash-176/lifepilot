@@ -25,6 +25,7 @@
   metrics [DAYS]       shadow-mode baseline numbers for the last DAYS days (default 7)
   backup PATH          copy the ledger to PATH safely, even while the server runs
   uptime [DAYS]        how much of the last DAYS days the server was up, and the gaps
+  checkup              try everything LifePilot depends on, and say what works and what helps with the rest
   compare-router [N]   replay your last N captures through rules and the local model (Ollama)
 """
 from __future__ import annotations
@@ -59,6 +60,8 @@ def main(argv: list[str] | None = None) -> int:
         log = UptimeLog(s.db_path.parent / "uptime.log")
         print(report(log, datetime.now(s.timezone).replace(microsecond=0), int(args[0]) if args else 7).text())
         return 0
+    if cmd == "checkup":
+        return _checkup(s)
     if cmd == "compare-router":
         from .router.compare import compare
         print(compare(LifePilot(s), int(args[0]) if args else 30))
@@ -90,6 +93,32 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(exc)
         return 1
+
+
+def _checkup(s: Settings) -> int:
+    """The LifePilot that's running checks itself. When none is, this one checks what it can from here."""
+    from dataclasses import asdict
+
+    import httpx
+
+    from .checkup import lines
+    here = f"{'127.0.0.1' if s.host in ('0.0.0.0', '::') else s.host}:{s.port}"
+    running = True
+    try:
+        r = httpx.post(f"http://{here}/v1/commands/checkup", json={"source": "cli"}, trust_env=False, timeout=90,
+                       headers={"Authorization": f"Bearer {s.api_token}"})
+        if r.is_error:
+            print("The LifePilot that's running is older than the code here, or has another token. Restart it and ask again."
+                  if r.status_code in (401, 404) else f"The LifePilot that's running couldn't check itself (error {r.status_code}).")
+            return 1
+        checks = r.json()["data"]["checks"]
+    except httpx.TransportError:
+        print(f"WRONG LifePilot isn't running: nothing answers at {here}. This is what I can check without it.")
+        running, lp = False, LifePilot(s)
+        checks = [asdict(c) for c in lp.checkup(lp.now())]
+        lp.close()
+    print(lines(checks, {"ok": "OK   ", "wrong": "WRONG", "off": "-    "}))
+    return 0 if running and all(c["state"] != "wrong" for c in checks) else 1
 
 
 def _run(lp: LifePilot, s: Settings, cmd: str, args: list[str]) -> int:
@@ -214,13 +243,10 @@ def _run(lp: LifePilot, s: Settings, cmd: str, args: list[str]) -> int:
         if not args:
             print("usage: backup PATH")
             return 2
-        import sqlite3
         from pathlib import Path
-        Path(args[0]).parent.mkdir(parents=True, exist_ok=True)
-        dest = sqlite3.connect(args[0])
-        with dest:
-            lp.ledger.db.backup(dest)
-        dest.close()
+
+        from .backup import copy
+        copy(s.db_path, Path(args[0]))
         print(f"backed up to {args[0]}")
     elif cmd == "metrics":
         import json

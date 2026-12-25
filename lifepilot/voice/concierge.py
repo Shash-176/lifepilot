@@ -33,6 +33,7 @@ from .talk import Talk
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..calls import CallManager
+    from ..config import Settings
     from ..core import LifePilot
 
 log = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ log = logging.getLogger(__name__)
 HOLD_S = 12.0          # how much of what you say is kept while Gemini can't hear
 VOICE_MS = 160         # this much sound in a row, well above the room, counts as someone speaking
 TRY_S = 8.0            # one attempt to reach Gemini that takes longer than this has failed
+WORD_S = 15.0          # and so has one to make it say a word
 START_S = 6.0          # how long to keep trying when a talk begins,
 BACK_S = 25.0          # and when the line breaks in the middle of one
 STEADY_S = 10.0        # a line that has held this long is fine again
@@ -57,6 +59,24 @@ def load() -> None:
     import pipecat.transports.smallwebrtc.request_handler  # noqa: F401
     import pipecat.transports.smallwebrtc.transport  # noqa: F401
     import pipecat.workers.runner  # noqa: F401
+
+
+async def try_voice(s: "Settings") -> None:
+    """Have Gemini say a word, to see that it does. Raises what's in the way, for `trouble_words`."""
+    from google import genai
+    from google.genai.types import HttpOptions
+    client = genai.Client(api_key=s.google_api_key, http_options=HttpOptions(async_client_args=CHECKS))
+    how = {"response_modalities": ["AUDIO"],
+           "speech_config": {"voice_config": {"prebuilt_voice_config": {"voice_name": s.voice_name}}}}
+
+    async def one_word() -> None:
+        async with client.aio.live.connect(model=s.voice_model, config=how) as line:
+            await line.send_realtime_input(text="This only tests the connection. Say yes.")
+            async for message in line.receive():
+                if message.server_content and message.server_content.model_turn:
+                    return
+        raise ConnectionError("it said nothing")
+    await asyncio.wait_for(one_word(), WORD_S)
 
 
 def build_tools(talk: Talk) -> list[tuple[Any, Callable, bool]]:

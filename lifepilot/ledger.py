@@ -303,8 +303,9 @@ class DuplicateTransaction(Exception):
 
 class Ledger:
     def __init__(self, path: str | Path = ":memory:"):
-        if str(path) != ":memory:":
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.path = None if str(path) == ":memory:" else Path(path)
+        if self.path:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         # One connection for every thread (apps and other agents work on their own). The lock keeps a write, or a
         # whole batch of them, in one piece, and is what makes sharing the connection safe.
         self.db = sqlite3.connect(str(path), check_same_thread=False)

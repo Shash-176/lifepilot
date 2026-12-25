@@ -19,12 +19,13 @@ from __future__ import annotations
 
 import functools
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
 from .agents.focus import _human
 from .agents.money import rupees
+from .checkup import lines as checked, summary
 from .finance import EVERYTHING
 from .router.schema import CATEGORIES, Item
 from .router.when import day_only, label, parse_due
@@ -99,6 +100,8 @@ def to_read(name: str, message: str, data: dict[str, Any]) -> str:
         return "\n".join(f"{t['title']} · {t['reason']}" for t in data.get("tasks", [])[:12])
     if name == "web_search":
         return glance(message)
+    if name == "checkup":
+        return checked(data["checks"])
     if name == "plan_today":
         return "\n".join(f"{s['start'][11:16]} {s['title']}, {s['minutes']} min" for s in data.get("slots", [])
                          if s["fits"])
@@ -587,6 +590,10 @@ class Commands:
                  {"name": {"type": "string"}}, ["name"], self._connect_app, slow=True),
             Spec("list_apps", "Which apps and agents are connected, and which others could be.", {}, [],
                  self._list_apps, writes=False, slow=True),
+            Spec("checkup", "Check that you work: your voice, the AI model, searching the web, the weather, reminders and "
+                 "calls, their phone, this computer and the connected apps. Takes up to half a minute. For “is everything "
+                 "working?”, “run diagnostics” or “why didn't you call me?”.", {}, [],
+                 self._checkup, writes=False, slow=True),
             Spec("change_app", "Change how you may use a connected app: mode auto (look up and change their own things, "
                  "ask before sending, sharing or deleting), ask (ask before any change) or read (only look things up). "
                  "enabled false turns it off for now.",
@@ -1022,6 +1029,10 @@ class Commands:
             msg += f". You could also connect {', '.join(more)}, or search for others on the Apps page"
         return Result(True, msg + ".", {"apps": [{k: r[k] for k in ("id", "kind", "name", "state", "mode")}
                                                  for r in rows], "link": self._link("Open Apps", "/apps")})
+
+    def _checkup(self, a, *, now, actor, cause) -> Result:
+        checks = self.lp.checkup(now)
+        return Result(True, summary(checks), {"checks": [asdict(c) for c in checks]})
 
     def _change_app(self, a, *, now, actor, cause) -> Result:
         from .connections import AppError

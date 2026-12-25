@@ -39,6 +39,7 @@ Everything here is free. You need a Windows laptop (or any Linux machine) that s
 3. **The phone.** Install [the app](docs/android.md), open it with Tailscale on, enter your laptop's address, and tap
    the ring. A browser works too: open your laptop's address on any of your devices.
 4. **Your apps.** Say "connect my Notion", or open **Apps**.
+5. **A check.** Ask "Is everything working?" It tries all of the above and says what still needs a look.
 
 ## What it does by itself, and what needs your yes
 
@@ -90,5 +91,5 @@ pytest
 cd android && ./gradlew testDebugUnitTest
 ```
 
-`python -m exam` puts 47 everyday requests to your real models, each with a made-up person, day and phone, and marks what
+`python -m exam` puts 48 everyday requests to your real models, each with a made-up person, day and phone, and marks what
 came of them. `--aloud` speaks them. `--rehearse` runs it without a model.
