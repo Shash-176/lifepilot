@@ -18,8 +18,8 @@ android {
         applicationId = "org.lifepilot.app"
         minSdk = 29
         targetSdk = 37
-        versionCode = 2
-        versionName = "0.6.0"
+        versionCode = 3
+        versionName = "0.7.0"
         // arm64 covers nearly every phone in use; x86_64 is for the emulator.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         buildConfigField("boolean", "HAS_FIREBASE", hasFirebase.toString())
@@ -40,6 +40,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -58,4 +62,8 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20261213")
+    testImplementation("org.robolectric:robolectric:4.18.1")        // Android itself, for tests on this computer
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

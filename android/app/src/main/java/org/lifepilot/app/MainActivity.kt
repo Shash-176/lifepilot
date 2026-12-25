@@ -1,242 +1,181 @@
 package org.lifepilot.app
 
-import android.Manifest
-import android.app.AlarmManager
-import android.app.NotificationManager
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings as AndroidSettings
-import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalTime
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
-/** Setup, a talk button, and a check for calls that rang while push wasn't available. */
-class MainActivity : ComponentActivity() {
+/** The home of the app: tap the ring and talk. Before that, connecting to your laptop. */
+class MainActivity : TalkActivity() {
     private lateinit var settings: Settings
-
-    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
-
-    /** What the bank alerts section shows; changed by its permission answer and by catching up. */
-    private var bankOn by mutableStateOf(false)
-    private var bankNote by mutableStateOf("")
-
-    private val smsPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (BankMessages.permitted(this)) {
-            settings.bankMessages = true
-            bankOn = true
-            catchUp()
-        } else {
-            bankNote = "Android didn't allow it. If it said the setting is restricted, open App info, tap ⋮, " +
-                "choose Allow restricted settings, and try again."
-        }
-    }
-
-    private fun catchUp() {
-        bankNote = "Looking for bank alerts from the last 60 days…"
-        lifecycleScope.launch {
-            val found = withContext(Dispatchers.IO) { try { BankMessages.catchUp(this@MainActivity) } catch (_: Exception) { -1 } }
-            bankNote = when {
-                found < 0 -> "Couldn't read your messages."
-                found == 0 -> "On. No bank alerts in the last 60 days; new ones are sent as they arrive."
-                else -> "On. Found $found bank alerts. Sent so far: ${BankMessages.sentCount(this@MainActivity)}. " +
-                    "Check them on the Money page."
-            }
-        }
-    }
+    private var home by mutableStateOf<Home?>(null)
+    private var reach by mutableStateOf("")                  // why the laptop can't be reached, if it can't
+    private var left by mutableStateOf(0)                    // things not yet allowed on this phone
+    private var connecting by mutableStateOf<String?>(null)  // the address being connected to, or null when it's done
+    private var unlocking by mutableStateOf(false)
+    private var rung = ""                                    // the last call this screen rang for
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
-        val wanted = buildList {
-            add(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-            if (Build.VERSION.SDK_INT >= 31) add(Manifest.permission.BLUETOOTH_CONNECT)
-        }
-        permissions.launch(wanted.toTypedArray())
-        bankOn = BankMessages.on(this)
-        if (bankOn) bankNote = "On. Sent so far: ${BankMessages.sentCount(this)}."
-        setContent { MaterialTheme { Home() } }
-    }
-
-    /** Registers this phone, refreshes backup alarms, and rings any call that is still waiting. */
-    private suspend fun connect(): String = withContext(Dispatchers.IO) {
-        if (BuildConfig.HAS_FIREBASE) settings.pushToken = fcmToken() ?: settings.pushToken
-        val api = Api(settings)
-        val canRing = api.registerDevice()
-        if (BankMessages.on(this@MainActivity)) try { BankMessages.flush(this@MainActivity) } catch (_: Exception) { }
-        val alarms = try { BackupAlarms.sync(this@MainActivity) } catch (_: Exception) { -1 }
-        val waiting = api.pendingCalls().lastOrNull()
-        if (waiting != null) CallNotifications.ring(this@MainActivity, waiting)
-        buildString {
-            append("Connected. ")
-            append(if (canRing) "LifePilot can ring this phone." else
-                "Push isn't set up, so LifePilot can only reach you when you open the app (see docs/android.md).")
-            if (alarms >= 0) append(" Backup alarms set: $alarms.")
-            if (waiting != null) append(" A call is waiting for you.")
-        }
-    }
-
-    private suspend fun fcmToken(): String? = suspendCoroutine { cont ->
-        try {
-            FirebaseMessaging.getInstance().token.addOnCompleteListener { t ->
-                cont.resume(if (t.isSuccessful) t.result else null)
+        home = settings.home
+        if (!settings.configured) connecting = settings.serverUrl
+        setContent { LifePilotTheme { Screen() } }
+        if (savedInstanceState == null) take(intent)
+        lifecycleScope.launch(Dispatchers.IO) { try { WebRtcCall.warmUp(this@MainActivity) } catch (_: Throwable) { } }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { Line.watchOpen { if (!it) greet() } }
+                launch { withContext(Dispatchers.IO) { keepUp() } }
+                while (true) { delay(RING_CHECK_MS); checkRing() }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        take(intent)
+    }
+
+    private fun take(intent: Intent) {
+        val link = intent.data
+        when {
+            link?.scheme == "lifepilot" -> connecting = link.getQueryParameter("server").orEmpty()
+            intent.action in TALKS && settings.configured && !Line.view.value.open -> talkNow()
+        }
+    }
+
+    // ------------------------------------------------------------ starting by voice, also from a locked phone
+    private fun talkNow() {
+        val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        if (locked) { setShowWhenLocked(true); setTurnScreenOn(true) }
+        if (locked && !settings.talkWhenLocked) unlocking = true else listening { TalkService.talk(this) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        left = if (settings.setUpLater) 0 else SetUp.steps(this).count { !it.done }
+        if (unlocking) window.decorView.post { unlock() }
+    }
+
+    private fun unlock() {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        fun over(talk: Boolean) {
+            if (!unlocking) return
+            unlocking = false
+            setShowWhenLocked(false)
+            if (talk) listening { TalkService.talk(this) } else moveTaskToBack(true)
+        }
+        if (!keyguard.isKeyguardLocked) return over(true)
+        keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() = over(true)
+            override fun onDismissCancelled() = over(false)
+            override fun onDismissError() = over(false)
+        })
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!unlocking) setShowWhenLocked(false)
+    }
+
+    // ------------------------------------------------------------ keeping up with the laptop
+    private suspend fun greet() {
+        if (!settings.configured) return
+        try {
+            home = withContext(Dispatchers.IO) { Api(settings).home() }
+            reach = ""
+        } catch (e: Exception) { reach = Api.words(e) }
+    }
+
+    /** Lets the server know this phone, and brings bank alerts and backup alarms up to date. */
+    private suspend fun keepUp() {
+        if (!settings.configured) return
+        try {
+            if (BuildConfig.HAS_FIREBASE) settings.pushToken = pushToken() ?: settings.pushToken
+            Api(settings).registerDevice()
+            if (BankMessages.on(this)) BankMessages.flush(this)
+            BackupAlarms.sync(this)
+        } catch (_: Exception) { }                            // greet() says when the laptop can't be reached
+    }
+
+    private suspend fun pushToken(): String? = suspendCoroutine { cont ->
+        try {
+            FirebaseMessaging.getInstance().token.addOnCompleteListener { cont.resume(if (it.isSuccessful) it.result else null) }
         } catch (_: Exception) { cont.resume(null) }
     }
 
+    /** Rings for a call that's waiting, in case it couldn't be pushed to the phone. */
+    private suspend fun checkRing() {
+        if (!settings.configured || Line.view.value.open) return
+        val waiting = withContext(Dispatchers.IO) { try { Api(settings).pendingCalls().lastOrNull() } catch (_: Exception) { null } } ?: return
+        if (waiting.id != rung) { rung = waiting.id; CallNotifications.ring(this, waiting) }
+    }
+
+    // ------------------------------------------------------------ the screen
     @Composable
-    private fun Home() {
-        val scope = rememberCoroutineScope()
-        var server by remember { mutableStateOf(settings.serverUrl) }
-        var token by remember { mutableStateOf(settings.token) }
-        var status by remember { mutableStateOf(if (settings.configured) "Checking the server…" else
-            "Enter your LifePilot server address and API token.") }
-        var busy by remember { mutableStateOf(false) }
-
-        fun refresh() {
-            busy = true
-            scope.launch {
-                status = try { connect() } catch (e: Exception) { "Couldn't reach the server: ${e.message}" }
-                busy = false
+    private fun Screen() {
+        val view by Line.view.collectAsState()
+        val at = connecting
+        BackHandler(enabled = at == null && !view.fresh && !view.open) { Line.clear() }
+        when {
+            unlocking -> UnlockScreen()
+            at != null -> ConnectScreen(at, cancel = if (settings.configured) ({ connecting = null }) else null) { server, token ->
+                settings.connectTo(server, token)
+                connecting = null
+                home = null
+                lifecycleScope.launch { greet(); withContext(Dispatchers.IO) { keepUp() } }
             }
-        }
-
-        LaunchedEffect(Unit) { if (settings.configured) refresh() }
-
-        Surface(Modifier.fillMaxSize()) {
-            Column(
-                Modifier.padding(24.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("LifePilot", fontSize = 30.sp)
-                Text("Your assistant calls you when something needs you. You can call it too.")
-                Spacer(Modifier.height(8.dp))
-
-                Button(
-                    onClick = {
-                        startActivity(CallActivity.intent(this@MainActivity, IncomingCall("", "you called", ""),
-                            CallActivity.ACTION_TALK))
-                    },
-                    enabled = settings.configured && !busy,
-                    modifier = Modifier.fillMaxWidth().height(64.dp),
-                ) { Text("Talk to LifePilot", fontSize = 18.sp) }
-                OutlinedButton(
-                    onClick = { startActivity(Intent(this@MainActivity, ChatActivity::class.java)) },
-                    enabled = settings.configured,
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
-                ) { Text("Open chat, memory and routines", fontSize = 16.sp) }
-
-                Text(status)
-                Spacer(Modifier.height(16.dp))
-
-                Text("Server", fontSize = 20.sp)
-                OutlinedTextField(server, { server = it }, label = { Text("Server address") },
-                    placeholder = { Text("https://lifepilot.your-tailnet.ts.net") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(token, { token = it }, label = { Text("API token (LIFEPILOT_API_TOKEN)") },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth())
-                Button(onClick = {
-                    Logic.checkServerUrl(server).fold(
-                        onSuccess = { url ->
-                            settings.serverUrl = url; settings.token = token.trim(); server = url
-                            refresh()
-                        },
-                        onFailure = { status = it.message ?: "Check the address." },
-                    )
-                }, enabled = !busy) { Text("Save and connect") }
-
-                Spacer(Modifier.height(16.dp))
-                Text("So calls always get through", fontSize = 20.sp)
-                Permissions()
-
-                Spacer(Modifier.height(16.dp))
-                Text("Money from bank alerts", fontSize = 20.sp)
-                BankAlerts()
+            else -> {
+                val said = home
+                val notes = said?.glance.orEmpty() + if (left > 0) listOf("Set up this phone: $left left" to SETTINGS) else emptyList()
+                TalkScreen(view.copy(trouble = view.trouble.ifEmpty { if (view.open) "" else reach }), this, hello(said?.name.orEmpty()),
+                    notes, said?.say.orEmpty(), fix = if (reach.isEmpty() || view.open) null else SetUp.tailscale(this))
             }
         }
     }
 
-    @Composable
-    private fun BankAlerts() {
-        Text("LifePilot can read your bank's payment texts, so what you spend counts without typing it. " +
-            "Only messages that look like a debit or credit alert leave this phone. One-time codes and personal " +
-            "texts never do. It can't move money.")
-        if (!bankOn) {
-            OutlinedButton(onClick = {
-                smsPermission.launch(arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS))
-            }, enabled = settings.configured) { Text("Read bank payment alerts") }
-        } else {
-            OutlinedButton(onClick = { catchUp() }) { Text("Catch up on the last 60 days") }
-            OutlinedButton(onClick = {
-                settings.bankMessages = false
-                bankOn = false
-                bankNote = "Off. To stop LifePilot from reading messages at all, remove SMS in App info, Permissions."
-            }) { Text("Stop reading bank alerts") }
-        }
-        if (bankNote.isNotEmpty()) Text(bankNote)
-        if (bankNote.startsWith("Android didn't")) {
-            OutlinedButton(onClick = {
-                startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-            }) { Text("Open App info") }
-        }
+    override fun ring() {
+        if (home?.voice == false && !Line.view.value.open) Line.change { it.copy(trouble = "Voice isn't set up on the laptop yet, so type instead.") }
+        else super.ring()
     }
 
-    @Composable
-    private fun Permissions() {
-        val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 34 && !nm.canUseFullScreenIntent()) {
-            OutlinedButton(onClick = {
-                startActivity(Intent(AndroidSettings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
-                    Uri.parse("package:$packageName")))
-            }) { Text("Allow full-screen calls (to ring over the lock screen)") }
+    override fun open(url: String) = if (url == SETTINGS) settings() else super.open(url)
+
+    companion object {
+        private const val TALK = "org.lifepilot.app.TALK"
+        private const val SETTINGS = "settings"
+        private val TALKS = setOf(TALK, Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)
+        private const val RING_CHECK_MS = 5_000L
+
+        /** Opens the app with a talk already starting. */
+        fun talk(context: Context): Intent = show(context).setAction(TALK)
+
+        fun show(context: Context): Intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+        fun hello(name: String, hour: Int = LocalTime.now().hour): String {
+            val words = when { hour < 5 -> "Still up"; hour < 12 -> "Good morning"; hour < 17 -> "Good afternoon"; else -> "Good evening" }
+            return if (name.isEmpty()) words else "$words, $name"
         }
-        val am = getSystemService(AlarmManager::class.java)
-        if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
-            OutlinedButton(onClick = {
-                startActivity(Intent(AndroidSettings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                    Uri.parse("package:$packageName")))
-            }) { Text("Allow exact backup alarms") }
-        }
-        OutlinedButton(onClick = {
-            startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-        }) { Text("Battery: set LifePilot to Unrestricted") }
     }
 }

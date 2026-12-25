@@ -10,22 +10,24 @@ import java.time.ZoneId
 object Logic {
 
     /**
-     * Checks the server address. HTTPS is always fine. Plain HTTP is accepted only for addresses
-     * whose traffic never crosses the open internet: the emulator host, home networks and
-     * Tailscale (100.64.0.0/10, which WireGuard already encrypts). Returns the cleaned URL or an error.
+     * Checks the server address. HTTPS is always fine, and is assumed when you leave it out. Plain HTTP is accepted
+     * only for addresses whose traffic never crosses the open internet: the emulator host, home networks and
+     * Tailscale (100.64.0.0/10, which WireGuard already encrypts). Returns the cleaned address or an error.
      */
     fun checkServerUrl(raw: String): Result<String> {
-        val text = raw.trim().trimEnd('/')
-        if (text.isEmpty()) return Result.failure(IllegalArgumentException("Enter your LifePilot server address."))
-        val uri = try { URI(text) } catch (e: Exception) {
-            return Result.failure(IllegalArgumentException("That doesn't look like a web address."))
-        }
-        val host = uri.host ?: return Result.failure(IllegalArgumentException("Include http:// or https:// and the host."))
-        return when (uri.scheme?.lowercase()) {
-            "https" -> Result.success(text)
-            "http" -> if (isPrivateHost(host)) Result.success(text) else Result.failure(
-                IllegalArgumentException("Use https:// for a server on the internet. Plain http:// only works on your home network or Tailscale."))
-            else -> Result.failure(IllegalArgumentException("Start the address with https:// or http://"))
+        fun no(why: String) = Result.failure<String>(IllegalArgumentException(why))
+        val typed = raw.trim()
+        if (typed.isEmpty()) return no("Enter your LifePilot address.")
+        val text = if ("://" in typed) typed else "https://$typed"
+        val uri = try { URI(text) } catch (_: Exception) { return no("That doesn't look like a web address.") }
+        val host = uri.host ?: return no("That doesn't look like a web address.")
+        if ("." !in host && host != "localhost") return no("That doesn't look like a whole address.")
+        val scheme = uri.scheme.lowercase()
+        val clean = scheme + "://" + host.lowercase() + if (uri.port > 0) ":${uri.port}" else ""   // a pasted page's path isn't part of it
+        return when {
+            scheme == "https" || scheme == "http" && isPrivateHost(host) -> Result.success(clean)
+            scheme == "http" -> no("Use https:// for a server on the internet. Plain http:// only works on your home network or Tailscale.")
+            else -> no("Start the address with https:// or http://")
         }
     }
 
@@ -61,11 +63,21 @@ object Logic {
             .sortedBy { it.second }
 
     /**
-     * The chat page's address. The token rides in the #fragment: the page reads it and clears it,
-     * and a fragment is never sent to the server or written to its logs.
+     * One of the server's pages (chat, apps, money) for showing inside the app. What the page needs rides in the
+     * #fragment, which it reads and clears: a fragment is never sent to the server or written to its logs. `device`
+     * and `can` tell the page that this app carries out what LifePilot does on the phone.
      */
-    fun chatUrl(server: String, token: String): String =
-        server.trimEnd('/') + "/chat" + if (token.isBlank()) "" else "#token=" + java.net.URLEncoder.encode(token, "UTF-8")
+    fun pageUrl(server: String, page: String, token: String, device: String = "", can: List<String> = emptyList()): String {
+        val path = "/" + page.trimStart('/').substringBefore('#')
+        val with = listOf("token" to token, "device" to device, "can" to can.joinToString(","))
+            .filter { it.second.isNotBlank() }.joinToString("&") { (k, v) -> k + "=" + java.net.URLEncoder.encode(v, "UTF-8") }
+        return listOf(server.trimEnd('/') + path, page.substringAfter('#', ""), with).filter { it.isNotEmpty() }
+            .let { parts -> if (parts.size == 1) parts[0] else parts[0] + "#" + parts.drop(1).joinToString("&") }
+    }
+
+    /** Only web pages and this server's own pages may be linked to. */
+    fun canLinkTo(url: String): Boolean =
+        url.startsWith("https://") || url.startsWith("http://") || url.startsWith("/") && !url.startsWith("//")
 
     /** "answer=12&reason=Gym%20time" from an address's #fragment, decoded. */
     fun fragmentParams(fragment: String?): Map<String, String> =

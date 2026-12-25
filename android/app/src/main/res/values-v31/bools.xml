@@ -1,0 +1,4 @@
+<resources>
+    <bool name="assistant_service">true</bool>
+    <bool name="assistant_activity">false</bool>
+</resources>

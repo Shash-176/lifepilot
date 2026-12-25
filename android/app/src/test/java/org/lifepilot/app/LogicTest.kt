@@ -43,9 +43,24 @@ class LogicTest {
         assertEquals(now.plusSeconds(60 + Logic.BACKUP_GRACE_SECONDS), plan[0].second)
     }
 
-    @Test fun chatAddressCarriesTheTokenInTheFragmentOnly() {
-        assertEquals("https://pc.tail.ts.net/chat#token=abc-_1", Logic.chatUrl("https://pc.tail.ts.net/", "abc-_1"))
-        assertEquals("https://pc.tail.ts.net/chat", Logic.chatUrl("https://pc.tail.ts.net", ""))
+    @Test fun aServerAddressCanBePastedOrTypedShort() {
+        assertEquals("https://pc.tail1.ts.net", Logic.checkServerUrl("pc.tail1.ts.net").getOrThrow())
+        assertEquals("https://pc.tail1.ts.net", Logic.checkServerUrl("https://PC.tail1.ts.net/talk").getOrThrow())
+        assertEquals("http://192.168.1.20:8787", Logic.checkServerUrl("http://192.168.1.20:8787/").getOrThrow())
+        assertFalse(Logic.checkServerUrl("laptop").isSuccess)
+        assertFalse(Logic.checkServerUrl("my laptop").isSuccess)
+    }
+
+    @Test fun pageAddressesCarryWhatThePageNeedsInTheFragmentOnly() {
+        assertEquals("https://pc.tail.ts.net/chat#token=abc-_1", Logic.pageUrl("https://pc.tail.ts.net/", "/chat", "abc-_1"))
+        assertEquals("https://pc.tail.ts.net/chat", Logic.pageUrl("https://pc.tail.ts.net", "chat", ""))
+        assertEquals("https://pc.tail.ts.net/apps#google&token=t&device=android-1&can=open_app%2Cplay",
+            Logic.pageUrl("https://pc.tail.ts.net", "/apps#google", "t", "android-1", listOf("open_app", "play")))
+    }
+
+    @Test fun onlyWebPagesAndOwnPagesAreLinkedTo() {
+        for (good in listOf("https://a.example", "http://a.example", "/chat")) assertTrue(good, Logic.canLinkTo(good))
+        for (bad in listOf("javascript:alert(1)", "//evil.example", "file:///sdcard/x", "intent://x", "")) assertFalse(bad, Logic.canLinkTo(bad))
     }
 
     @Test fun readsTheRingingCallFromTheFragment() {

@@ -7,11 +7,30 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class ApiException(message: String) : IOException(message)
+/** The server said no, in words that can be shown. `code` is its HTTP status. */
+class ApiException(message: String, val code: Int = 0) : IOException(message)
+
+/** What the home screen shows before you say anything (GET /v1/home). */
+class Home(val name: String, val glance: List<Pair<String, String>>, val say: List<String>, val voice: Boolean,
+           val voiceNeeds: String, val ice: List<String>, val json: String) {
+    companion object {
+        fun from(text: String): Home? = try {
+            val o = JSONObject(text)
+            Home(if (o.isNull("name")) "" else o.optString("name"),
+                o.optJSONArray("glance").each { getJSONObject(it) }.map { it.getString("text") to it.optString("page") },
+                o.optJSONArray("say").each { getString(it) }, o.optBoolean("voice", true),
+                if (o.isNull("voice_needs")) "" else o.optString("voice_needs"),
+                o.optJSONArray("ice").each { getString(it) }, text)
+        } catch (_: JSONException) { null }
+    }
+}
+
+private fun <T> JSONArray?.each(at: JSONArray.(Int) -> T): List<T> = if (this == null) emptyList() else (0 until length()).map { at(it) }
 
 /** Talks to the LifePilot server. Every call blocks: run it off the main thread. */
 class Api(private val settings: Settings) {
@@ -20,21 +39,14 @@ class Api(private val settings: Settings) {
 
     private val json = "application/json".toMediaType()
 
-    private fun send(method: String, path: String, body: JSONObject? = null): String {
-        if (!settings.configured) throw ApiException("Set the server address and token first.")
+    private fun send(method: String, path: String, body: JSONObject? = null, http: OkHttpClient = client): String {
+        if (!settings.configured) throw ApiException("Connect this phone to LifePilot first.")
         val req = Request.Builder()
             .url(settings.serverUrl + path)
             .header("Authorization", "Bearer " + settings.token)
             .method(method, body?.toString()?.toRequestBody(json) ?: if (method == "POST") "{}".toRequestBody(json) else null)
             .build()
-        client.newCall(req).execute().use { res ->
-            val text = res.body.string()
-            if (!res.isSuccessful) {
-                val detail = try { JSONObject(text).optString("detail", res.message) } catch (_: Exception) { res.message }
-                throw ApiException("${res.code}: $detail")
-            }
-            return text
-        }
+        return read(req, http)
     }
 
     fun health(): Boolean = try {
@@ -59,20 +71,39 @@ class Api(private val settings: Settings) {
         }
     }
 
-    fun startCall(reason: String? = null, about: String? = null): String {
-        val body = JSONObject()
-        reason?.let { body.put("reason", it) }
-        about?.let { body.put("about", it) }
-        return JSONObject(send("POST", "/v1/calls", body)).getString("call_id")
+    /** The greeting, what matters now and how to connect. Also kept for next time. */
+    fun home(): Home {
+        val home = Home.from(send("GET", "/v1/home")) ?: throw ApiException("LifePilot's answer didn't make sense.")
+        settings.home = home
+        return home
+    }
+
+    /** Opens a line for a talk you start: the phone's WebRTC offer goes out, the server's answer comes back. */
+    fun talk(sdp: String, can: List<String>): JSONObject = JSONObject(send("POST", "/v1/talk", offer(sdp, can)))
+
+    private fun offer(sdp: String, can: List<String>) =
+        JSONObject().put("sdp", sdp).put("type", "offer").put("can", JSONArray(can))
+
+    /** Says something in writing. Returns the new entries of the conversation. */
+    fun chat(text: String, can: List<String>): JSONArray = JSONObject(send("POST", "/v1/chat",
+        JSONObject().put("text", text).put("door", "app").put("device", settings.deviceId).put("can", JSONArray(can)),
+        patient)).getJSONArray("messages")
+
+    /** The next step LifePilot wants done on this phone while it answers something written, waiting a while for one. */
+    fun nextSteps(waitSeconds: Int): JSONArray =
+        JSONArray(send("GET", "/v1/phone/do?device=${settings.deviceId}&wait=$waitSeconds", null, patient))
+
+    fun stepDone(id: String, answer: PhoneActions.Answer) {
+        send("POST", "/v1/phone/did", answer.json().put("device", settings.deviceId).put("id", id))
     }
 
     fun decline(callId: String) { send("POST", "/v1/calls/$callId/decline") }
 
     fun rate(callId: String, worthIt: Boolean) { send("POST", "/v1/calls/$callId/rate", JSONObject().put("worth_it", worthIt)) }
 
-    /** Sends the phone's WebRTC offer; the reply is the server's answer (sdp, type). */
-    fun webrtcOffer(callId: String, sdp: String): JSONObject =
-        JSONObject(send("POST", "/v1/calls/$callId/webrtc", JSONObject().put("sdp", sdp).put("type", "offer")))
+    /** Answers a call from LifePilot, the same way. */
+    fun answer(callId: String, sdp: String, can: List<String>): JSONObject =
+        JSONObject(send("POST", "/v1/calls/$callId/webrtc", offer(sdp, can)))
 
     fun followups(): List<Logic.Followup> {
         val arr = JSONArray(send("GET", "/v1/followups"))
@@ -95,8 +126,40 @@ class Api(private val settings: Settings) {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
+
+        /** For answers that take the model a while. */
+        private val patient: OkHttpClient by lazy { client.newBuilder().readTimeout(180, TimeUnit.SECONDS).build() }
+
+        private fun read(req: Request, http: OkHttpClient = client): String = http.newCall(req).execute().use { res ->
+            val text = res.body.string()
+            if (!res.isSuccessful) {
+                val detail = try { JSONObject(text).optString("detail") } catch (_: JSONException) { "" }
+                throw ApiException(detail.ifBlank { "That didn't work (${res.code})." }, res.code)
+            }
+            text
+        }
+
+        /**
+         * Asks a server to let this phone in without a token. It says yes to devices signed in to its owner's own
+         * Tailscale account (pair.py on the server). Returns the token, or null when it wants you to give one.
+         */
+        fun pair(server: String): String? = try {
+            JSONObject(read(Request.Builder().url("$server/v1/pair").header("X-LifePilot", "pair")
+                .post(ByteArray(0).toRequestBody()).build())).getString("token")
+        } catch (e: ApiException) {
+            if (e.code in listOf(401, 403, 404, 405)) null else throw e
+        }
+
+        /** What went wrong, for a person. */
+        fun words(e: Throwable): String = when {
+            e is ApiException && e.code == 404 -> "LifePilot on the laptop is an older version. Update it, then try again."
+            e is ApiException && e.code == 401 -> "LifePilot no longer accepts this phone's token. Connect it again in Settings."
+            e is ApiException -> e.message ?: "That didn't work."
+            e is IOException -> "LifePilot isn't reachable. Is the laptop on, and Tailscale?"
+            else -> e.message ?: "Something went wrong."
+        }
     }
 }
 
-/** A call that is ringing, or that the person is starting. */
-data class IncomingCall(val id: String, val reason: String, val text: String)
+/** LifePilot calling you: which call, and why. */
+data class IncomingCall(val id: String, val reason: String, val text: String = "")
