@@ -28,6 +28,7 @@ from .routines import Routines
 from .router import Item, route
 from .router.when import label
 from .search import Search
+from .voice.models import VoiceModels
 from .weather import Weather
 
 
@@ -73,6 +74,7 @@ class LifePilot:
         self.jobs = Jobs(self)
         self.connections = Connections(self)     # apps and other agents, once you connect them
         self.search = Search(self)               # the web
+        self.voice_models = VoiceModels(self.s.voice_model)
         self.checkup = Checkup(self)             # "is everything working?"
         self.distraction = DistractionWatch(self)
         self._browser = None

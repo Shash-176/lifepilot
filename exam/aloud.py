@@ -1,8 +1,8 @@
 """The spoken half of the exam: says a case's lines out loud to the real voice model, over a real call.
 
 It dials the server like the app does and plays recordings into the microphone, at the speed someone speaks. The answer
-comes back as sound and captions, from which it also takes how long you'd wait for the first word. Four more cases need
-a voice: cutting in, saying nothing, saying goodbye, and a break in the line to Google.
+comes back as sound and captions, from which it also takes how long you'd wait for the first word. Five more cases need
+a voice: cutting in, saying nothing, saying goodbye, a break in the line to Google, and a call from LifePilot.
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ import numpy as np
 from lifepilot.calls import CallManager
 from lifepilot.config import Settings
 from lifepilot.phone import ACTIONS
+from lifepilot.voice.models import VoiceModels
 
 from .cases import Case
 from .world import Said, World, scratch
@@ -56,8 +57,9 @@ def sound(words: str) -> np.ndarray:
 class Call:
     """One call to a made-up LifePilot: a microphone to speak into, a speaker that's measured, and the screen."""
 
-    def __init__(self, w: World):
-        self.w, self.calls = w, CallManager(w.lp)
+    def __init__(self, w: World, why: str = ""):
+        """`why`: LifePilot calls you, about this. Otherwise you start the talk."""
+        self.w, self.calls, self.why = w, CallManager(w.lp), why
         self.screen: list[dict[str, Any]] = []
         self.state, self.gone = "", ""
         self.queue: asyncio.Queue[np.ndarray] = asyncio.Queue()
@@ -72,8 +74,8 @@ class Call:
         from lifepilot.server import build_api
         from lifepilot.voice import concierge
 
-        def remembered(**how: Any) -> Any:
-            self.voice = self._gemini(**how)
+        def remembered(*args: Any, **how: Any) -> Any:
+            self.voice = self._gemini(*args, **how)
             return self.voice
         self._gemini, concierge.gemini = concierge.gemini, remembered
         app = build_api(self.w.lp, token="exam", heartbeat_s=None, calls=self.calls)
@@ -86,10 +88,13 @@ class Call:
         self.channel.on("message", self._on_screen)
         self.jobs: set[asyncio.Task] = set()
         await self.pc.setLocalDescription(await self.pc.createOffer())
-        r = await self.api.post("/v1/talk", json={"sdp": self.pc.localDescription.sdp, "type": "offer", "can": list(ACTIONS)})
+        self.call_id = self.calls.offer(self.why, text=self.why).call_id if self.why else ""
+        r = await self.api.post(f"/v1/calls/{self.call_id}/webrtc" if self.why else "/v1/talk",
+                                json={"sdp": self.pc.localDescription.sdp, "type": "offer", "can": list(ACTIONS)})
         r.raise_for_status()
-        self.call_id = r.json()["call_id"]
+        self.call_id = self.call_id or r.json()["call_id"]
         await self.pc.setRemoteDescription(RTCSessionDescription(r.json()["sdp"], r.json()["type"]))
+        self.began = time.monotonic()
         return self
 
     async def __aexit__(self, *_: Any) -> None:
@@ -210,10 +215,11 @@ def _mouth(queue: "asyncio.Queue[np.ndarray]") -> Any:
 
 
 # ------------------------------------------------------------------ the cases
-async def one(case: Case, real: Settings, hook: Hook | None = None):
+async def one(case: Case, real: Settings, hook: Hook | None = None, models: VoiceModels | None = None):
     """Hold one case's conversation by voice."""
     from .__main__ import Result
     w = scratch(real, case.clock)
+    w.lp.voice_models = models or w.lp.voice_models
     try:
         if case.setup:
             case.setup(w)
@@ -245,6 +251,7 @@ class Extra:
     say: tuple[str, ...]
     run: Callable[[Call, Hook | None], AsyncIterator[str]]
     settings: dict[str, Any] = field(default_factory=dict)
+    why: str = ""                      # what LifePilot calls you about
 
 
 async def _cut_in(call: Call, hook: Hook | None) -> AsyncIterator[str]:
@@ -307,20 +314,39 @@ async def _break(call: Call, hook: Hook | None) -> AsyncIterator[str]:
         yield f"it had forgotten the talk: “{call.answer(since)}”"
 
 
+async def _called(call: Call, hook: Hook | None) -> AsyncIterator[str]:
+    if hook:
+        await hook(call.w, call, "picked up")
+    if not await call.until(lambda: call.first_voice, 12):
+        yield "it called you, and then said nothing"
+        return
+    if call.first_voice - call.began > 4:
+        yield f"it said its first word {call.first_voice - call.began:.1f} s after you picked up"
+    if not await call.until(call.quiet):
+        yield "it never let you speak"
+        return
+    if not re.search("essay", call.answer(0), re.I):
+        yield f"it didn't say why it called: “{call.answer(0)}”"
+    async for p in _goodbye(call, hook):
+        yield p
+
+
 EXTRAS = (
     Extra("cutting in", ("Tell me a long story about a clever crow.", "Stop."), _cut_in),
     Extra("saying goodbye", ("That's all, thanks. Bye!",), _goodbye),
     Extra("saying nothing", (), _silence, {"talk_max_silence_s": 12.0}),
     Extra("a break in the line", ("I paid 450 to Blinkit for groceries.", "What did I just tell you?"), _break),
+    Extra("a call from it", ("That's all, thanks. Bye!",), _called, why="Your history essay is due at 5, and it isn't started"),
 )
 
 
-async def extra(e: Extra, real: Settings, hook: Hook | None = None):
+async def extra(e: Extra, real: Settings, hook: Hook | None = None, models: VoiceModels | None = None):
     from .__main__ import Result
     w = scratch(replace(real, **e.settings))
+    w.lp.voice_models = models or w.lp.voice_models
     case = Case(e.name, e.say, lambda w: iter(()), ())
     try:
-        async with Call(w) as call:
+        async with Call(w, e.why) as call:
             wrong = [p async for p in e.run(call, hook)]
             waited = call.first_voice
             w.said = [Said(call.answer(0), [], False, 0.0)] if waited else []
@@ -337,11 +363,12 @@ async def exam(cases: list[Case], real: Settings, only: str = "") -> AsyncIterat
     from lifepilot.voice import missing
     if why := missing(real):
         raise SystemExit(why)
-    for c in cases:
-        yield await one(c, real)
-    for e in EXTRAS:
-        if only.lower() in e.name:
-            yield await extra(e, real)
+    models = VoiceModels(real.voice_model)
+    del models.names[1:]               # the others that would take over in real use have to pass it themselves
+    extras = [e for e in EXTRAS if only.lower() in e.name]
+    print(f"{len(cases) + len(extras)} cases, {models.names[0]}", flush=True)
+    for c in (*cases, *extras):
+        yield await (extra if isinstance(c, Extra) else one)(c, real, models=models)
 
 
 def lines(cases: list[Case]) -> Iterator[str]:

@@ -83,11 +83,11 @@ class Checkup:
             return "We're talking."
         from .voice.concierge import trouble_words, try_voice
         try:
-            asyncio.run(try_voice(self.lp.s))
+            model = asyncio.run(try_voice(self.lp.s, self.lp.voice_models))
         except Exception as exc:  # noqa: BLE001 - Google's library raises all kinds, and `trouble_words` knows them
             log.warning("checking the voice: %r", exc)
-            raise Wrong(trouble_words(exc, self.lp.s.voice_model)) from exc
-        return "Google's voice service answers."
+            raise Wrong(trouble_words(exc)) from exc
+        return f"Google's voice service answers ({model})."
 
     def _model(self) -> str:
         from .chatmodels import ModelError

@@ -95,8 +95,8 @@ def trouble(exc: BaseException, who: str, *, model: str, key: str) -> Trouble:
         names |= {c.__name__ for c in type(chain).__mro__}
         chain = chain.__cause__ or chain.__context__
     if code == 429 and "PerDay" in said:
-        return Trouble("limit", f"{who}'s free limit for today is used up", _until_googles_midnight())
-    if code == 429 or re.search(r"RESOURCE_EXHAUSTED|exceeded your current quota", said):
+        return Trouble("limit", f"{who}'s free limit for today is used up", until_googles_midnight())
+    if code == 429 or re.search(r"RESOURCE_EXHAUSTED|exceeded your current quota|[Rr]esource has been exhausted", said):
         free = re.search(r'"retryDelay": "([\d.]+)s"', said) or re.search(r"retry in ([\d.]+)s", said)
         return Trouble("limit", f"{who}'s free limit is used up for the moment", float(free.group(1)) + 0.5 if free else 30)
     if code in (401, 403) or re.search(r"API_KEY_INVALID|API key (not valid|expired)|PERMISSION_DENIED|UNAUTHENTICATED", said):
@@ -113,7 +113,7 @@ def trouble(exc: BaseException, who: str, *, model: str, key: str) -> Trouble:
     return Trouble("other", f"{who} couldn't answer that ({code or type(exc).__name__})")
 
 
-def _until_googles_midnight() -> float:
+def until_googles_midnight() -> float:
     """Seconds until Google's day is over, which is when the limits of the day start again: midnight in California."""
     now = datetime.now(ZoneInfo("America/Los_Angeles"))
     return ((now + timedelta(days=1)).replace(hour=0, minute=1, second=0, microsecond=0) - now).total_seconds()

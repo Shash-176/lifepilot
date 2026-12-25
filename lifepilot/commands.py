@@ -373,9 +373,10 @@ class Commands:
             raise CommandError("nothing is running right now; say which task")
         return t
 
-    def _when(self, value: str, now: datetime, *, moment: bool = False, actor: str = "user") -> datetime:
+    def _when(self, value: str, now: datetime, *, moment: bool = False, ahead: bool = False, actor: str = "user") -> datetime:
         """ISO 8601 (from apps and models) or plain words like "tomorrow 5pm" (from people). `moment` is for what
-        happens at a time, such as a reminder: a day alone is then its morning, and not its end."""
+        happens at a time, such as a reminder: a day alone is then its morning, and not its end. `ahead`: it can only be
+        still to come. "Until 5", which a model has written as this morning's 05:00, is then 5 pm."""
         value = value.strip()
         if not re.fullmatch(r"\d{4}-\d\d-\d\d", value):
             try:
@@ -385,9 +386,11 @@ class Commands:
             else:
                 if actor == "assistant" and dt.tzinfo and not dt.utcoffset():
                     dt = dt.replace(tzinfo=None)     # it's told the local time, and writes a Z out of habit
-                return dt.astimezone(self.lp.s.timezone) if dt.tzinfo else dt.replace(tzinfo=self.lp.s.timezone)
-        due, _, _ = parse_due(value, now, moment=moment)
-        if due is None:
+                dt = dt.astimezone(self.lp.s.timezone) if dt.tzinfo else dt.replace(tzinfo=self.lp.s.timezone)
+                later = dt + timedelta(hours=12)
+                return later if ahead and dt.hour < 12 and dt <= now < later else dt
+        due, _, rest = parse_due(value, now, moment=moment)
+        if due is None or re.search(r"\d", rest):              # a number that's left over may have been the time
             raise CommandError(f"I couldn't tell when “{value}” is")
         return due
 
@@ -486,7 +489,7 @@ class Commands:
                  "my calls for an hour”. Until then you bring nothing up; what they asked for still comes. Call it again to "
                  "change the time. With off true it ends: “I'm back”, “what did I miss?”.",
                  {"until": {"type": "string", "description": "ISO 8601 or words like '5pm'"},
-                  "minutes": {"type": "integer", "minimum": 1, "description": "Instead of until. An hour if they don't say"},
+                  "minutes": {"type": "integer", "minimum": 1, "description": "Only when they say how long: “for an hour”"},
                   "off": {"type": "boolean"}}, [], self._do_not_disturb, here=True),
             Spec("change_routine", "Change a routine: its time, days, words, name, or pause (enabled false) / resume it.",
                  {"routine_id": {"type": "integer"}, "name": {"type": "string"}, "text": {"type": "string"},
@@ -811,7 +814,7 @@ class Commands:
 
     def _followup(self, a, *, now, actor, cause) -> Result:
         if a.get("at"):
-            due = self._when(a["at"], now, moment=True, actor=actor)
+            due = self._when(a["at"], now, moment=True, ahead=True, actor=actor)
         else:
             due = now + timedelta(minutes=a.get("in_minutes", 30))
         if due <= now:
@@ -1302,7 +1305,7 @@ class Commands:
 
     def _remind_me(self, a, *, now, actor, cause) -> Result:
         from .routines import Schedule, ScheduleError
-        when = self._when(a["at"], now, moment=True, actor=actor)
+        when = self._when(a["at"], now, moment=True, ahead=True, actor=actor)
         if when <= now:
             raise CommandError("that time has already passed")
         sched = Schedule(at=when.time().replace(second=0, microsecond=0), once=when.date())
@@ -1324,7 +1327,7 @@ class Commands:
             self._silence_phone(source, "")
             return Result(True, f"While you weren't to be disturbed, this came in:\n{meanwhile}" if meanwhile else
                           "It's over. Nothing came in meanwhile.")
-        until = self._when(a["until"], now, moment=True, actor=actor) if a.get("until") else \
+        until = self._when(a["until"], now, moment=True, ahead=True, actor=actor) if a.get("until") else \
             now + (timedelta(minutes=a["minutes"]) if a.get("minutes") else USUAL)
         until = until.replace(second=0, microsecond=0)
         if until <= now:

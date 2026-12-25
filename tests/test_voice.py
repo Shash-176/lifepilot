@@ -169,18 +169,20 @@ def test_the_checkup_has_it_say_a_word(lp, monkeypatch):
             await asyncio.sleep(0.1)
             assert not trying.done()                   # being let in isn't enough
             await live.say("Yes.")
-            assert await trying == "Google's voice service answers."
+            assert await trying == "Google's voice service answers (gemini-4-live)."
             tried = live.address
             async with Line(lp) as line:
                 await line.sees(type="state", state="listening")
                 assert live.address == tried and ".v1beta." in tried      # the same one a talk uses, and the one that exists
                 await line.pc.close()
                 await line.over()
-            for refuse, words in (((1008, "API key not valid. Please pass a valid API key."), "GOOGLE_API_KEY"),
-                                  ((1011, "You exceeded your current quota"), "at its limit")):
+            for refuse, words, tried in (((1008, "API key not valid. Please pass a valid API key."), "GOOGLE_API_KEY", 1),
+                                         ((1011, "You exceeded your current quota"), "at its limit", 2)):
                 live.refuse = refuse
+                live.models.clear()
                 with pytest.raises(Wrong, match=words):
                     await asyncio.to_thread(lp.checkup._voice)
+                assert live.models == lp.voice_models.names[:tried]                 # the key is the same for all of them
             live.refuse, live.unreachable = None, socket.gaierror(-3, "Temporary failure in name resolution")
             with pytest.raises(Wrong, match="may be offline"):
                 await asyncio.to_thread(lp.checkup._voice)
@@ -205,12 +207,12 @@ def test_silence_ends_it(lp):
 @pytest.mark.parametrize("error, says", [
     (Exception("1011 RESOURCE_EXHAUSTED: quota"), "at its limit"), (Exception("1011 You exceeded your current quota"), "at its limit"),
     (Exception("1008 API key not valid"), "GOOGLE_API_KEY"), (Exception("PERMISSION_DENIED"), "GOOGLE_API_KEY"),
-    (Exception("1008 models/x is not found for API version v1beta"), "no voice model called x"),
+    (Exception("1008 models/x is not found for API version v1beta"), "none of the voice models"),
     (socket.gaierror(-3, "Temporary failure in name resolution"), "may be offline"), (OSError(101, "Network is unreachable"), "may be offline"),
     (ConnectionRefusedError(), "may be offline"), (TimeoutError(), "isn't answering"), (ConnectionResetError(), "dropped"),
     (Exception("1011 internal error"), "dropped"), (Exception(), "dropped")])
 def test_trouble_in_plain_words(error, says):
-    assert says in concierge.trouble_words(error, "models/x")
+    assert says in concierge.trouble_words(error)
 
 
 # ---------------------------------------------------------------- when the line breaks
@@ -252,6 +254,121 @@ def test_a_break_in_the_middle_of_a_talk(lp, monkeypatch):
     entry = lp.conversation.thread()[-1]["text"]
     assert "You: And what's the time in Tokyo?" in entry and "Or in Osaka." in entry
     assert [t["title"] for t in lp.focus.open_tasks()] == ["Buy milk"]
+
+
+LIMIT = (1011, "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: h")
+
+
+def test_another_voice_model_goes_on_with_the_talk(lp, monkeypatch):
+    """Google counts the free limits of each on its own."""
+    monkeypatch.setattr(talk, "LATE_S", 0)           # the words here come at once, so none belong before an answer
+    one, two = lp.voice_models.names
+
+    async def go():
+        async with FakeLive() as live, Line(lp) as line:
+            await live.connected()
+            await line.sees(type="state", state="listening")
+            await live.can_go_on("talk-1")
+            await live.heard("Tell me about the Taj Mahal.")
+            await live.say("It's a mausoleum in Agra.", tokens=40_000)
+            await line.sees(type="caption", who="me", text="It's a mausoleum in Agra.", done=True)
+            await live.drops()                                     # only a break: the same one takes the same talk up again
+            await live.connected()
+            assert live.models == [one, one] and live.handle == "talk-1"
+            await live.heard("Who built it?")
+            await line.sees(type="caption", who="you", text="Who built it?")
+
+            live.out[one] = LIMIT
+            line.got.clear()
+            live.texts.clear()
+            await live.drops(LIMIT)
+            await live.connected()
+            assert live.models == [one, one, two] and live.handle is None
+            said = await live.until(lambda: next((t for t in live.texts if "the line broke" in t), None))
+            assert "You: It's a mausoleum in Agra." in said and "Them: Who built it?" in said
+            await live.say("Shah Jahan did.")
+            await line.sees(type="caption", who="me", text="Shah Jahan did.", done=True)
+            assert [m["what"] for m in line.got if m.get("state") == "connecting"] == ["Getting the line back"]
+            assert not [m for m in line.got if m["type"] == "bye"]
+
+            async with Line(lp, to=line, device="laptop") as other:      # and the next talk begins with the one that can
+                await other.sees(type="state", state="thinking")
+                assert live.models[-1] == two
+    run(go())
+
+
+@pytest.mark.parametrize("trouble, times", [((1008, "models/x is not found for API version v1beta, or is not supported for bidiGenerateContent"), 1),
+                                            ((1011, "Internal error encountered."), 2)])
+def test_a_voice_model_that_does_not_work_makes_way(lp, trouble, times):
+    one, two = lp.voice_models.names
+
+    async def go():
+        async with FakeLive() as live:
+            live.out[one] = trouble
+            async with Line(lp) as line:
+                await line.sees(type="state", state="listening")
+                assert live.models == [one] * times + [two]
+    run(go())
+
+
+def test_its_own_call_opens_with_the_voice_that_can(lp):
+    """The first one lets LifePilot in and has nothing left when it's to speak. You still hear why you were called."""
+    one, two = lp.voice_models.names
+
+    async def go():
+        async with FakeLive() as live:
+            live.out[one], live.lets_in = LIMIT, True
+            async with Line(lp, reason="Your essay is due at 6") as line:
+                await live.until(lambda: live.models == [one, two])
+                await live.until(lambda: any("Speak first" in t for t in live.texts) and live.answer_wanted)
+                assert not any("the line broke" in t for t in live.texts)       # nothing was said yet
+                await live.say("Hi Asha, your essay is due at six.")
+                await line.sees(type="caption", who="me", text="Hi Asha, your essay is due at six.", done=True)
+    run(go())
+
+
+def test_when_all_voice_models_are_at_their_limit_the_talk_waits(lp, monkeypatch, caplog):
+    """A free key gets so many tokens a minute. The next one comes soon."""
+    monkeypatch.setattr(concierge, "REST_TRY_S", 0.3)
+
+    async def go():
+        async with FakeLive() as live, Line(lp) as line:
+            await live.connected()
+            await line.sees(type="state", state="listening")
+            await live.heard("Tell me about the Taj Mahal.")
+            live.refuse = LIMIT
+            line.got.clear()
+            await live.drops(LIMIT)
+            await line.sees(type="state", state="connecting", what="Google's voice needs a short break")
+            await live.until(lambda: live.setups >= 4)
+            assert set(live.models[-2:]) == set(lp.voice_models.names)               # any of them may be the first that's back
+            live.refuse = None
+            await live.connected()
+            assert "pick it up" in await live.until(lambda: next((t for t in live.texts if "the line broke" in t), None))
+            await live.say("It's a mausoleum in Agra.", tokens=7000)
+            await line.sees(type="caption", who="me", text="It's a mausoleum in Agra.", done=True)
+            await line.sees(type="state", state="listening")
+            assert not [m for m in line.got if m["type"] == "bye"]
+            await line.pc.close()
+            await line.over()
+    with caplog.at_level("INFO", "lifepilot"):
+        run(go())
+    assert "broke (limit, 0 tokens in the last minute)" in caplog.text and "ended after 1 answers and 7000 tokens" in caplog.text
+
+
+@pytest.mark.parametrize("said", [LIMIT[1], "Resource has been exhausted (e.g. check quota)."])
+def test_a_limit_that_stays_ends_the_talk(lp, monkeypatch, said):
+    monkeypatch.setattr(concierge, "REST_TRY_S", 0.2)
+    monkeypatch.setattr(concierge, "REST_S", 0.5)
+
+    async def go():
+        async with FakeLive() as live:
+            live.refuse = (1011, said)
+            async with Line(lp) as line:
+                bye = await line.sees(type="bye")
+                assert bye["why"] == "trouble" and "at its limit" in bye["text"] and live.setups >= 3
+                await line.over()
+    run(go())
 
 
 def test_a_tool_that_finishes_during_a_break_is_told_afterwards(lp, monkeypatch):
@@ -296,7 +413,9 @@ def test_a_line_that_goes_silent(lp, monkeypatch):
 
 
 def test_an_attempt_that_hangs_is_given_up(lp, monkeypatch):
+    """Even when that took longer than a talk may need to begin: the other voice model gets its chance."""
     monkeypatch.setattr(concierge, "TRY_S", 0.5)
+    monkeypatch.setattr(concierge, "START_S", 0.4)
 
     async def go():
         async with FakeLive() as live:
@@ -306,7 +425,7 @@ def test_an_attempt_that_hangs_is_given_up(lp, monkeypatch):
                 live.connect_delay = 0
                 await live.connected()
                 await line.sees(type="state", state="listening")
-                assert live.setups >= 2
+                assert live.models == lp.voice_models.names
     run(go())
 
 
@@ -377,7 +496,7 @@ def test_a_device_gets_the_talk_back_it_lost(lp):
             async with Line(lp, to=phone, again=phone.call_id) as back:
                 await live.until(lambda: live.setups == 2 and live.answer_wanted)
                 assert "How about dal?" in json.dumps(live.setup)
-                await back.sees(type="state", state="listening")
+                await back.sees(type="state", state="thinking")        # it's LifePilot's turn to speak
             async with Line(lp, to=phone, device="laptop") as laptop:
                 await laptop.sees(type="state", state="listening")
                 late = {"sdp": "v=0", "type": "offer", "device": "phone", "again": back.call_id}
@@ -401,7 +520,7 @@ def test_a_try_to_get_the_talk_back_that_gets_lost_itself(lp):
                     assert lost.calls.get(lost.call_id)["status"] == "ended"
                     await live.until(lambda: live.setups == 3 and live.answer_wanted)
                     assert "How about dal?" in json.dumps(live.setup)
-                    await back.sees(type="state", state="listening")
+                    await back.sees(type="state", state="thinking")
     run(go())
 
 

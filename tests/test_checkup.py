@@ -60,8 +60,9 @@ def lp(tmp_path, monkeypatch):
     calls.register_device("phone-1", "android", name="Pixel", now=NOW)
     lp.spoke = []
 
-    async def speaks(s):
-        lp.spoke.append(s)
+    async def speaks(s, models):
+        lp.spoke.append((s, models))
+        return "gemini-voice"
     monkeypatch.setattr(voice, "missing", lambda s: None)
     monkeypatch.setattr(concierge, "try_voice", speaks)
     monkeypatch.setattr(checkup.shutil, "disk_usage", lambda p: Room(0, 0, 40 << 30))
@@ -76,7 +77,7 @@ def look(lp, name, now=NOW):
 
 def test_everything_works(lp):
     checks = lp.checkup(NOW)
-    assert {c.state for c in checks} == {"ok"} and lp.spoke == [lp.s]
+    assert {c.state for c in checks} == {"ok"} and lp.spoke == [(lp.s, lp.voice_models)]
     assert summary(checks) == ("Everything works: my voice, the AI model, searching the web, the weather, reminders and calls, "
                                "your phone and the computer I run on.")
     said = {c.name: c.words for c in checks}
@@ -89,7 +90,7 @@ def test_everything_works(lp):
 
 
 def test_what_is_wrong_comes_first_and_says_what_helps(lp, monkeypatch):
-    async def refused(s):
+    async def refused(s, models):
         raise Exception("1008 API key not valid")
     monkeypatch.setattr(concierge, "try_voice", refused)
     lp.conversation._model.trouble = ModelError("the key for Gemini isn't accepted (GOOGLE_API_KEY in the .env file)")
@@ -246,7 +247,7 @@ def test_the_command_and_its_card(lp):
     assert res.ok and not res.needs_confirmation and res.message.startswith("One thing needs a look. The AI model: I can't get through")
     card = to_read("checkup", res.message, res.data).splitlines()
     assert card[0] == "✗ The AI model: I can't get through to Gemini. Simple requests still work."
-    assert card[1] == "✓ My voice: Google's voice service answers."
+    assert card[1] == "✓ My voice: Google's voice service answers (gemini-voice)."
     assert card[-1] == "– Searching the web is turned off (LIFEPILOT_SEARCH in the .env file)."
     json.dumps(res.as_dict())
 

@@ -25,7 +25,10 @@ with other AI agents.
   of free keys, so it's now the choice for a paid one (`LIFEPILOT_SEARCH=google`).
 
 **When Google doesn't answer**
-* A second free model takes over when the first has used up its limit, is overloaded or has been retired.
+* A second free model takes over when the first has used up its limit, is overloaded or has been retired. So does a second
+  voice, in the middle of a talk, and it knows what was said so far. The first one is now Gemini 4 Live: Google sets free
+  keys no limit for the day there. With Gemini Live 1 it's 20 talks.
+* When LifePilot calls you and the line to Google breaks before its first word, it still says why it called.
 * It says what's wrong in plain words: offline, a limit, a key that isn't accepted.
 * Everyday requests still work without any model: your list, reminders, calls, quiet, spending, the weather, a web search.
   A question it can't answer is said to be one. It used to become a task.
@@ -125,8 +128,9 @@ with other AI agents.
   ([how to go back to one](docs/laptop-server.md#a-copy-every-night)).
 
 **Fixes**
-* Times as people say them: "at 7", "tomorrow 11:00", "half past 5", "by the 28th", "after 10 minutes", "kal subah 7 baje".
-  A clock time was sometimes read as the end of the day.
+* Times as people say them: "at 7", "tomorrow 11:00", "half past five", "by the 28th", "in twenty minutes", "saade paanch
+  baje". A clock time was sometimes read as the end of the day. "Don't disturb me until 5", said in the morning, is until
+  5 pm, also when the model takes it for 5 am.
 * A plain "yes" does exactly what the question described.
 * When the model fails halfway, the answer is what was already done. It used to start over, and could log a payment twice.
 * The app's pages no longer slip under the status and navigation bars on Android 15.

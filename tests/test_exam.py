@@ -59,20 +59,21 @@ def test_the_spoken_exam_starts(monkeypatch, tmp_path):
     from exam import __main__ as exam, aloud
     env, asked = tmp_path / "exam.env", []
 
-    async def one(case, real, model=None):
-        asked.append((case.name, real.google_api_key))
+    async def one(case, real, model=None, models=None):
+        asked.append((case.name, real.google_api_key, models.names))
         return Result(case, [], [Said("Done.", [], False, 0.5, 0)])
     monkeypatch.setattr(aloud, "one", one)
     monkeypatch.setattr("sys.argv", ["exam", "--aloud", "--env", str(env), "--only", "log a payment"])
     monkeypatch.setenv("GOOGLE_API_KEY", "k")
+    monkeypatch.setenv("LIFEPILOT_VOICE_MODEL", "models/gemini-x")
     env.write_text("")
-    assert asyncio.run(exam.main()) == 0 and asked == [("log a payment", "k")]
+    assert asyncio.run(exam.main()) == 0 and asked == [("log a payment", "k", ["gemini-x"])]
     monkeypatch.setenv("GOOGLE_API_KEY", "")
     with pytest.raises(SystemExit, match="GOOGLE_API_KEY"):
         asyncio.run(exam.main())
 
 
-@pytest.mark.parametrize("name", ["text someone", "log a payment", "cutting in", "saying goodbye", "a break in the line"])
+@pytest.mark.parametrize("name", ["text someone", "log a payment", "cutting in", "saying goodbye", "a break in the line", "a call from it"])
 def test_the_spoken_exam_rehearsed(name):
     """The same call, with a stand-in for Google's service that takes a perfect model's steps."""
     pytest.importorskip("pipecat.services.google.gemini_live.llm")
@@ -90,8 +91,11 @@ def test_the_spoken_exam_rehearsed(name):
                 await live.connected()
                 if name == "a break in the line":
                     return await live.say("Noted." if words == "paid" else "That you paid 450 to Blinkit.", 0.5)
-                if name in ("cutting in", "saying goodbye"):
-                    if words == "story":
+                if name in ("cutting in", "saying goodbye", "a call from it"):
+                    if words == "picked up":
+                        await live.until(lambda: any("Speak first" in t for t in live.texts) and live.answer_wanted)
+                        await live.say("Your history essay is due at five.", 0.5)
+                    elif words == "story":
                         await live.say("Once upon a time there was a crow.", 8, finish=False)
                     elif words == "stop":
                         await live.interrupted()

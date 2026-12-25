@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from lifepilot.commands import CommandError
 from lifepilot.config import Settings
 from lifepilot.core import LifePilot
 from lifepilot.ledger import Ledger
@@ -46,6 +47,15 @@ def when(text, now=NOW, **how):
     # Hindi, in either script
     ("kal subah 7 baje mujhe gym ke liye yaad dilana", "24 07:00"), ("aaj shaam 6 baje", "23 18:00"),
     ("raat 12 baje", "24 00:00"), ("dopahar 12 baje", "23 12:00"), ("कल सुबह 7 बजे", "24 07:00"), ("परसों शाम", "25 21:00"),
+    # numbers in words, as speech recognition may write them
+    ("until five", "23 17:00"), ("at half past five", "23 17:30"), ("at quarter to six", "23 17:45"),
+    ("at seven thirty", "23 19:30"), ("seven thirty pm", "23 19:30"), ("at seven oh five", "23 19:05"), ("at nine sharp", "23 21:00"),
+    ("at seven in the evening", "23 19:00"), ("seven o'clock", "23 19:00"), ("tomorrow at five", "24 17:00"),
+    ("at four thirty on Monday", "28 16:30"), ("in twenty minutes", "23 10:50"), ("in forty-five minutes", "23 11:15"),
+    ("in two and a half hours", "23 13:00"),
+    ("saade paanch baje", "23 17:30"), ("kal subah saat baje", "24 07:00"), ("paune chhe baje", "23 17:45"), ("sawa 5 baje", "23 17:15"),
+    ("dedh baje", "23 13:30"), ("शाम साढ़े पाँच बजे", "23 17:30"),
+    ("tomorrow 5", "24 17:00"), ("Monday ten", "28 10:00"),
 ])
 def test_times_people_say(text, expect):
     assert when(text) == expect
@@ -54,6 +64,8 @@ def test_times_people_say(text, expect):
 @pytest.mark.parametrize("text", [
     "buy sun cream", "I sat down", "on the 2nd floor", "submit the 1st draft", "buy milk at 7 Eleven", "reduce it by 5 percent",
     "score 80 marks 20 times", "at 25:00", "tomorrow at 31:15", "buy an evening gown", "a morning walk", "read page 5",
+    "at one point I said so", "by one of them", "before two people come", "buy five apples", "reduce it by five percent", "read page five",
+    "at five six people come", "reduce it by five to ten percent", "buy milk at seven Eleven", "5", "five",
 ])
 def test_what_only_looks_like_a_time(text):
     due, label, rest = parse_due(text, NOW)
@@ -72,7 +84,7 @@ def test_the_hour_it_is_said_matters(now, text, expect):
 
 @pytest.mark.parametrize("text,expect", [
     ("tomorrow", "24 09:00"), ("tomorrow morning", "24 09:00"), ("tomorrow evening", "24 18:00"), ("Friday", "25 09:00"),
-    ("tonight", "23 21:00"), ("2026-12-28", "28 09:00"), ("tomorrow at 7", "24 07:00"),
+    ("tonight", "23 21:00"), ("2026-12-28", "28 09:00"), ("tomorrow at 7", "24 07:00"), ("5", "23 17:00"), ("seven", "23 19:00"),
 ])
 def test_a_reminder_is_not_at_the_end_of_the_day(text, expect):
     assert when(text, moment=True) == expect
@@ -82,6 +94,7 @@ def test_a_reminder_is_not_at_the_end_of_the_day(text, expect):
     ("Remind me at 7 to call Mom", "Remind me to call Mom"), ("call mom after 5pm", "call mom"),
     ("submit the lab report by tomorrow 5pm", "submit the lab report"), ("pay rent by the 28th", "pay rent"),
     ("dentist fri 4pm", "dentist"), ("this evening at 7 water the plants", "water the plants"),
+    ("call two people at five", "call two people"), ("one to one with Ravi tomorrow at eleven", "one to one with Ravi"),
 ])
 def test_the_rest_reads_well(text, rest):
     assert parse_due(text, NOW)[2] == rest
@@ -111,3 +124,21 @@ def test_reminders_are_set_for_the_time_that_was_said(lp):
     assert first("2026-12-24T13:30:00+00:00") == "2026-12-24T13:30"
     r = lp.commands.run("remind_me", {"text": "Stretch", "at": "after 20 minutes"}, actor="assistant", now=NOW)
     assert "10:50 am" in r.message
+
+
+def test_a_time_that_can_only_be_ahead(lp):
+    """At half past ten, “until 5” isn't this morning's five o'clock, though models write it down as that."""
+    def first(at):
+        lp.commands.run("remind_me", {"text": "Call Mom", "at": at}, actor="concierge", now=NOW)
+        return lp.ledger.one("SELECT next_run FROM routines ORDER BY id DESC")["next_run"][:16]
+    assert first("2026-12-23T05:00:00+05:30") == first("2026-12-23T05:00") == "2026-12-23T17:00"
+    assert first("2026-12-24T05:00") == "2026-12-24T05:00"
+    assert first("2026-12-23T11:00") == "2026-12-23T11:00"
+    with pytest.raises(CommandError, match="already passed"):
+        lp.commands.run("remind_me", {"text": "Call Mom", "at": "2026-12-22T17:00"}, actor="concierge", now=NOW)
+    assert due_of(lp, "2026-12-23T09:00") == "2026-12-23T09:00"                    # what was due this morning is late
+
+
+def test_a_number_nobody_could_place_is_asked_about(lp):
+    with pytest.raises(CommandError, match="couldn't tell when “tomorrow 5 6”"):
+        lp.commands.run("remind_me", {"text": "Call Mom", "at": "tomorrow 5 6"}, actor="concierge", now=NOW)

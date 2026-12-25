@@ -22,6 +22,24 @@ _PARTS = {"morning": "morning", "subah": "morning", "सुबह": "morning",
 _ENDS = {"morning": time(12), "afternoon": time(17), "evening": time(21), "night": time(23, 59), None: time(23, 59)}
 _STARTS = {"morning": time(9), "afternoon": time(14), "evening": time(18), "night": time(21), None: time(9)}
 
+# Numbers in words, where they tell a time: "at five", "seven thirty", "in twenty minutes", "saade paanch baje".
+_ONES = {w: n for n, w in enumerate("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+                                    "sixteen seventeen eighteen nineteen".split(), 1)}
+_TENS = {w: n for n, w in zip(range(20, 100, 10), "twenty thirty forty fifty sixty seventy eighty ninety".split())}
+_NUMBER = rf"(?:(?:{'|'.join(_TENS)})(?:[ -](?:{'|'.join(list(_ONES)[:9])})\b)?|{'|'.join(_ONES)})"
+_HOUR = "|".join(list(_ONES)[:12])
+_IN_WORDS = re.compile(
+    rf"\b(?P<lead>(?:(?:at|by|before|after|till|until|around|(?:half|quarter)\s+past|quarter\s+to)\s+)?)"
+    rf"(?P<h>{_HOUR})(?:[\s-]+(?P<m>oh[\s-]+(?:{_HOUR})|{_NUMBER}))?\b"
+    rf"(?:(?P<sure>\s*(?:o['’]?clock|[ap]\.?m\b|(?:in\s+the|at|this)\s+{_PART}))"
+    r"|(?=\s*(?:$|[,.;!?]|(?:and|with|for|on|please|sharp|tomorrow|today|tonight|this|to(?!\s+\S+\s+percent))\b)))", re.I)
+_HINDI = {w: n for n, words in enumerate(("ek एक", "do दो", "teen तीन", "char chaar चार", "panch paanch पांच पाँच", "che chhe chhah छह छः",
+                                          "sat saat सात", "aath aat आठ", "nau नौ", "das दस", "gyarah ग्यारह", "barah baarah बारह"), 1)
+          for w in words.split()}
+_HALVES = {"dedh": "1:30", "डेढ़": "1:30", "dhai": "2:30", "dhaai": "2:30", "ढाई": "2:30"}
+_BAJE = re.compile(rf"(?<!\w)(?:(?P<half>{'|'.join(_HALVES)})|(?:(?P<how>saade|sadhe|sade|sava|sawa|paune|साढ़े|सवा|पौने)\s+)?"
+                   rf"(?P<h>\d{{1,2}}|{'|'.join(_HINDI)}))\s+(?P<baje>baje|बजे)(?!\w)", re.I)
+
 _BY = r"(?:by|on|at|before|after|till|until|around|due|from|this)"
 _DAY = re.compile(
     rf"\b(?:{_BY}\s+)*(?:(?P<word>today|tonight|day after tomorrow|tomorrow|tmrw|tmr|aaj|kal|parson?|"
@@ -45,7 +63,7 @@ _NTH = re.compile(                                          # "by the 28th", and
     rf"\b(?:{_BY}\s+)+(?:the\s+)?(?P<d>\d{{1,2}})(?:st|nd|rd|th)\b"
     rf"(?=\s*(?:$|[,.;!?]|(?:at|by|in|for|to|and|with|around|before|noon|\d|{_PART})\b))", re.I)
 _LATER = re.compile(
-    r"\b(?:in|after|within)\s+(?:(?P<half>half\s+an\s+hour)|(?P<n>\d+(?:\.\d+)?|an?|one|two|three|a\s+couple\s+of)"
+    rf"\b(?:in|after|within)\s+(?:(?P<half>half\s+an\s+hour)|(?P<n>\d+(?:\.\d+)?|{_NUMBER}|an?|a\s+couple\s+of)"
     r"(?P<and> and a half)?\s*(?P<u>min|mins|minutes?|hours?|hrs?|days?|weeks?)(?P<and2> and a half)?)\b", re.I)
 _UNITS = r"(?:%|percent|rs\b|rupees|inr|bucks|₹|k\b|kg|km|gb|mb|min|hour|hr|day|week|month|year|people|times|items|pages|st\b|nd\b|rd\b|th\b)"
 _CLOCK = re.compile(
@@ -66,7 +84,10 @@ _TAIL_PART = re.compile(rf"^\s+(?:ko\s+|in\s+the\s+|early\s+|late\s+)?(?P<part>{
 def parse_due(text: str, now: datetime, *, moment: bool = False) -> tuple[datetime | None, str | None, str]:
     """When something is, how to say that back, and the text without those words. `moment` is for things that happen at
     a time, such as reminders: a day on its own then means its morning, and not its end."""
-    rest, day, label_day, part = _day(text, now)
+    rest, day, label_day, part = _day(_digits(text), now)
+    alone = re.fullmatch(rf"\s*(?:\d{{1,2}}|{_HOUR})\s*", rest, re.I)
+    if alone and (moment or day is not None):                # "tomorrow 5", or "5" for something that needs a time
+        rest = f"at {_ONES.get(alone[0].strip().lower(), alone[0].strip())}"
     if day is None:
         later = _LATER.search(rest)
         if later:
@@ -98,6 +119,30 @@ def parse_due(text: str, now: datetime, *, moment: bool = False) -> tuple[dateti
     if day is None and due <= now:                           # "by morning", said in the evening
         due += timedelta(days=1)
     return due, label(due, now) if moment else label_day or label(due, now), tidy(rest)
+
+
+def _digits(text: str) -> str:
+    """The text with the times in it in digits. Other numbers stay as they are: "call two people at five"."""
+    def english(m: re.Match[str]) -> str:
+        if not m["lead"] and not m["sure"] or m["m"] and m["m"][0].isupper():        # nor does "at seven Eleven"
+            return m[0]
+        minute = _number(re.sub(r"^oh[\s-]+", "", m["m"], flags=re.I)) if m["m"] else 0
+        if minute > 59 or m["m"] and not m["m"].lower().startswith("oh") and minute < 10:
+            return m[0]                                      # "at five six people come" says no time
+        return f"{m['lead']}{_ONES[m['h'].lower()]}{f':{minute:02}' if m['m'] else ''}{m['sure'] or ''}"
+
+    def hindi(m: re.Match[str]) -> str:
+        if m["half"]:
+            return _HALVES[m["half"].lower()]
+        hour, how = int(_HINDI.get(m["h"].lower(), m["h"])), (m["how"] or "").lower()
+        if not how:
+            return f"{hour} {m['baje']}"
+        return f"{hour - 1 or 12}:45" if how in ("paune", "पौने") else f"{hour}:{15 if how in ('sava', 'sawa', 'सवा') else 30}"
+    return _IN_WORDS.sub(english, _BAJE.sub(hindi, text))
+
+
+def _number(words: str) -> int:
+    return sum((_ONES | _TENS)[w] for w in re.split(r"[\s-]+", words.lower()))
 
 
 def _day(text: str, now: datetime) -> tuple[str, datetime | None, str | None, str | None]:
@@ -200,7 +245,7 @@ def _length(m: re.Match[str]) -> timedelta:
     if m.group("half"):
         return timedelta(minutes=30)
     said = m.group("n").lower()
-    n = {"a": 1.0, "an": 1.0, "one": 1.0, "two": 2.0, "three": 3.0}.get(said) or (2.0 if "couple" in said else float(said))
+    n = 1.0 if said in ("a", "an") else 2.0 if "couple" in said else float(said if said[0].isdigit() else _number(said))
     n += 0.5 if m.group("and") or m.group("and2") else 0
     unit = m.group("u").lower()[:1]
     return {"m": timedelta(minutes=n), "h": timedelta(hours=n), "d": timedelta(days=n), "w": timedelta(weeks=n)}[unit]

@@ -77,6 +77,12 @@ uses some battery.
 
 * Your voice goes to Google's Gemini Live model, which is what hears you and answers. With a free key, Google may use
   what you say to improve its products. With a paid key it doesn't.
+* A free key is enough to talk all day. LifePilot talks through Gemini 4 Live, which Google lets free keys use without a
+  limit for the day. By the book it's 65,000 tokens a minute, which is four or five answers; in a test on 26 December
+  2026, sixty in under three minutes went through. When it's at a limit or has trouble, Gemini Live 1 takes over within
+  a second or two and goes on with the same talk. That one is counted on its own, and allows a free key 20 talks a day.
+  When neither can, the screen says so, and the talk waits for up to a minute. `LIFEPILOT_VOICE_MODEL` picks which one
+  speaks first.
 * A talk is kept as text in the same thread as the chat, so you can find it later: "what did we say about the trip?"
 * When the line breaks, the screen says "Getting the line back" and the talk goes on where you were. That covers a gap in
   your internet, a laptop that slept for a moment or restarted, and trouble at Google's end. Your phone or browser tries

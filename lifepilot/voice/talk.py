@@ -131,6 +131,7 @@ class Talk:
         self.listening = False                     # the voice model can hear you
         self.lines = 0                             # how often the line to it broke
         self.hang_up: Callable[[], None] = lambda: None        # ends the talk from outside (concierge.py)
+        self.opening = ""                          # what has LifePilot speak first, when it's to
         self._break: Break | None = None
         self._kept: list[tuple[str, bool]] = []    # what's meant for the model while it can't hear
         self._here: float | None = None            # when your microphone last sent anything, silence included
@@ -164,6 +165,9 @@ class Talk:
             spoke_since = self._sound > gone.at                     # then what you said is the thing to answer
             self._waiting = gone.owes or gone.missed or spoke_since
             self._inject(self._where_we_were(gone), (gone.owes or gone.missed) and not spoke_since)
+        elif self.opening:
+            self._waiting = True
+            self._inject(self.opening, True)
         kept, self._kept = self._kept, []
         for text, answer in kept:
             self._inject(text, answer)
@@ -176,14 +180,23 @@ class Talk:
         now, last = self._now(), self.turns[-1] if self.turns else None
         yours = last is not None and last.who == "you" and now - last.last < THINK_S
         text = max([at for at, _ in self._words[-1:]] + [t.began for t in self.turns[-1:]], default=float("-inf"))
-        self._break = Break(now, owes=mid_answer or yours or self._waiting or bool(self._busy),
+        unsaid = bool(self.opening) and all(t.who != "me" for t in self.turns)
+        self._break = Break(now, owes=mid_answer or yours or unsaid or self._waiting or bool(self._busy),
                             missed=self._sound > text and now - self._sound < UNSEEN_S)
         self.listening = False
         self.lines += 1
         self._send({"type": "state", "state": "connecting", "what": "Getting the line back"})
 
+    def waits(self, what: str) -> None:
+        """Why the voice model can't hear yet, for the screen."""
+        if not self.listening and not self.leaving and self._shown != ("connecting", what):
+            self._shown = ("connecting", what)
+            self._send({"type": "state", "state": "connecting", "what": what})
+
     def _where_we_were(self, gone: Break) -> str:
         """What the model needs to go on after a break. It may have missed the last things that were said and done."""
+        if self.opening and not self.turns:
+            return self.opening
         who = {"you": "Them", "me": "You", "did": "Done"}
         last = "\n".join(f"{who[t.who]}: {t.text.strip()[:500]}" for t in self.turns[-6:] if t.text.strip())
         now = ("Say in two or three words that you lost them for a moment, and pick it up where it stopped." if gone.owes else

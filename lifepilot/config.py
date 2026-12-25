@@ -93,7 +93,7 @@ class Settings:
     # Voice calls (v0.4)
     user_name: str = ""                # how the assistant addresses you
     google_api_key: str = ""           # Gemini Live, for the voice concierge
-    voice_model: str = "models/gemini-live-1"
+    voice_model: str = ""              # empty: LifePilot's own choice (voice/models.py)
     voice_name: str = "Charon"
     call_max_silence_s: int = 90       # it called you: hang up after this long with nobody speaking
     talk_max_silence_s: int = 45       # you started the talk: stop listening after this long

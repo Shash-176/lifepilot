@@ -97,6 +97,7 @@ def test_how_long(home):
     assert home.do("do_not_disturb", minutes=90).message == "Quiet until 4:30 pm."
     assert home.do("do_not_disturb", until="tomorrow 9am").message == "Quiet until tomorrow 9 am."
     assert home.lp.quiet.until(home.now) == datetime(2026, 12, 22, 9, 0, tzinfo=IST), "the last one counts"
+    assert home.do("do_not_disturb", until="2026-12-21T05:00").message == "Quiet until 5 pm.", "five in the morning is over"
     with pytest.raises(CommandError, match="already passed"):
         home.do("do_not_disturb", until="2026-12-21T14:00")
     with pytest.raises(CommandError, match="longer than a week"):
