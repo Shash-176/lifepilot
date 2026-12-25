@@ -52,7 +52,7 @@ def test_every_spoken_line_has_a_recording():
     assert {aloud.clip(w).name for w in lines} == {p.name for p in aloud.VOICES.glob("*.ogg")}
 
 
-@pytest.mark.parametrize("name", ["text someone", "log a payment", "cutting in", "saying goodbye"])
+@pytest.mark.parametrize("name", ["text someone", "log a payment", "cutting in", "saying goodbye", "a break in the line"])
 def test_the_spoken_exam_rehearsed(name):
     """The same call, with a stand-in for Google's service that takes a perfect model's steps."""
     pytest.importorskip("pipecat.services.google.gemini_live.llm")
@@ -68,6 +68,8 @@ def test_the_spoken_exam_rehearsed(name):
 
             async def model(w, call, words):
                 await live.connected()
+                if name == "a break in the line":
+                    return await live.say("Noted." if words == "paid" else "That you paid 450 to Blinkit.", 0.5)
                 if name in ("cutting in", "saying goodbye"):
                     if words == "story":
                         await live.say("Once upon a time there was a crow.", 8, finish=False)

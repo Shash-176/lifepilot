@@ -25,6 +25,11 @@ with other AI agents.
 * Everyday requests still work without any model: your list, reminders, calls, quiet, spending, the weather, a web search.
   A question it can't answer is said to be one. It used to become a task.
 * An empty answer from the model is asked for again. It used to be shown as "Done.", with nothing done.
+* A talk survives a break in the line to Google. It keeps what you say meanwhile, gets back in within a second or two if it
+  can, and goes on where you were. If it can't, it says why.
+* A talk that broke, because your phone lost its line or the laptop restarted, goes on when you tap the ring again within
+  two minutes.
+* A call from LifePilot that breaks before you could say a word counts as missed: it rings again if it matters.
 
 **Other apps and agents** ([docs/connections.md](docs/connections.md))
 * Connect Notion, Todoist, Canva, Linear, GitHub, Zapier, Hugging Face, DeepWiki, or any app with an MCP server, by

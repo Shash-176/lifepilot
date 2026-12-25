@@ -357,6 +357,110 @@ def test_news_and_goodbye(talk):
     assert talk.screen.of("bye") == [{"type": "bye", "why": "done", "text": ""}]
 
 
+# ------------------------------------------------------------- when the line breaks
+def broken(talk, seconds=2.0, **how):
+    """The line breaks and is back a moment later. What the model is told then, and whether it's to answer."""
+    talk.told.clear()
+    talk.lost(**how)
+    assert talk.screen.of("state")[-1] == {"type": "state", "state": "connecting", "what": "Getting the line back"}
+    assert not talk.listening and talk.lines
+    after(talk, seconds)
+    talk.ready()
+    return talk.told[0]
+
+
+def test_after_a_break_it_goes_on_where_it_was(talk):
+    talk.heard("What should I cook?")
+    talk.saying("How about dal? Do you have")
+    text, answer = broken(talk, mid_answer=True)
+    assert answer and "pick it up where it stopped" in text and "Them: What should I cook?\nYou: How about dal? Do you have" in text
+    assert talk.screen.state == "thinking"
+
+    talk.saying("Lentils, I mean.")
+    talk.said()
+    talk.speaking(True)
+    talk.speaking(False)
+    text, answer = broken(talk)                                       # nothing was open
+    assert not answer and "Nothing is open" in text and talk.screen.state == "listening"
+
+
+def test_a_question_it_never_answered(talk):
+    talk.saying("Hello.")
+    talk.speaking(True)
+    talk.heard("What's the time in Tokyo?", typed=True)                # while it was still speaking
+    talk.speaking(False)
+    text, answer = broken(talk)
+    assert answer and "pick it up" in text
+
+    after(talk, 60)
+    talk.quiet_for()
+    text, answer = broken(talk)                                       # long over
+    assert not answer
+
+
+def test_words_that_got_lost_with_the_line(talk):
+    talk.sound()                                                      # a voice, and it never became text
+    after(talk, 8)
+    text, answer = broken(talk)
+    assert answer and "ask them to say it again" in text
+    talk.sound()
+    after(talk, 60)                                                   # that was noise
+    talk.quiet_for()
+    assert not broken(talk)[1]
+
+
+def test_what_you_say_meanwhile_is_what_it_answers(talk):
+    talk.told.clear()
+    talk.lost()
+    after(talk, 1)
+    talk.sound()                                                      # the sound of it is kept (concierge.Ear)
+    talk.from_screen({"type": "text", "text": "And milk."})
+    assert talk.told == [] and not talk.tell("The essay is finished.")
+    after(talk, 1)
+    talk.ready()
+    (first, answer), then = talk.told[0], talk.told[1:]
+    assert "the line broke" in first and not answer and then == [("And milk.", True)]
+
+
+def test_a_break_is_no_silence(talk):
+    talk.lost()
+    after(talk, 60)
+    assert talk.quiet_for() == 0
+    lines = talk.lines
+    talk.lost()
+    assert talk.lines == lines                                        # still the same one
+
+
+def test_no_news_for_a_phone_that_is_gone(talk):
+    assert talk.tell("The essay is finished.")
+    talk.here()
+    after(talk, 1)
+    assert not talk.silent_line() and talk.tell("The essay is finished.")
+    after(talk, 3)
+    assert talk.silent_line() and not talk.tell("The essay is finished.")
+
+
+def test_a_new_talk_ends_the_old_one(talk):
+    talks, over = Talks(), []
+
+    async def go():
+        async def old_one():
+            closed = asyncio.Event()
+            talk.hang_up = closed.set
+            with talks.on(talk):
+                await closed.wait()
+                await asyncio.sleep(0.05)
+                over.append(talk.why)
+        task = asyncio.ensure_future(old_one())
+        await asyncio.sleep(0)
+        await talks.make_way()
+        assert over == ["moved"] and not list(talks)
+        await task
+        await talks.make_way()                                        # nobody there: nothing to do
+    asyncio.run(go())
+    assert talk.screen.of("bye")[-1]["why"] == "moved"
+
+
 def test_an_unfinished_tool_is_reported_later(talk, lp):
     async def go():
         work = asyncio.ensure_future(talk.use("add_task", {"title": "Buy milk"}))

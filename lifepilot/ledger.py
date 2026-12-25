@@ -487,9 +487,9 @@ class Ledger:
                "ringing", ev.ts, p.get("tries", 1)))
         elif t == "call.answered":
             x("UPDATE calls SET status='answered', answered=? WHERE id=?", (ev.ts, p["call"]))
-        elif t in ("call.declined", "call.missed"):
-            x("UPDATE calls SET status=?, ended=? WHERE id=? AND status='ringing'",
-              (t.split(".")[1], ev.ts, p["call"]))
+        elif t in ("call.declined", "call.missed"):       # missed after it was answered: the line never came up
+            x("UPDATE calls SET status=?, ended=? WHERE id=? AND (status='ringing' OR ? AND status='answered')",
+              (t.split(".")[1], ev.ts, p["call"], bool(p.get("broke"))))
         elif t == "call.ended":
             x("UPDATE calls SET status='ended', ended=?, duration_s=? WHERE id=?",
               (ev.ts, p.get("duration_s"), p["call"]))

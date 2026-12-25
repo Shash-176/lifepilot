@@ -4,6 +4,7 @@ Kept free of any voice library so it can be tested and reused by other voice sta
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 ANYTHING_ELSE = "anything_else"      # the talk's way to every command that isn't one of its own tools
 RECENT = 8                           # entries of the conversation a talk starts with
+PICK_UP_WITHIN = timedelta(minutes=2)        # a talk whose line broke goes on if you're back this soon
 
 PERSONA = """You are LifePilot, {name}'s personal assistant, and you are talking with them out loud.
 You're the aide who runs their day: calm, quick, warm and capable, with a light, dry wit that never gets in the way.
@@ -62,8 +64,8 @@ short goodbye and call end_call. Keep it under two minutes."""
 
 
 def briefing(lp: "LifePilot", *, reason: str, said: str = "", now: datetime | None = None,
-             name: str = "the user") -> str:
-    """The system instruction for one talk: persona plus the facts of right now."""
+             name: str = "the user", again: list[str] = ()) -> str:
+    """The system instruction for one talk: persona plus the facts of right now. `again`: what it takes up (broken_off)."""
     now = now or lp.now()
     lines = [PERSONA.format(name=name), "", THEY_CALLED if reason == YOU_STARTED else YOU_CALLED, language_line(lp), "",
              f"It is {now.strftime('%A %d %B, %I:%M %p').replace(' 0', ' ')}."]
@@ -83,7 +85,23 @@ def briefing(lp: "LifePilot", *, reason: str, said: str = "", now: datetime | No
     if recent:
         lines.append("Your latest messages with them (same thread as the chat), oldest first:")
         lines += recent
-    return "\n".join(lines)
+    return "\n".join([*lines, *again])
+
+
+def broken_off(lp: "LifePilot", now: datetime | None = None) -> list[str]:
+    """The end of the last talk, if its line broke a moment ago, so the next one can pick it up where it stopped."""
+    ev = lp.ledger.one("SELECT ts, payload FROM events WHERE type IN ('call.ended','call.missed') ORDER BY id DESC LIMIT 1")
+    last = json.loads(ev["payload"]) if ev else {}
+    if not last.get("broke") or (now or lp.now()) - datetime.fromisoformat(ev["ts"]) > PICK_UP_WITHIN:
+        return []
+    call = lp.ledger.one("SELECT reason, direction FROM calls WHERE id=?", last["call"])
+    said = [m for m in last.get("transcript") or [] if m["role"] != "did"][-8:]
+    if not said and call["direction"] == "incoming":
+        return []
+    return ["The line between you and them broke a moment ago, in the middle of a talk"
+            + (f" (you had called them: {call['reason']})" if call["direction"] == "outgoing" else "")
+            + ". This is the same talk, going on. The end of it so far:",
+            *(f"- {'They' if m['role'] == 'user' else 'You'}: {m['text'][:500]}" for m in said)]
 
 
 def idea_to_resurface(lp: "LifePilot", topic: str, now: datetime):

@@ -7,10 +7,11 @@
                                                               LifePilot ledger
 
 Gemini Live hears and speaks directly (speech to speech), so there is no separate speech-to-text or text-to-speech
-step. Two small parts of our own sit around it:
+step. Three small parts of our own go with it:
 
-* `Ear` keeps the sound that arrives while Gemini is still connecting and hands it over once it can hear, so you can
-  start talking the moment you tap;
+* `Ear` keeps the sound that arrives while Gemini can't hear and hands it over once it can, so you can start talking the
+  moment you tap, and go on talking when the line to Google breaks;
+* `Live` is Pipecat's step for Gemini, made to get back in by itself after such a break;
 * `Watch` follows what goes through the pipeline and tells `talk.Talk`, which keeps the transcript and the screen.
 
 Every tool call goes through `Commands`, so what you agree on lands in the ledger with the talk as its source.
@@ -21,11 +22,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from ..calls import YOU_STARTED
-from .brief import END_CALL, briefing, tool_definitions
+from ..chatmodels import trouble
+from .brief import END_CALL, briefing, broken_off, tool_definitions
 from .talk import Talk
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -34,9 +37,15 @@ if TYPE_CHECKING:  # pragma: no cover
 
 log = logging.getLogger(__name__)
 
-HOLD_S = 12.0          # how much of what you say is kept while Gemini connects
+HOLD_S = 12.0          # how much of what you say is kept while Gemini can't hear
 VOICE_MS = 160         # this much sound in a row, well above the room, counts as someone speaking
-CONNECT_S = 20.0       # Gemini not listening after this long is a failure
+TRY_S = 8.0            # one attempt to reach Gemini that takes longer than this has failed
+START_S = 6.0          # how long to keep trying when a talk begins,
+BACK_S = 25.0          # and when the line breaks in the middle of one
+STEADY_S = 10.0        # a line that has held this long is fine again
+ARRIVE_S = 20.0        # your phone or browser has to be on the line by then
+# How often to check that the line is still there. A silent break is noticed within 14 seconds, and not after 40.
+CHECKS = {"ping_interval": 5, "ping_timeout": 8, "close_timeout": 1}
 
 
 def build_tools(talk: Talk) -> list[tuple[Any, Callable, bool]]:
@@ -45,6 +54,7 @@ def build_tools(talk: Talk) -> list[tuple[Any, Callable, bool]]:
 
     def handler_for(name: str):
         async def handler(params) -> None:
+            line = talk.lines
             work = asyncio.ensure_future(talk.use(name, dict(params.arguments or {})))
             try:
                 result = await asyncio.shield(work)
@@ -52,6 +62,8 @@ def build_tools(talk: Talk) -> list[tuple[Any, Callable, bool]]:
                 work.add_done_callback(lambda w: talk.finished_anyway(name, w))
                 raise
             await params.result_callback(result)
+            if talk.lines != line:               # the line broke meanwhile, and the one that's back never asked for this
+                talk.finished_anyway(name, work, answer=True)
         return handler
 
     async def end_call(params) -> None:
@@ -72,8 +84,89 @@ def build_tools(talk: Talk) -> list[tuple[Any, Callable, bool]]:
     return tools
 
 
-def ear(ready: Callable[[], bool], on_ready: Callable[[], None], on_voice: Callable[[], None]):
-    """A pipeline step that keeps early sound until `ready`, and notices when someone speaks."""
+def gemini(**how):
+    """Gemini Live as a pipeline step that gets back in when the line to Google breaks.
+
+    Pipecat by itself tries three times within the same instant, and takes the first sound it can't send for the end. This
+    one keeps trying for a while, with growing pauses, unless the reason is one that waiting doesn't change. `broke` is that
+    reason once it has given up.
+    """
+    from google.genai.types import HttpOptions
+    from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService
+
+    class Live(GeminiLiveLLMService):
+        def __init__(self) -> None:
+            super().__init__(http_options=HttpOptions(async_client_args=CHECKS), **how)
+            self.broke: BaseException | None = None
+            self.mid_answer = False                       # the line broke while it was answering
+            self._down = self._tried = time.monotonic()   # since when there's trouble, and the last attempt
+            self._up: float | None = None                 # since when it can hear
+            self._began = self._deaf = False
+            self._tries = 0
+            self._before: set[str] = set()                # tools that an earlier line asked for
+
+        def hears(self) -> bool:
+            on = bool(self._session and self._ready_for_realtime_input)
+            if on and self._up is None:
+                self._up, self._began, self.mid_answer = time.monotonic(), True, False
+            return on
+
+        async def mind(self) -> None:
+            """To be called now and then: an attempt that hangs has failed as well."""
+            if self.broke is None and (self._session is None or self._deaf) and time.monotonic() - self._tried > TRY_S:
+                await self._disconnect()
+                await self._handle_connection_lost(TimeoutError("no answer"))
+
+        async def _connect(self, session_resumption_handle: str | None = None) -> None:
+            self._tried, self._deaf = time.monotonic(), False
+            await super()._connect(session_resumption_handle)
+
+        def _cannot_hear(self) -> None:
+            """What you say from here on is kept (Ear)."""
+            self.mid_answer = self.mid_answer or self._bot_is_responding
+            self._ready_for_realtime_input = False
+
+        async def _handle_send_error(self, error: Exception) -> None:
+            """The receiving side of the line notices as well, and acts on it."""
+            self._cannot_hear()
+            self._deaf, self._tried = True, time.monotonic()
+
+        async def _handle_connection_lost(self, error: Exception) -> None:
+            self._cannot_hear()
+            await super()._handle_connection_lost(error)
+
+        async def _handle_connection_error(self, error: Exception) -> bool:
+            """Whether to try again. Takes its time over the answer, so that the next attempt has a chance."""
+            now = time.monotonic()
+            if self._up is not None and now - self._up > STEADY_S:
+                self._down, self._tries = now, 0          # a new break, and not more of the last one
+            self._up, self._tried = None, float("inf")
+            why = trouble(error, "Gemini", model=str(self._settings.model), key="")
+            log.warning("the line to Gemini broke (%s): %s", why.kind, str(error)[:300])
+            if why.kind in ("limit", "refused", "retired") or now - self._down > (BACK_S if self._began else START_S):
+                self.broke = error
+                return False
+            if self._session is None and why.kind not in ("offline", "slow"):
+                self._session_resumption_handle = None    # it answers but won't take this talk up again: start from the text
+            pause = min(4.0, 0.25 * 2 ** self._tries) if self._tries else 0.1
+            self._tries += 1
+            await asyncio.sleep(pause)
+            return True
+
+        async def _disconnect(self) -> None:
+            self._before |= set(self._tool_call_id_to_name)
+            await super()._disconnect()
+
+        async def _tool_result(self, tool_call_id: str, *args, **how) -> None:
+            """A line that never asked for a tool can't be sent its answer. The talk tells it how that went (Talk.ready)."""
+            if tool_call_id not in self._before:
+                await super()._tool_result(tool_call_id, *args, **how)
+    return Live()
+
+
+def ear(ready: Callable[[], bool], on_ready: Callable[[], None], on_lost: Callable[[], None], on_sound: Callable[[], None],
+        on_voice: Callable[[], None]):
+    """A pipeline step that keeps your sound while nobody can hear it (not `ready`), and notices when someone speaks."""
     import numpy as np
     from pipecat.frames.frames import InputAudioRawFrame
     from pipecat.processors.frame_processor import FrameProcessor
@@ -91,18 +184,23 @@ def ear(ready: Callable[[], bool], on_ready: Callable[[], None], on_voice: Calla
             if not isinstance(frame, InputAudioRawFrame):
                 await self.push_frame(frame, direction)
                 return
+            on_sound()
             self.listen(frame)
+            if not ready():
+                if self.open:
+                    self.open = False
+                    on_lost()
+                self.held.append(frame)
+                self.held_s += _seconds(frame)
+                while self.held_s > HOLD_S:
+                    self.held_s -= _seconds(self.held.popleft())
+                return
             if not self.open:
-                if not ready():
-                    self.held.append(frame)
-                    self.held_s += _seconds(frame)
-                    while self.held_s > HOLD_S:
-                        self.held_s -= _seconds(self.held.popleft())
-                    return
                 self.open = True
                 on_ready()
                 while self.held:
                     await self.push_frame(self.held.popleft(), direction)
+                self.held_s = 0.0
             await self.push_frame(frame, direction)
 
         def listen(self, frame) -> None:
@@ -125,7 +223,7 @@ def _seconds(frame) -> float:
     return len(frame.audio) / (2 * frame.num_channels * frame.sample_rate)
 
 
-def watch(talk: Talk, on_trouble: Callable[[str], None]):
+def watch(talk: Talk):
     """An observer that tells the talk what was heard and said."""
     from pipecat.frames.frames import (BotStartedSpeakingFrame, BotStoppedSpeakingFrame, ErrorFrame, InterruptionFrame,
                                        LLMFullResponseEndFrame, TranscriptionFrame, TTSTextFrame)
@@ -147,18 +245,21 @@ def watch(talk: Talk, on_trouble: Callable[[str], None]):
             elif isinstance(frame, BotStoppedSpeakingFrame):
                 talk.speaking(False)
             elif isinstance(frame, ErrorFrame):
-                on_trouble(f"{frame.error} ({frame.exception})" if frame.exception else str(frame.error))
+                log.warning("%s: %s (%s)", talk.source, frame.error, frame.exception)
     return Watch(observe_every_push=False)
 
 
-def trouble_words(error: str) -> str:
-    """What to say on the screen when the voice service fails, and what to do about it."""
-    low = error.lower()
-    if any(k in low for k in ("resource_exhausted", "quota", "429")):
-        return "Google's voice service is at its limit right now. Try again in a while, or type instead."
-    if any(k in low for k in ("api key", "api_key", "permission_denied", "unauthenticated", "401", "403")):
-        return "Google didn't accept the key for voice (GOOGLE_API_KEY in the .env file). You can type meanwhile."
-    return "The voice connection dropped. Try again, or type instead."
+def trouble_words(error: BaseException, model: str = "") -> str:
+    """What to say on the screen when the voice can't go on, and what to do about it."""
+    return {
+        "limit": "Google's voice service is at its limit right now. Try again in a while, or type instead.",
+        "refused": "Google didn't accept the key for voice (GOOGLE_API_KEY in the .env file). You can type meanwhile.",
+        "retired": f"Google has no voice model called {model.removeprefix('models/')} (LIFEPILOT_VOICE_MODEL in the .env file). "
+                   "You can type meanwhile.",
+        "offline": "I can't get through to Google, which does my hearing and speaking. The laptop may be offline. You can "
+                   "still type.",
+        "slow": "Google's voice service isn't answering. Try again in a moment, or type instead.",
+    }.get(trouble(error, "Gemini", model=model, key="").kind, "The voice connection dropped. Try again, or type instead.")
 
 
 async def run_call(connection, lp: "LifePilot", calls: "CallManager", call_id: str, *,
@@ -196,14 +297,21 @@ async def run_call(connection, lp: "LifePilot", calls: "CallManager", call_id: s
 
     talk = Talk(lp, call_id, can=can, send=to_screen, inject=to_model)
     with lp.phones.here(talk.source, talk.phone):
-        system = briefing(lp, reason=reason, said=opening.get("text", ""), name=s.user_name or "the user")
+        again = broken_off(lp) if yours else []
+        system = briefing(lp, reason=reason, said=opening.get("text", ""), name=s.user_name or "the user", again=again)
+        # When LifePilot is the one to speak first, this is what it goes by. In a talk you start, you do.
+        first = ""
+        if not yours:
+            first = "(The call just connected. Speak first: greet them briefly and say why you called.)"
+        elif again:
+            first = "(You're both back on the line. Speak first: say so in two or three words, and pick it up where it stopped.)"
         # The service gets the tools and the instructions up front, not the context, or it would connect twice: once
         # without them and once with. Registering the handlers here is part of that, because Pipecat adds guidance on
         # background tools to the instructions as it learns of them.
         tools = build_tools(talk)
-        llm = GeminiLiveLLMService(
+        llm = gemini(
             api_key=s.google_api_key, tools=[schema for schema, _, _ in tools],
-            inference_on_context_initialization=not yours,
+            inference_on_context_initialization=bool(first),
             settings=GeminiLiveLLMService.Settings(
                 model=s.voice_model, voice=s.voice_name, system_instruction=system,
                 context_window_compression=ContextWindowCompressionParams(enabled=True)))
@@ -211,55 +319,49 @@ async def run_call(connection, lp: "LifePilot", calls: "CallManager", call_id: s
             llm.register_function(schema.name, handler, cancel_on_interruption=not alongside)
         transport = SmallWebRTCTransport(webrtc_connection=connection,
                                          params=TransportParams(audio_in_enabled=True, audio_out_enabled=True))
-        context = LLMContext(messages=[] if yours else [{
-            "role": "user", "content": "(The call just connected. Speak first: greet them briefly and say why you "
-                                       "called.)"}])
+        context = LLMContext(messages=[{"role": "user", "content": first}] if first else [])
         pair = LLMContextAggregatorPair(context)
 
-        def hears() -> bool:
-            return bool(getattr(llm, "_ready_for_realtime_input", True) and getattr(llm, "_session", True))
-
-        pipeline = Pipeline([transport.input(), ear(hears, talk.ready, talk.sound), pair.user(), llm,
-                             transport.output(), pair.assistant()])
-        failed: list[str] = []
-
-        def trouble(error: str) -> None:
-            log.warning("%s: %s", talk.source, error)
-            failed.append(error)
+        hearing = ear(llm.hears, talk.ready, lambda: talk.lost(mid_answer=llm.mid_answer), talk.here, talk.sound)
+        pipeline = Pipeline([transport.input(), hearing, pair.user(), llm, transport.output(), pair.assistant()])
+        arrived = asyncio.Event()
 
         # Its own idle timer would also count the time a tool takes, so `mind` below does that instead.
         worker = PipelineWorker(pipeline, params=PipelineParams(audio_in_sample_rate=16000, audio_out_sample_rate=24000),
-                                observers=[watch(talk, trouble)], idle_timeout_secs=None, enable_rtvi=False)
+                                observers=[watch(talk)], idle_timeout_secs=None, enable_rtvi=False)
+        talk.hang_up = lambda: keep(worker.cancel(reason=talk.why or "hung up"))
 
         @transport.event_handler("on_client_connected")
         async def on_client_connected(_transport, _client):
-            if not yours:                        # it speaks first, so not before you can hear it
+            arrived.set()
+            if first:                            # not before you can hear it
                 await worker.queue_frames([LLMRunFrame()])
 
         @transport.event_handler("on_client_disconnected")
         async def on_client_disconnected(_transport, _client):
-            await worker.cancel(reason="you hung up")
+            if not talk.leaving:                 # a phone that had gone silent long before didn't hang up
+                talk.why = "trouble" if talk.silent_line() else "hung up"
+            await worker.cancel(reason=talk.why)
 
         @transport.event_handler("on_app_message")
         async def on_app_message(_transport, message, _sender):
             talk.from_screen(message)
 
         async def mind() -> None:
-            """End a talk nobody is in any more, and one whose voice never came up."""
+            """End a talk nobody is in any more, and one whose voice is gone for good."""
             limit = s.talk_max_silence_s if yours else s.call_max_silence_s
             started = loop.time()
             while not talk.leaving:
                 await asyncio.sleep(0.5)
-                if not hears() and (failed or not talk.listening and loop.time() - started > CONNECT_S):
-                    if failed:
-                        await asyncio.sleep(2.0)     # it may still get back in by itself
-                    if not hears():
-                        talk.bye("trouble", trouble_words(failed[0] if failed else ""))
-                        await asyncio.sleep(0.2)     # let that reach the screen before the line closes
-                        await worker.cancel(reason="voice trouble")
-                        return
-                    failed.clear()
-                if talk.quiet_for() > limit:
+                await llm.mind()
+                if llm.broke is not None:
+                    talk.bye("trouble", trouble_words(llm.broke, s.voice_model))
+                    await asyncio.sleep(0.2)         # let that reach the screen before the line closes
+                    talk.hang_up()
+                elif not arrived.is_set() and loop.time() - started > ARRIVE_S:
+                    talk.bye("trouble")
+                    talk.hang_up()
+                elif talk.quiet_for() > limit:
                     talk.bye("quiet")
                     await worker.end(reason="nobody spoke")
 
@@ -268,7 +370,7 @@ async def run_call(connection, lp: "LifePilot", calls: "CallManager", call_id: s
         minder = asyncio.ensure_future(mind())
         try:
             with calls.talks.on(talk):
-                if yours:
+                if not first:
                     # Nothing to say first: connecting now means it hears you by the time the sound arrives.
                     await worker.queue_frames([LLMRunFrame()])
                 runner = WorkerRunner(handle_sigint=False)
@@ -277,5 +379,6 @@ async def run_call(connection, lp: "LifePilot", calls: "CallManager", call_id: s
         finally:
             minder.cancel()
             talk.close()
-            calls.ended(call_id, transcript=talk.transcript(), others=talk.trust.reads > 0)
+            calls.ended(call_id, transcript=talk.transcript(), others=talk.trust.reads > 0,
+                        broke=talk.why not in ("done", "quiet", "hung up"))
             log.info("%s ended", talk.source)

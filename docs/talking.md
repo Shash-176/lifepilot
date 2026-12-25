@@ -75,6 +75,8 @@ uses some battery.
 * Your voice goes to Google's Gemini Live model, which is what hears you and answers. With a free key, Google may use
   what you say to improve its products. With a paid key it doesn't.
 * A talk is kept as text in the same thread as the chat, so you can find it later: "what did we say about the trip?"
+* When the line to Google drops, it says "Getting the line back" and goes on where you were. You can go on talking
+  meanwhile. When it's your phone that lost the line, tap the ring again within two minutes: it picks the talk up there.
 * It speaks English, Hindi or Hinglish, whichever you use. `LIFEPILOT_LANGUAGE` fixes one.
 * `LIFEPILOT_VOICE` picks another voice, and `LIFEPILOT_USER_NAME` is what it calls you.
 * When it looks something up, the pages it found are on the screen. [Where it searches](jobs.md#web-search-and-pages)

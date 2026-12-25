@@ -266,6 +266,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         lp.routines.ensure_builtins()
         lp.jobs.recover()
         lp.connections.sync_local()
+        calls.left_open()
         task = asyncio.create_task(heartbeat(stop)) if heartbeat_s else None
         jobs_task = (asyncio.create_task(lp.jobs.keep_working(deliver, stop, jobs_poll_s))
                      if heartbeat_s and jobs_poll_s else None)
@@ -286,6 +287,8 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
                 await watcher
             for t in list(live_calls):
                 t.cancel()
+            if live_calls:                       # what was said still has to get into the log
+                await asyncio.wait(live_calls, timeout=5)
             if extra_shutdown:
                 await extra_shutdown()
             await asyncio.to_thread(lp.close)
@@ -550,6 +553,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         """You start talking: one request, so the line is open as soon as possible."""
         if trouble := voice_trouble(lp.s):
             raise HTTPException(status_code=501, detail=trouble)
+        await calls.talks.make_way()
         offer = calls.offer(body.reason or YOU_STARTED, direction="incoming")
         calls.answered(offer.call_id)
         try:

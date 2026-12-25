@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lifepilot import calls as calls_mod
-from lifepilot.calls import CallManager, CallNotifier
+from lifepilot.calls import YOU_STARTED, CallManager, CallNotifier
 from lifepilot.config import Settings
 from lifepilot.core import LifePilot
 from lifepilot.ledger import Ledger
@@ -237,6 +237,51 @@ def test_a_missed_call_rings_once_more_and_then_leaves_a_note(home):
     notes = [n for n in home.ask(got["after"], got["stamp"])["notices"]]
     assert [n["text"] for n in notes] == ["📞 You missed my call: Take the medicine"]
     assert notes[0]["keys"][0].startswith("call:")
+
+
+def test_a_call_that_breaks_before_you_said_a_word_is_a_missed_one(home):
+    got = home.ask()
+    home.do("remind_me", text="Take the medicine", at="15:01", call=True)
+    home.later()
+
+    def picks_up_in_vain():
+        ring = home.calls.pending()[0]["id"]
+        home.calls.answered(ring)
+        home.now += timedelta(seconds=20)
+        home.calls.ended(ring, broke=True, transcript=[{"role": "assistant", "text": "Hi, it's time for"}])
+    picks_up_in_vain()
+    assert rings(home) == [("Take the medicine", "missed", 1, None)]
+    home.later(3)
+    assert rings(home) == [("Take the medicine", "missed", 1, "again"), ("Take the medicine", "ringing", 2, None)]
+    picks_up_in_vain()
+    home.later(5)
+    assert rings(home)[1] == ("Take the medicine", "missed", 2, "note")
+    assert [n["text"] for n in home.ask(got["after"], got["stamp"])["notices"]] == ["📞 My call didn't come through: Take the medicine"]
+
+
+@pytest.mark.parametrize("how, said", [("hung up", []), ("broke", [{"role": "user", "text": "Yes, doing it now."}])])
+def test_a_call_that_reached_you_is_done(home, how, said):
+    home.do("remind_me", text="Take the medicine", at="15:01", call=True)
+    home.later()
+    ring = home.calls.pending()[0]["id"]
+    home.calls.answered(ring)
+    home.calls.ended(ring, broke=how == "broke", transcript=said)
+    home.later(10)
+    assert rings(home) == [("Take the medicine", "ended", 1, None)]
+
+
+def test_a_computer_that_went_down_during_a_call(home):
+    """Nobody closed it. The next start does, and a call you never heard still reaches you."""
+    home.do("remind_me", text="Take the medicine", at="15:01", call=True)
+    home.later()
+    home.calls.answered(home.calls.pending()[0]["id"])
+    yours = home.calls.offer(YOU_STARTED, direction="incoming").call_id
+    home.calls.answered(yours)
+    home.now += timedelta(minutes=5)
+    home.calls.left_open()
+    assert rings(home)[0] == ("Take the medicine", "missed", 1, None) and home.calls.get(yours)["duration_s"] == 0
+    home.later()
+    assert rings(home)[-1] == ("Take the medicine", "ringing", 2, None)
 
 
 def test_declining_or_being_in_touch_is_an_answer(home):

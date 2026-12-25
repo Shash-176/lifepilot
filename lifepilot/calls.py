@@ -13,7 +13,7 @@ The chief of staff and the tether already decide *whether* to interrupt and how 
 4. When the voice session ends: `call.ended`, with the transcript. You can rate it.
 5. A missed call you had asked for, or one about a deadline that can't wait, rings once more a few
    minutes later (`follow_up`). After that it's a note that says what it was about. A call you decline
-   is left at that.
+   is left at that. One that you picked up and that broke before you could say a word is a missed one too.
 
 The phone doesn't need a push service: while the app keeps its question open (reach.py) it can ring, too.
 """
@@ -146,17 +146,27 @@ class CallManager:
         self._require(call_id, "ringing")
         self.lp.ledger.record("call.declined", "user", {"call": call_id}, ts=now or self.lp.now())
 
-    def ended(self, call_id: str, *, transcript: list[dict] | None = None, others: bool = False,
+    def ended(self, call_id: str, *, transcript: list[dict] | None = None, others: bool = False, broke: bool = False,
               now: datetime | None = None) -> None:
-        """A talk is over. `others`: it read something that other people wrote (trust.py)."""
+        """A talk is over. `others`: it read something that other people wrote (trust.py). `broke`: the line broke, so
+        nobody meant it to end. When that was a call of LifePilot's own and you hadn't said a word yet, it's a missed one:
+        what it was about still has to reach you (`follow_up`)."""
         c = self._require(call_id)
         if c["status"] == "ended":
             return
         now = now or self.lp.now()
+        if broke and c["direction"] == "outgoing" and not any(m["role"] == "user" for m in transcript or []):
+            self.lp.ledger.record("call.missed", "concierge", {"call": call_id, "broke": True}, ts=now)
+            return
         start = datetime.fromisoformat(c["answered"]) if c["answered"] else now
         self.lp.ledger.record("call.ended", "concierge", {
             "call": call_id, "duration_s": max(0, int((now - start).total_seconds())),
-            "transcript": transcript or []} | ({"others": True} if others else {}), ts=now)
+            "transcript": transcript or []} | ({"others": True} if others else {}) | ({"broke": True} if broke else {}), ts=now)
+
+    def left_open(self) -> None:
+        """Close the talks that were going on when the computer went down. For the start, before there are new ones."""
+        for c in self.lp.ledger.query("SELECT id, answered FROM calls WHERE status='answered'"):
+            self.ended(c["id"], broke=True, now=datetime.fromisoformat(c["answered"]))
 
     def rate(self, call_id: str, worth_it: bool, now: datetime | None = None) -> None:
         self._require(call_id)
@@ -180,7 +190,7 @@ class CallManager:
         for c in self.lp.ledger.query("SELECT * FROM calls WHERE status='missed' AND followed IS NULL AND ended<=? "
                                       "ORDER BY offered", (now - AGAIN_AFTER).isoformat(timespec="seconds")):
             opening = self.opening(c["id"])
-            if self._in_touch(c["offered"]):
+            if self._in_touch(c):
                 how = "moot"                                    # you've talked since; the chat has it
             elif c["tries"] == 1 and self._matters(c, now) and now - datetime.fromisoformat(c["ended"]) < TOO_LATE:
                 if self.talks or self.pending(now):
@@ -190,15 +200,17 @@ class CallManager:
                                       tries=2, now=now))
             else:
                 how = "note"
-                out.append(Notice("missed", "banner", f"📞 You missed my call: {c['reason']}", "you didn't pick up", c["task"],
-                                  keys=[f"call:{c['id']}"]))
+                said, why = ("My call didn't come through", "the line broke") if c["answered"] else \
+                    ("You missed my call", "you didn't pick up")
+                out.append(Notice("missed", "banner", f"📞 {said}: {c['reason']}", why, c["task"], keys=[f"call:{c['id']}"]))
             self.lp.ledger.record("call.followed", "chief", {"call": c["id"], "how": how}, ts=now)
         return out
 
-    def _in_touch(self, since: str) -> bool:
-        """Whether you've said or done anything here since then."""
-        return self.lp.ledger.one("SELECT 1 FROM events WHERE ts>? AND actor='user' AND type NOT LIKE 'device.%' LIMIT 1",
-                                  since) is not None
+    def _in_touch(self, c) -> bool:
+        """Whether you've said or done anything here since this call rang. Picking it up in vain doesn't count."""
+        return self.lp.ledger.one(
+            "SELECT 1 FROM events WHERE ts>? AND actor='user' AND type NOT LIKE 'device.%' AND NOT (type='call.answered' "
+            "AND json_extract(payload,'$.call')=?) LIMIT 1", c["offered"], c["id"]) is not None
 
     def _matters(self, c, now: datetime) -> bool:
         """Calls you asked for and deadlines that can't wait. The evening call isn't worth ringing twice, and while you

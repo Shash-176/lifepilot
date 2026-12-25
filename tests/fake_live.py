@@ -35,6 +35,7 @@ class FakeLive:
         self.answer_wanted = 0              # times the model was told it's its turn
         self.connect_delay = 0.0
         self.refuse: tuple[int, str] | None = None
+        self.unreachable: Exception | None = None   # what every new connection fails with
         self._ws = None
         self._n = 0
         self._server = None
@@ -48,7 +49,15 @@ class FakeLive:
         self._server = await serve(self._session, "127.0.0.1", 0, max_size=None)
         port = self._server.sockets[0].getsockname()[1]
         self._real = live.ws_connect
-        live.ws_connect = lambda uri, **_: connect(f"ws://127.0.0.1:{port}/", max_size=None)
+
+        @contextlib.asynccontextmanager
+        async def dial(uri, **how):
+            if self.unreachable is not None:
+                raise self.unreachable
+            checks = {k: how[k] for k in ("ping_interval", "ping_timeout", "close_timeout") if k in how}
+            async with connect(f"ws://127.0.0.1:{port}/", max_size=None, **checks) as ws:
+                yield ws
+        live.ws_connect = dial
         return self
 
     async def __aexit__(self, *_) -> None:
@@ -105,6 +114,16 @@ class FakeLive:
 
     async def connected(self) -> None:
         await self.until(lambda: self._ws)
+
+    async def drops(self) -> None:
+        """The line breaks. The next one is a new one (`connected`)."""
+        ws, self._ws = self._ws, None
+        await ws.close(1011, "internal error")
+
+    def goes_silent(self) -> None:
+        """The cable is out: nothing arrives any more, and nobody says so."""
+        self._ws.transport.pause_reading()
+        self._ws = None
 
     async def _send(self, **message) -> None:
         await self._ws.send(json.dumps(message))

@@ -9,7 +9,8 @@ and said and asks it to run the tools the model picks. It keeps three promises:
   talk carry on around it.
 * **The screen keeps up.** Everything goes to the page or app you're talking through as small messages:
 
-      state     listening | thinking | speaking | working, and in `what` what it's busy with
+      state     listening | thinking | speaking | working, and in `what` what it's busy with; connecting while the
+                line to the voice model is being picked up again
       caption   who (you | me), that turn's words so far, and whether it's finished
       card      something to look at: done, confirm (with a yes and no), links, text
       do        something for the phone to do, with an id to answer with (phone.py)
@@ -43,6 +44,8 @@ REPEAT_WINDOW_S = 5.0     # the voice model sometimes sends the same tool call t
 HEAR_WAIT_S = 2.5         # what you said arrives as text a moment after the model acts on it
 LATE_S = 2.5              # words of yours arriving this soon after an answer began were said before it
 THINK_S = 10.0            # no answer after this long: the screen goes back to listening
+HERE_S = 3.0              # nothing at all from your microphone for this long: your end of the line is gone
+UNSEEN_S = 20.0           # a break can go unnoticed for about this long, and what you said meanwhile is lost
 RESULT_CHARS = 5000       # the most of one answer the voice model gets
 CARD_CHARS = 1500
 
@@ -95,6 +98,14 @@ class Turn:
 
 
 @dataclass
+class Break:
+    """The line to the voice model is down."""
+    at: float
+    owes: bool                     # you were waiting for an answer, or it was in the middle of one
+    missed: bool                   # you said something that never became text
+
+
+@dataclass
 class Ask:
     """A question waiting for your yes, and exactly what a yes runs."""
     id: str
@@ -119,6 +130,11 @@ class Talk:
         self.turns: list[Turn] = []
         self.tools: list[str] = []                 # the tools the voice model picked, in order
         self.listening = False                     # the voice model can hear you
+        self.lines = 0                             # how often the line to it broke
+        self.hang_up: Callable[[], None] = lambda: None        # ends the talk from outside (concierge.py)
+        self._break: Break | None = None
+        self._kept: list[tuple[str, bool]] = []    # what's meant for the model while it can't hear
+        self._here: float | None = None            # when your microphone last sent anything, silence included
         self._words: list[tuple[float, str]] = []  # what you said, with when it arrived
         self._sound = float("-inf")                # when a voice was last heard on the microphone
         self._speaking = self._waiting = False
@@ -130,15 +146,59 @@ class Talk:
         self._order = asyncio.Lock()
         self._over = False
         self.leaving = False                       # it's saying goodbye
+        self.why = ""                              # how it ended: done | quiet | trouble | moved | hung up
         self._errand: list[dict[str, Any]] = []    # the thread of anything_else, so a follow-up makes sense
         self._errand_asks: list[dict[str, Any]] = []        # the steps its last errand asked a yes for
 
     # ------------------------------------------------------------- what's said
     def ready(self) -> None:
-        """The voice model is connected and listening."""
-        self.listening = True
-        self._moved = self._now()
+        """The voice model is connected and listening, for the first time or again."""
+        self.listening, self._shown, self._moved = True, None, self._now()
+        if self._break is not None:
+            gone, self._break = self._break, None
+            spoke_since = self._sound > gone.at                     # then what you said is the thing to answer
+            self._waiting = gone.owes or gone.missed or spoke_since
+            self._inject(self._where_we_were(gone), (gone.owes or gone.missed) and not spoke_since)
+        kept, self._kept = self._kept, []
+        for text, answer in kept:
+            self._inject(text, answer)
         self._show()
+
+    def lost(self, *, mid_answer: bool = False) -> None:
+        """The line to the voice model broke. Until it's back (`ready`), what's meant for the model is kept."""
+        if self._over or self.leaving or self._break is not None or not self.listening:
+            return
+        now, last = self._now(), self.turns[-1] if self.turns else None
+        yours = last is not None and last.who == "you" and now - last.last < THINK_S
+        text = max([at for at, _ in self._words[-1:]] + [t.began for t in self.turns[-1:]], default=float("-inf"))
+        self._break = Break(now, owes=mid_answer or yours or self._waiting or bool(self._busy),
+                            missed=self._sound > text and now - self._sound < UNSEEN_S)
+        self.listening = False
+        self.lines += 1
+        self._send({"type": "state", "state": "connecting", "what": "Getting the line back"})
+
+    def _where_we_were(self, gone: Break) -> str:
+        """What the model needs to go on after a break. It may have missed the last things that were said and done."""
+        who = {"you": "Them", "me": "You", "did": "Done"}
+        last = "\n".join(f"{who[t.who]}: {t.text.strip()[:500]}" for t in self.turns[-6:] if t.text.strip())
+        now = ("Say in two or three words that you lost them for a moment, and pick it up where it stopped." if gone.owes else
+               "They said something that got lost. Say you lost them for a moment and ask them to say it again."
+               if gone.missed else "Nothing is open, so just go on listening.")
+        return f"(From LifePilot itself: the line broke for a moment and is back. {now} The end of this talk so far:\n{last})"
+
+    def _to_model(self, text: str, answer: bool) -> None:
+        if self.listening:
+            self._inject(text, answer)
+        else:
+            self._kept.append((text, answer))
+
+    def here(self) -> None:
+        """Your microphone sent something, if only silence."""
+        self._here = self._now()
+
+    def silent_line(self) -> bool:
+        """Your phone or browser has stopped sending, without saying goodbye."""
+        return self._here is not None and self._now() - self._here > HERE_S
 
     def heard(self, text: str, *, typed: bool = False) -> None:
         """Some of what you said, as text. Speech can arrive a little after the answer to it has begun."""
@@ -213,7 +273,7 @@ class Talk:
 
     def quiet_for(self) -> float:
         """Seconds since anyone said anything. Zero while it's speaking or working on something."""
-        if self._busy or self._speaking:
+        if self._busy or self._speaking or self._break is not None:
             self._moved = self._now()
         quiet = self._now() - self._moved
         if self._waiting and quiet > THINK_S:
@@ -229,17 +289,18 @@ class Talk:
         return [{"role": role[t.who], "text": t.text.strip()} for t in self.turns if t.text.strip()]
 
     def tell(self, text: str) -> bool:
-        """Work news into the talk. False when there's no talk to put it in."""
-        if self.leaving or not self.listening:
+        """Work news into the talk. False when nobody would hear it there."""
+        if self.leaving or not self.listening or self.silent_line():
             return False
         self.trust.told()
-        self._inject(f"(News for them that just came in. Tell them in a sentence, when it fits: {text[:1500]})", True)
+        self._to_model(f"(News for them that just came in. Tell them in a sentence, when it fits: {text[:1500]})", True)
         return True
 
     def bye(self, why: str, text: str = "") -> None:
-        """This is the end, and why: done | quiet | trouble. The line closes once a last word has been spoken."""
+        """This is the end, and why: done | quiet | trouble | moved (you went on somewhere else). The line closes once a
+        last word has been spoken."""
         if not self.leaving:
-            self.leaving = True
+            self.leaving, self.why = True, why
             self._send({"type": "bye", "why": why, "text": text})
 
     def close(self) -> None:
@@ -265,7 +326,7 @@ class Talk:
 
     def _typed(self, text: str) -> None:
         self.heard(text, typed=True)
-        self._inject(text, True)
+        self._to_model(text, True)
 
     def _caption(self, turn: Turn) -> None:
         self._send({"type": "caption", "who": turn.who, "text": turn.text.strip(), "done": turn.over is not None})
@@ -334,11 +395,11 @@ class Talk:
             self._answered(ask)
         return self._shown_result(name, args, result)
 
-    def finished_anyway(self, name: str, work: asyncio.Future) -> None:
-        """You cut in while a tool ran, so the model never heard how it went. Let it know, without an answer."""
+    def finished_anyway(self, name: str, work: asyncio.Future, *, answer: bool = False) -> None:
+        """The model never heard how a tool went, because you cut in or the line broke while it ran. Let it know."""
         if self._over or work.cancelled() or work.exception() is not None:
             return
-        self._inject(f"({name} finished after all: {work.result()['message'][:1000]})", False)
+        self._to_model(f"({name} finished after all: {work.result()['message'][:1000]})", answer)
 
     def _what(self, name: str, args: dict[str, Any]) -> str:
         """What the screen says while it runs. Empty for the quick ones, which only look like thinking."""
@@ -479,6 +540,17 @@ class Talks:
             yield
         finally:
             self._on.remove(talk)
+
+    async def make_way(self) -> None:
+        """You're starting a new talk, so the ones still open end. That's what happens after your phone lost its line, or
+        when you go on at the laptop. They're in the log by the time the new one looks up what was said."""
+        for t in list(self._on):
+            t.bye("moved")
+            t.hang_up()
+        for _ in range(40):
+            if not self._on:
+                break
+            await asyncio.sleep(0.05)
 
     def __iter__(self) -> Iterator[Talk]:
         return iter(self._on)

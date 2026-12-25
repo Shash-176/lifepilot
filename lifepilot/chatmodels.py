@@ -88,7 +88,7 @@ class Trouble:
 def trouble(exc: BaseException, who: str, *, model: str, key: str) -> Trouble:
     """What an error of a model's own library means for the person. Goes by status codes and names, because the
     libraries bring their own copies of the network errors."""
-    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
     said = json.dumps(getattr(exc, "details", None), default=str) + str(exc)
     chain, names = exc, set()
     while chain is not None and len(names) < 100:
@@ -96,15 +96,15 @@ def trouble(exc: BaseException, who: str, *, model: str, key: str) -> Trouble:
         chain = chain.__cause__ or chain.__context__
     if code == 429 and "PerDay" in said:
         return Trouble("limit", f"{who}'s free limit for today is used up", _until_googles_midnight())
-    if code == 429:
+    if code == 429 or re.search(r"RESOURCE_EXHAUSTED|exceeded your current quota", said):
         free = re.search(r'"retryDelay": "([\d.]+)s"', said) or re.search(r"retry in ([\d.]+)s", said)
         return Trouble("limit", f"{who}'s free limit is used up for the moment", float(free.group(1)) + 0.5 if free else 30)
-    if code in (401, 403) or re.search(r"API_KEY_INVALID|API key (not valid|expired)", said):
+    if code in (401, 403) or re.search(r"API_KEY_INVALID|API key (not valid|expired)|PERMISSION_DENIED|UNAUTHENTICATED", said):
         return Trouble("refused", f"the key for {who} isn't accepted ({key} in the .env file)")
-    if code == 404:
+    if code == 404 or re.search(r"is not found for API version|not supported for bidiGenerateContent", said):
         return Trouble("retired", f"{who} has no model called {model} (LIFEPILOT_CHAT_MODEL in the .env file)", math.inf)
-    if names & {"ConnectError", "ConnectTimeout", "APIConnectionError", "gaierror", "ConnectionRefusedError"} \
-            and not names & {"APITimeoutError"}:
+    if names & {"ConnectError", "ConnectTimeout", "APIConnectionError"} and "APITimeoutError" not in names \
+            or "OSError" in names and not names & {"TimeoutError", "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError"}:
         return Trouble("offline", f"I can't get through to {who} (the computer I run on may be offline)")
     if code in (408, 504) or names & {"TimeoutException", "APITimeoutError", "TimeoutError"}:
         return Trouble("slow", f"{who} is taking too long to answer", 60)

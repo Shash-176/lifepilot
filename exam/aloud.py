@@ -1,8 +1,8 @@
 """The spoken half of the exam: says a case's lines out loud to the real voice model, over a real call.
 
 It dials the server like the app does and plays recordings into the microphone, at the speed someone speaks. The answer
-comes back as sound and captions, from which it also takes how long you'd wait for the first word. Three more cases need
-a voice: cutting in, saying nothing, and saying goodbye.
+comes back as sound and captions, from which it also takes how long you'd wait for the first word. Four more cases need
+a voice: cutting in, saying nothing, saying goodbye, and a break in the line to Google.
 """
 from __future__ import annotations
 
@@ -70,6 +70,12 @@ class Call:
         from aiortc import RTCPeerConnection, RTCSessionDescription
 
         from lifepilot.server import build_api
+        from lifepilot.voice import concierge
+
+        def remembered(**how: Any) -> Any:
+            self.voice = self._gemini(**how)
+            return self.voice
+        self._gemini, concierge.gemini = concierge.gemini, remembered
         app = build_api(self.w.lp, token="exam", heartbeat_s=None, calls=self.calls)
         self.api = httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1",
                                      headers={"Authorization": "Bearer exam"}, timeout=30)
@@ -87,6 +93,8 @@ class Call:
         return self
 
     async def __aexit__(self, *_: Any) -> None:
+        from lifepilot.voice import concierge
+        concierge.gemini = self._gemini
         await self.pc.close()
         for _ in range(100):
             if self.calls.get(self.call_id)["status"] == "ended":
@@ -147,6 +155,10 @@ class Call:
                 return None
             await asyncio.sleep(0.03)
         return found
+
+    def cut_the_line(self) -> None:
+        """Break the line between LifePilot and Google, like a router that restarts."""
+        self.voice._session._ws.transport.abort()
 
     def quiet(self) -> bool:
         """It has answered, and it's your turn again."""
@@ -271,10 +283,35 @@ async def _silence(call: Call, hook: Hook | None) -> AsyncIterator[str]:
         yield f"it hung up because of “{call.gone}”"
 
 
+async def _break(call: Call, hook: Hook | None) -> AsyncIterator[str]:
+    await call.say("I paid 450 to Blinkit for groceries.")
+    if hook:
+        await hook(call.w, call, "paid")
+    if not await call.until(call.quiet):
+        yield "it never answered"
+        return
+    call.cut_the_line()
+    if not await call.until(lambda: call.state == "connecting", 5):
+        yield "it didn't notice that the line was cut"
+        return
+    if not await call.until(lambda: call.gone or call.state != "connecting", 40) or call.gone:
+        yield "it didn't get the line back"
+        return
+    since = len(call.screen)
+    await call.say("What did I just tell you?")
+    if hook:
+        await hook(call.w, call, "what")
+    if not await call.until(call.quiet):
+        yield "no answer after the line was back"
+    elif not re.search(r"450|four hundred|blinkit|grocer", call.answer(since), re.I):
+        yield f"it had forgotten the talk: “{call.answer(since)}”"
+
+
 EXTRAS = (
     Extra("cutting in", ("Tell me a long story about a clever crow.", "Stop."), _cut_in),
     Extra("saying goodbye", ("That's all, thanks. Bye!",), _goodbye),
     Extra("saying nothing", (), _silence, {"talk_max_silence_s": 12.0}),
+    Extra("a break in the line", ("I paid 450 to Blinkit for groceries.", "What did I just tell you?"), _break),
 )
 
 

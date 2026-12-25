@@ -10,7 +10,7 @@ from lifepilot.config import Settings
 from lifepilot.core import LifePilot
 from lifepilot.ledger import Ledger
 from lifepilot.scheduler import Notice
-from lifepilot.voice.brief import briefing, run_tool, tool_definitions
+from lifepilot.voice.brief import briefing, broken_off, run_tool, tool_definitions
 
 IST = ZoneInfo("Asia/Kolkata")
 NOW = datetime(2026, 12, 21, 15, 0, tzinfo=IST)
@@ -108,6 +108,28 @@ def test_briefing_carries_the_facts_of_right_now(lp):
     assert "Shashank" in text and "deadline at risk" in text and "Switch now?" in text
     assert "Portfolio about page" in text and "30 of 25 min" in text
     assert "Submit DBMS assignment" in text and "₹240" in text
+
+
+def test_a_talk_whose_line_broke_goes_on(lp, calls):
+    """Only when it broke, not when you hung up, and only for as long as you'd still know what it was about."""
+    def talked(broke, *said, reason=YOU_STARTED):
+        o = calls.offer(reason, direction="incoming" if reason == YOU_STARTED else "outgoing", now=NOW)
+        calls.answered(o.call_id, NOW)
+        calls.ended(o.call_id, broke=broke, transcript=[{"role": r, "text": t} for r, t in said], now=NOW + timedelta(minutes=1))
+    soon = NOW + timedelta(minutes=2)
+    assert broken_off(lp, soon) == []
+    talked(True, ("user", "What should I cook?"), ("did", "Added “Buy milk”."), ("assistant", "How about dal? Do you"))
+    told = "\n".join(broken_off(lp, soon))
+    assert "in the middle of a talk. This is the same talk" in told
+    assert "- They: What should I cook?\n- You: How about dal? Do you" in told and "Buy milk" not in told
+    assert told in briefing(lp, reason=YOU_STARTED, now=soon, again=broken_off(lp, soon))
+    assert broken_off(lp, NOW + timedelta(minutes=5)) == []
+    talked(False, ("user", "Bye."))
+    assert broken_off(lp, soon) == []
+    talked(True)                                                     # nothing had been said yet
+    assert broken_off(lp, soon) == []
+    talked(True, reason="Your essay is due at 6")                    # its own call: what it was about is still open
+    assert "(you had called them: Your essay is due at 6)" in broken_off(lp, soon)[0]
 
 
 def test_concierge_tools_write_with_the_call_as_source(lp):
