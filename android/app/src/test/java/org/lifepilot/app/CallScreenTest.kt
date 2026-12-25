@@ -16,7 +16,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
-import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowChoreographer
+import java.time.Duration
 
 /** The screen of a call: from the ring, or straight from "Answer" on the notification, until the talk is over. */
 @RunWith(RobolectricTestRunner::class)
@@ -35,7 +36,15 @@ class CallScreenTest {
     private val screens = mutableListOf<ActivityController<CallActivity>>()
     private fun screen(action: String) =
         Robolectric.buildActivity(CallActivity::class.java, CallActivity.intent(app, call, action)).also { screens += it }
-    private fun settle() = ShadowLooper.idleMainLooper()
+
+    /** The ring never stops moving, so it gets a picture every 15 ms of the test's own time instead of as many as fit. */
+    private fun settle() {
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(15))
+        ShadowChoreographer.setPaused(true)
+        shadowOf(app.mainLooper).idleFor(Duration.ofMillis(150))
+        ShadowChoreographer.setPaused(false)
+    }
+
     private fun service(): Intent? = shadowOf(app).nextStartedService
 
     @Test fun answeringOnTheNotificationKeepsItsScreenUntilTheTalkIsOver() {
