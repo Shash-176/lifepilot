@@ -1,6 +1,7 @@
 """LifePilot: the one front door. Capture -> Route -> Remember -> Act -> Learn."""
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -14,6 +15,7 @@ from .agents.tether import Nudge, Tether
 from .chat import Conversation
 from .commands import Commands
 from .config import Settings
+from .connections import Connections
 from .finance import Finance
 from .ledger import Ledger
 from .google_api import Google, brief_lines as google_brief_lines
@@ -60,6 +62,7 @@ class LifePilot:
         self.routines = Routines(self)
         self.memory = Memory(self)
         self.jobs = Jobs(self)
+        self.connections = Connections(self)     # apps and other agents, once you connect them
         self.distraction = DistractionWatch(self)
         self._browser = None
         self.google = Google(self.s)               # Calendar and Gmail, once you connect them
@@ -73,6 +76,16 @@ class LifePilot:
             from .browser import Browser
             self._browser = Browser(self.s)
         return self._browser
+
+    @functools.cached_property
+    def address(self) -> str:
+        """Where your phone and browser reach this server, for links in messages."""
+        from .pair import server_address
+        return server_address(self.s)
+
+    def close(self) -> None:
+        """Stop what runs on its own threads: open apps, and programs working for you."""
+        self.connections.close()
 
     def now(self) -> datetime:
         return datetime.now(self.s.timezone).replace(microsecond=0)

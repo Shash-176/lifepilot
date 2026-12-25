@@ -11,6 +11,7 @@ import contextlib
 import json
 import re
 import sqlite3
+import threading
 import zlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -221,7 +222,25 @@ CREATE TABLE IF NOT EXISTS jobs (
     started TEXT,
     finished TEXT,
     summary TEXT,
-    error TEXT
+    error TEXT,
+    agent TEXT                       -- the other agent that has it, or NULL when LifePilot does it itself
+);
+CREATE TABLE IF NOT EXISTS connections (
+    id TEXT PRIMARY KEY,             -- short name, e.g. notion
+    kind TEXT NOT NULL,              -- app | agent
+    name TEXT NOT NULL,
+    url TEXT NOT NULL DEFAULT '',
+    about TEXT NOT NULL DEFAULT '',  -- what it's good for
+    sign_in TEXT NOT NULL,           -- oauth | key | none | auto (not known yet). Never the sign-in itself
+    header TEXT NOT NULL DEFAULT '', -- where its key goes, if not the usual place
+    how TEXT NOT NULL DEFAULT '',    -- agents: claude | codex | antigravity | a2a | program
+    program TEXT NOT NULL DEFAULT '',
+    args TEXT NOT NULL DEFAULT '[]',
+    source TEXT NOT NULL,            -- catalogue | registry | address | file
+    mode TEXT NOT NULL DEFAULT 'auto',   -- auto | ask | read
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created TEXT NOT NULL,
+    removed TEXT
 );
 CREATE TABLE IF NOT EXISTS outputs (
     id INTEGER PRIMARY KEY,          -- = id of the output.saved event
@@ -242,13 +261,13 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 """
 
-PROJECTION_VERSION = 10  # bump when _apply changes; old views are rebuilt from the ledger
+PROJECTION_VERSION = 11  # bump when _apply changes; old views are rebuilt from the ledger
 # A changed table rebuilds by itself, so two branches can't both claim the same version number.
 PROJECTION_STAMP = f"{PROJECTION_VERSION}.{zlib.crc32(PROJECTIONS.encode()):08x}"
 
 PROJECTION_TABLES = ("tasks", "transactions", "merchants", "ideas", "notes", "followups", "devices", "calls",
                      "rules", "approvals", "predictions", "messages", "messages_fts", "routines", "memories",
-                     "jobs", "outputs", "txn_keys", "income", "statements", "budgets")
+                     "jobs", "outputs", "txn_keys", "income", "statements", "budgets", "connections")
 
 # Full-text search over the conversation. Marks (M*) count as letters so Hindi words stay whole.
 FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, "
@@ -281,7 +300,10 @@ class Ledger:
     def __init__(self, path: str | Path = ":memory:"):
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
+        # One connection for every thread (apps and other agents work on their own). The lock keeps a write, or a
+        # whole batch of them, in one piece, and is what makes sharing the connection safe.
         self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self._lock = threading.RLock()
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
@@ -310,21 +332,22 @@ class Ledger:
     @contextlib.contextmanager
     def batch(self):
         """Record many events as one: fast, and if anything fails none of them happened."""
-        if self._batching:
-            yield
-            return
-        self._batching = True
-        try:
-            with self.db:
+        with self._lock:
+            if self._batching:
                 yield
-        finally:
-            self._batching = False
+                return
+            self._batching = True
+            try:
+                with self.db:
+                    yield
+            finally:
+                self._batching = False
 
     def record(self, type: str, actor: str, payload: dict[str, Any], *,
                ts: datetime | str, cause: int | None = None) -> int:
         """Append one event and update the projections. Returns the event id."""
         ts_s = ts.isoformat(timespec="seconds") if isinstance(ts, datetime) else ts
-        with contextlib.nullcontext() if self._batching else self.db:
+        with self._lock, contextlib.nullcontext() if self._batching else self.db:
             cur = self.db.execute(
                 "INSERT INTO events(ts, type, actor, payload, cause) VALUES (?,?,?,?,?)",
                 (ts_s, type, actor, json.dumps(payload, ensure_ascii=False), cause),
@@ -507,14 +530,27 @@ class Ledger:
         elif t == "memory.forgotten":
             x("UPDATE memories SET forgotten=? WHERE id=?", (ev.ts, p["memory"]))
         elif t == "job.created":
-            x("INSERT INTO jobs(id,title,instructions,source,created) VALUES (?,?,?,?,?)",
-              (ev.id, p["title"], p["instructions"], p.get("source"), ev.ts))
+            x("INSERT INTO jobs(id,title,instructions,source,created,agent) VALUES (?,?,?,?,?,?)",
+              (ev.id, p["title"], p["instructions"], p.get("source"), ev.ts, p.get("agent")))
         elif t == "job.started":
             x("UPDATE jobs SET status='running', started=? WHERE id=?", (ev.ts, p["job"]))
         elif t in ("job.finished", "job.failed", "job.cancelled"):
             status = {"job.finished": "done", "job.failed": "failed", "job.cancelled": "cancelled"}[t]
             x("UPDATE jobs SET status=?, finished=?, summary=COALESCE(?, summary), error=? WHERE id=?",
               (status, ev.ts, p.get("summary"), p.get("error"), p["job"]))
+        elif t == "connection.added":
+            x("INSERT OR REPLACE INTO connections(id,kind,name,url,about,sign_in,header,how,program,args,source,mode,"
+              "created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              (p["id"], p["kind"], p["name"], p.get("url", ""), p.get("about", ""), p.get("sign_in", "none"),
+               p.get("header", ""), p.get("how", ""), p.get("program", ""), json.dumps(p.get("args", [])),
+               p.get("source", "address"), p.get("mode", "auto"), ev.ts))
+        elif t == "connection.changed":
+            for col in ("name", "about", "mode", "enabled", "sign_in"):
+                if col in p:
+                    x(f"UPDATE connections SET {col}=? WHERE id=?",
+                      (int(p[col]) if col == "enabled" else p[col], p["id"]))
+        elif t == "connection.removed":
+            x("UPDATE connections SET removed=? WHERE id=?", (ev.ts, p["id"]))
         elif t == "output.saved":
             x("INSERT INTO outputs(id,title,body,job,created) VALUES (?,?,?,?,?)",
               (ev.id, p["title"], p["body"], p.get("job"), ev.ts))
@@ -552,7 +588,7 @@ class Ledger:
 
     def rebuild(self) -> int:
         """Drop every projection and replay the whole ledger. Returns events replayed."""
-        with self.db:
+        with self._lock, self.db:
             for table in PROJECTION_TABLES:
                 self.db.execute(f"DROP TABLE IF EXISTS {table}")
             self.db.executescript(PROJECTIONS)
@@ -578,16 +614,18 @@ class Ledger:
             yield Event(r["id"], r["ts"], r["type"], r["actor"], json.loads(r["payload"]), r["cause"])
 
     def event(self, event_id: int) -> Event | None:
-        r = self.db.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
+        r = self.one("SELECT * FROM events WHERE id=?", event_id)
         if not r:
             return None
         return Event(r["id"], r["ts"], r["type"], r["actor"], json.loads(r["payload"]), r["cause"])
 
     def query(self, sql: str, *args: Any) -> list[sqlite3.Row]:
-        return self.db.execute(sql, args).fetchall()
+        with self._lock:
+            return self.db.execute(sql, args).fetchall()
 
     def one(self, sql: str, *args: Any) -> sqlite3.Row | None:
-        return self.db.execute(sql, args).fetchone()
+        with self._lock:
+            return self.db.execute(sql, args).fetchone()
 
     # ------------------------------------------------------- money helpers
     def find_duplicate_txn(self, amount_paise: int, upi_ref: str | None, account: str | None, when: datetime, *,

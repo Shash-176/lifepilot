@@ -59,12 +59,16 @@ class Spec:
     writes: bool = True
     destructive: bool = False
     moves_money: bool = False          # never allowed (policy.HARD_NEVER); kept so a plugin can't sneak one in
-    needs: str | None = None           # "google" / "search": only offered when that works right now
-    slow: bool = False                 # read-only network call; the conversation runs it off the event loop
+    needs: str | None = None           # "google", "search", "apps"…: only offered when that works right now
+    slow: bool = False                 # waits on the network or a program; conversations run it off the event loop
+    hidden: bool = False               # only run by an approval card; never offered to a model or the API
+    own_yes: bool = False              # asks for a yes itself, about one exact step (use_app)
+    also: Callable[[], str] | None = None   # more for the description, true right now (which apps are connected)
 
     def schema(self) -> dict[str, Any]:
         """Tool definition in the shape most model APIs accept."""
-        return {"name": self.name, "description": self.description,
+        more = self.also() if self.also else ""
+        return {"name": self.name, "description": f"{self.description} {more}".strip(),
                 "input_schema": {"type": "object", "properties": self.params,
                                  "required": self.required, "additionalProperties": False}}
 
@@ -72,6 +76,14 @@ class Spec:
 _TASK_ID = {"type": "integer", "description": "Task number, as shown in the task list"}
 _CONFIRM = {"type": "boolean", "description": "true only after the person has just said yes to this"}
 _PY = {"integer": int, "number": (int, float), "string": str, "boolean": bool}
+
+
+def _talk(source: str | None) -> str | None:
+    """Which conversation a question and its yes belong to, or None when nobody is there to ask."""
+    from .policy import is_live
+    if not source or not is_live(source):
+        return None
+    return "chat" if source.startswith("chat:") else source
 
 
 class Commands:
@@ -98,20 +110,33 @@ class Commands:
         if spec.needs == "browser":
             import importlib.util
             return importlib.util.find_spec("playwright") is not None
+        if spec.needs == "apps":
+            return self.lp.conversation.model is not None and any(
+                a["state"] not in ("off", "key") for a in self.lp.connections.apps())
+        if spec.needs == "agents":
+            return bool(self.lp.connections.ready_agents())
         return True
+
+    def offered(self) -> list[Spec]:
+        """The commands a model may use right now."""
+        return [s for s in self.specs.values() if not s.hidden and self.available(s)]
 
     def schemas(self) -> list[dict[str, Any]]:
         """Tools for a model: only the ones that can work right now."""
-        return [s.schema() for s in self.specs.values() if self.available(s)]
+        return [s.schema() for s in self.offered()]
 
     def run(self, name: str, args: dict[str, Any] | None = None, *, actor: str = "user",
             source: str = "api", utterance: str | None = None, now: datetime | None = None) -> Result:
         """Run a command if the rules allow it now (see policy.py)."""
         from .policy import is_live
         spec = self.specs.get(name)
-        if spec is None:
+        if spec is None or spec.hidden:
             raise CommandError(f"unknown command {name!r}")
         if not self.available(spec):
+            if spec.needs == "apps":
+                raise CommandError("no apps are connected yet, or the chat model is off. Connect one on the Apps page")
+            if spec.needs == "agents":
+                raise CommandError("no other agent is set up on the LifePilot computer. See the Apps page")
             if spec.needs == "browser":
                 raise CommandError('the laptop browser isn\'t installed: pip install -e ".[browser]"')
             if spec.needs == "search":
@@ -132,10 +157,10 @@ class Commands:
             aid = self.policy.request(spec, args, actor=actor, source=source, utterance=utterance, now=now)
             return Result(False, f"I've asked you to approve this: {self.describe(spec, args)}",
                           data={"approval_id": aid}, needs_confirmation=True)
-        return self.execute(name, args, actor=actor, source=source, utterance=utterance, now=now)
+        return self.execute(name, args, actor=actor, source=source, utterance=utterance, now=now, confirmed=confirmed)
 
     def execute(self, name: str, args: dict[str, Any], *, actor: str, source: str | None,
-                utterance: str | None, now: datetime) -> Result:
+                utterance: str | None, now: datetime, confirmed: bool = False) -> Result:
         """Run a command that the policy already allowed. Use `run` instead."""
         spec = self.specs[name]
         args = {k: v for k, v in args.items() if k != "confirm"}
@@ -144,7 +169,8 @@ class Commands:
         before = self._last_event_id()
         cause = self.lp.ledger.record("command.received", actor, {
             "command": name, "args": args, "source": source, "utterance": utterance}, ts=now)
-        res = spec.fn(args, now=now, actor=actor, cause=cause)
+        more = {"source": source, "utterance": utterance, "confirmed": confirmed} if spec.own_yes else {}
+        res = spec.fn(args, now=now, actor=actor, cause=cause, **more)
         res.events = [r["id"] for r in self.lp.ledger.query("SELECT id FROM events WHERE id>? ORDER BY id", before)]
         return res
 
@@ -205,6 +231,10 @@ class Commands:
             "delete_routine": f"Delete the routine “{(self.lp.routines.get(args.get('routine_id', 0)) or {'name': '?'})['name']}”",
             "set_rule": f"From now on, {args.get('decision')} for {args.get('command', '').replace('_', ' ')}"
                         f" ({args.get('who', 'assistant')})",
+            "use_app": f"In {args.get('app')}: {args.get('request')}",
+            "ask_agent": f"Ask {args.get('agent')}: {args.get('request')}",
+            "disconnect_app": f"Disconnect {args.get('app')} and forget its sign-in",
+            "app_action": str(args.get("what")),
         }
         return words.get(spec.name, f"{spec.name.replace('_', ' ').capitalize()}{title}")
 
@@ -421,6 +451,37 @@ class Commands:
                   "submit": {"type": "boolean"}}, ["element", "text"], self._browser_type, writes=False,
                  needs="browser", slow=True),
             Spec("browser_back", "Go back a page.", {}, [], self._browser_back, writes=False, needs="browser", slow=True),
+            Spec("use_app", "Do something in one of their connected apps, or look something up there: notes, to-dos, "
+                 "designs, code and so on. Say what they want in plain words with every detail they gave; a helper that "
+                 "knows the app does it and reports back. If it answers with needs_confirmation, ask them its question "
+                 "word for word, and after their yes call it again the same way with confirm true.",
+                 {"app": {"type": "string", "description": "The app's name"},
+                  "request": {"type": "string", "description": "What to do or find, complete on its own: names, dates, "
+                                                               "exact wording"}},
+                 ["app", "request"], self._use_app, needs="apps", slow=True, own_yes=True, also=self._apps_now),
+            Spec("ask_agent", "Hand a whole task to another AI agent they have, and get its answer. Use it when they "
+                 "name the agent (“ask Claude to…”) or agree when you suggest it. Quick ones answer now; longer ones "
+                 "carry on, and you message them when it's done. Asking again continues the same conversation with it.",
+                 {"agent": {"type": "string", "description": "The agent's name"},
+                  "request": {"type": "string", "description": "The task in full, with the details they gave"},
+                  "fresh": {"type": "boolean", "description": "true to start over, forgetting earlier requests"}},
+                 ["agent", "request"], self._ask_agent, needs="agents", slow=True, own_yes=True, also=self._agents_now),
+            Spec("connect_app", "Connect an app or agent they want to use through you (“connect my Notion”). They get a "
+                 "link to sign in themselves; never ask for a password or key.",
+                 {"name": {"type": "string"}}, ["name"], self._connect_app, slow=True),
+            Spec("list_apps", "Which apps and agents are connected, and which others could be.", {}, [],
+                 self._list_apps, writes=False, slow=True),
+            Spec("change_app", "Change how you may use a connected app: mode auto (look up and change their own things, "
+                 "ask before sending, sharing or deleting), ask (ask before any change) or read (only look things up). "
+                 "enabled false turns it off for now.",
+                 {"app": {"type": "string"}, "mode": {"type": "string", "enum": ["auto", "ask", "read"]},
+                  "enabled": {"type": "boolean"}}, ["app"], self._change_app),
+            Spec("disconnect_app", "Disconnect an app and forget its sign-in. Needs confirm: true after they say yes.",
+                 {"app": {"type": "string"}}, ["app"], self._disconnect_app, destructive=True, slow=True),
+            Spec("app_action", "One step in a connected app, exactly as its approval card showed it.",
+                 {"app": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object"},
+                  "what": {"type": "string"}},
+                 ["app", "tool", "what"], self._app_action, destructive=True, slow=True, hidden=True),
             Spec("what_now", "The one task to do next, and why.", {}, [], self._what_now, writes=False),
             Spec("list_tasks", "Open tasks, best first.", {}, [], self._list_tasks, writes=False),
             Spec("plan_today", "Today's plan: what fits before the end of the day and what doesn't.",
@@ -614,8 +675,8 @@ class Commands:
         ev = self.lp.ledger.event(cause) if cause else None
         jid = self.lp.jobs.create(a["title"], a["instructions"], actor=actor, now=now, cause=cause,
                                   source=ev.payload.get("source") if ev else None)
-        ahead = self.lp.ledger.one("SELECT COUNT(*) AS n FROM jobs WHERE status IN ('queued','running') AND id<?",
-                                   jid)["n"]
+        ahead = self.lp.ledger.one("SELECT COUNT(*) AS n FROM jobs WHERE status IN ('queued','running') "
+                                   "AND agent IS NULL AND id<?", jid)["n"]
         wait = f" after {ahead} other job{'s' if ahead > 1 else ''}" if ahead else ""
         return Result(True, f"On it: {a['title']}. I'll work on it{wait} and message you when it's done.",
                       {"job_id": jid})
@@ -669,6 +730,152 @@ class Commands:
         except WebError as exc:
             raise CommandError(str(exc)) from exc
         return Result(True, f"{page['title']}\n{page['text']}", {"url": page["url"], "title": page["title"]})
+
+    # ------------------------------------------------------------ connected apps and other agents
+    def _apps_now(self) -> str:
+        names = [f"{a['name']} ({a['about']})" if a["about"] else a["name"] for a in self.lp.connections.apps()
+                 if a["state"] not in ("off", "key")]
+        return f"Connected: {', '.join(names)}."
+
+    def _agents_now(self) -> str:
+        names = [f"{a['name']} ({a['about']})" if a["about"] else a["name"]
+                 for a in self.lp.connections.ready_agents()]
+        return f"They have: {', '.join(names)}."
+
+    def _connected(self, name: str, kind: str) -> dict[str, Any]:
+        from .connections import AppError
+        try:
+            conn = self.lp.connections.find(name, kind)
+        except AppError as exc:
+            raise CommandError(str(exc)) from exc
+        if conn["state"] == "off":
+            raise CommandError(f"{conn['name']} is turned off. Say “turn {conn['name']} on” to use it again")
+        if conn["state"] == "missing":
+            raise CommandError(f"{conn['name']} isn't installed on the LifePilot computer. The Apps page says how")
+        return conn
+
+    def _sign_in(self, conn: dict[str, Any]) -> Result:
+        """What to say, and the link to show, when an app needs you before it can be used."""
+        name = conn["name"]
+        if self.lp.connections.state(conn)["state"] == "key":
+            return Result(False, f"{name} needs a key from you first. Open Apps and add it there; don't say or type it "
+                                 "here.", {"link": self._link(f"Add the key for {name}", f"/apps#{conn['id']}")})
+        path = f"/connect/{self.lp.connections.ticket(conn['id'])}"
+        return Result(False, f"{name} needs you to sign in. I've put the link on your screen; it works for ten minutes.",
+                      {"link": self._link(f"Sign in to {name}", path)})
+
+    def _link(self, label: str, path: str) -> dict[str, str]:
+        return {"label": label, "path": path, "url": self.lp.address + path}
+
+    def _use_app(self, a, *, now, actor, cause, source, utterance, confirmed) -> Result:
+        from .connections import AppError, SignInNeeded
+        conn = self._connected(a["app"], "app")
+        if conn["state"] in ("key", "sign_in"):
+            return self._sign_in(conn)
+        try:
+            r = self.lp.connections.helper.use(conn, a["request"], talk=_talk(source), actor=actor, source=source,
+                                               utterance=utterance, now=now, cause=cause, confirmed=confirmed)
+        except SignInNeeded:
+            return self._sign_in(conn)
+        except AppError as exc:
+            raise CommandError(str(exc)) from exc
+        return Result(r.ok, r.text, r.data, needs_confirmation=r.question)
+
+    def _app_action(self, a, *, now, actor, cause) -> Result:
+        from .connections import AppError, SignInNeeded
+        conn = self.lp.connections.get(a["app"])
+        if conn is None or not conn["enabled"]:
+            raise CommandError("that app isn't connected any more")
+        try:
+            r = self.lp.connections.helper.run_stored(conn, a["tool"], a.get("arguments") or {}, a["what"],
+                                                      actor=actor, now=now, cause=cause)
+        except SignInNeeded:
+            return self._sign_in(conn)
+        except AppError as exc:
+            raise CommandError(str(exc)) from exc
+        return Result(r.ok, r.text, r.data)
+
+    def _ask_agent(self, a, *, now, actor, cause, source, utterance, confirmed) -> Result:
+        from .policy import is_live
+        agent = self._connected(a["agent"], "agent")
+        r = self.lp.connections.ask(agent, a["request"], fresh=a.get("fresh", False), live=is_live(source),
+                                    source=source, actor=actor, now=now, cause=cause)
+        return Result(r.ok, r.text, r.data)
+
+    def _connect_app(self, a, *, now, actor, cause) -> Result:
+        from .connections import AppError
+        from .connections.catalogue import KnownAgent, find
+        conns = self.lp.connections
+        entry = find(a["name"])
+        if entry is None:
+            return Result(False, f"I don't have {a['name']} in my own list. On the Apps page you can search for it, or "
+                                 "paste its address.", {"link": self._link("Open Apps", "/apps")})
+        try:
+            conn = conns.add(known=entry.id, actor=actor, now=now, cause=cause)
+            if isinstance(entry, KnownAgent):
+                if conns.state(conn)["state"] == "missing":
+                    return Result(False, f"{entry.name} isn't installed on the LifePilot computer yet. The Apps page "
+                                         "says how.", {"link": self._link("Open Apps", f"/apps#{entry.id}")})
+                return Result(True, f"{entry.name} is ready. Try: “{entry.say[0]}”.", {"app": entry.id})
+            if conns.state(conn)["state"] in ("sign_in", "key"):
+                return self._sign_in(conn)
+            state = conns.check(conn["id"])
+        except AppError as exc:
+            raise CommandError(str(exc)) from exc
+        if state["state"] in ("sign_in", "key"):
+            return self._sign_in(conn)
+        if state["state"] == "trouble":
+            return Result(False, f"I added {entry.name}, but it isn't working yet: {state['detail']}.")
+        return Result(True, f"{entry.name} is connected. Try: “{entry.say[0]}”.", {"app": entry.id})
+
+    def _list_apps(self, a, *, now, actor, cause) -> Result:
+        from .connections.catalogue import APPS
+        conns = self.lp.connections
+        words = {"ready": "ready", "trouble": "not working right now", "sign_in": "needs you to sign in",
+                 "key": "needs a key", "off": "turned off"}
+        rows = [r for r in [*conns.apps(), *conns.agents()] if r["state"] != "missing"]
+        have = {r["id"] for r in rows}
+        more = [e.name for e in APPS if e.id not in have]
+        msg = "; ".join(f"{r['name']}: {words[r['state']]}" for r in rows) or "Nothing is connected yet"
+        if more:
+            msg += f". You could also connect {', '.join(more)}, or search for others on the Apps page"
+        return Result(True, msg + ".", {"apps": [{k: r[k] for k in ("id", "kind", "name", "state", "mode")}
+                                                 for r in rows], "link": self._link("Open Apps", "/apps")})
+
+    def _change_app(self, a, *, now, actor, cause) -> Result:
+        from .connections import AppError
+        conns = self.lp.connections
+        try:
+            try:
+                conn = conns.find(a["app"], "app")
+            except AppError:
+                conn = conns.find(a["app"], "agent")
+            conns.change(conn["id"], mode=a.get("mode"), enabled=a.get("enabled"), actor=actor, now=now, cause=cause)
+        except AppError as exc:
+            raise CommandError(str(exc)) from exc
+        said = []
+        if a.get("enabled") is not None:
+            said.append(f"{conn['name']} is {'on' if a['enabled'] else 'off'}")
+        if a.get("mode"):
+            said.append({"auto": f"in {conn['name']} I'll look things up and change your own things, and ask before "
+                                 "sending, sharing or deleting",
+                         "ask": f"I'll ask before any change in {conn['name']}",
+                         "read": f"I'll only look things up in {conn['name']}"}[a["mode"]])
+        text = "; ".join(said) or f"nothing changed for {conn['name']}"
+        return Result(True, f"{text[0].upper()}{text[1:]}.")
+
+    def _disconnect_app(self, a, *, now, actor, cause) -> Result:
+        from .connections import AppError
+        conns = self.lp.connections
+        try:
+            try:
+                conn = conns.find(a["app"], "app")
+            except AppError:
+                conn = conns.find(a["app"], "agent")
+            conns.remove(conn["id"], actor=actor, now=now, cause=cause)
+        except AppError as exc:
+            raise CommandError(str(exc)) from exc
+        return Result(True, f"Disconnected {conn['name']} and forgot its sign-in.")
 
     # ------------------------------------------------------------ the laptop browser
     def _browse(self, fn) -> Result:

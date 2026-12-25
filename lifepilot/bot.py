@@ -106,7 +106,14 @@ async def _converse(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: str, s
             markup = _approval_buttons(m["meta"]["approval"])
         elif m["kind"] == "chat" and m["meta"].get("asked"):
             markup = Kb([[Btn("Yes", callback_data="say:yes"), Btn("No", callback_data="say:no")]])
-        await update.message.reply_text(m["text"], reply_markup=markup)
+        await update.message.reply_text(_with_links(m), reply_markup=markup)
+
+
+def _with_links(m: dict) -> str:
+    """A message with what the chat page would show beside it: exactly what a yes sends, and links to tap."""
+    lines = [m["text"], *(f"{d['label']}: {d['value']}" for d in m["meta"].get("details", [])),
+             *(f"{x['label']}: {x['url']}" for x in m["meta"].get("links", []))]
+    return "\n".join(lines)
 
 
 def _approval_buttons(approval_id: int) -> Kb:
@@ -434,13 +441,13 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await q.edit_message_reply_markup(None)
         res = await lp.conversation.reply(rest[0], door="telegram")
         for m in res["messages"][1:]:
-            await ctx.bot.send_message(chat_id, m["text"])
+            await ctx.bot.send_message(chat_id, _with_links(m))
         return
     if kind == "ap":                        # an approval card
         from .commands import CommandError
         approval_id, answer = int(rest[0]), rest[1]
         try:
-            res = lp.commands.policy.resolve(approval_id, answer, now=now)
+            res = await asyncio.to_thread(lp.commands.policy.resolve, approval_id, answer, now=now)
         except (LookupError, ValueError, CommandError) as exc:
             await q.answer(str(exc)[:190])
             return

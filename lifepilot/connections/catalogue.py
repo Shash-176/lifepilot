@@ -1,0 +1,102 @@
+"""Apps and agents LifePilot knows how to connect, so connecting one is a tap and a sign-in.
+
+Every app here runs its own official MCP server (the open standard for giving assistants tools). Anything
+that isn't listed can still be added: search the public MCP registry on the Apps page, or paste an address.
+Checked in December 2026; a server that moves shows up as "couldn't connect", with the reason.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class App:
+    id: str
+    name: str
+    about: str                      # what it's good for, in a few words: shown to you and to the model
+    say: tuple[str, ...]            # things you can say once it's connected
+    url: str
+    sign_in: str = "oauth"          # oauth: sign in on the app's own page | key: paste a key | none
+    key_help: str = ""              # where to get the key
+    key_url: str = ""
+    note: str = ""                  # anything to know first, such as a cost
+
+
+@dataclass(frozen=True)
+class KnownAgent:
+    """A command-line agent you may already have on the LifePilot computer, used with your own sign-in."""
+    id: str
+    name: str
+    program: str
+    about: str
+    say: tuple[str, ...]
+    install: str
+    note: str = ""
+
+
+APPS: tuple[App, ...] = (
+    App("notion", "Notion", "notes, pages and databases",
+        ("What's on my reading list in Notion?", "Add a page called Trip ideas to Notion"),
+        "https://mcp.notion.com/mcp"),
+    App("todoist", "Todoist", "to-do lists and projects",
+        ("What's due today in Todoist?", "Add milk to my shopping list in Todoist"),
+        "https://ai.todoist.net/mcp"),
+    App("canva", "Canva", "designs, posters and presentations",
+        ("Make a birthday poster in Canva", "Find my resume design in Canva"),
+        "https://mcp.canva.com/mcp"),
+    App("linear", "Linear", "issues and projects for software teams",
+        ("What's assigned to me in Linear?",), "https://mcp.linear.app/mcp"),
+    App("github", "GitHub", "code, issues and pull requests",
+        ("Any open pull requests on my repo?", "Open an issue about the login bug"),
+        "https://api.githubcopilot.com/mcp/", sign_in="key",
+        key_help="Make a fine-grained token with only the repositories and permissions you want it to have.",
+        key_url="https://github.com/settings/personal-access-tokens/new"),
+    App("zapier", "Zapier", "actions in thousands of other apps, such as Google Sheets, Slack and Trello",
+        ("Add a row to my expenses sheet", "Post to my Slack channel"),
+        "https://mcp.zapier.com/api/v1/connect", sign_in="key",
+        key_help="In Zapier MCP, add a server, choose Other, open Settings and generate a token.",
+        key_url="https://mcp.zapier.com/",
+        note="Each action uses two tasks from your Zapier plan."),
+    App("huggingface", "Hugging Face", "AI models, datasets and papers",
+        ("Find recent papers on speech recognition",), "https://huggingface.co/mcp", sign_in="none"),
+    App("deepwiki", "DeepWiki", "questions about any public GitHub project",
+        ("How does the Pipecat project handle interruptions?",), "https://mcp.deepwiki.com/mcp", sign_in="none"),
+)
+
+AGENTS: tuple[KnownAgent, ...] = (
+    KnownAgent("claude", "Claude", "claude", "writing, research, code and files, with Claude Code",
+               ("Ask Claude to write a script that renames my photos by date",),
+               "https://code.claude.com/docs/en/setup", "Uses your own Claude sign-in and its limits."),
+    KnownAgent("codex", "ChatGPT Codex", "codex", "code and files, with OpenAI's Codex",
+               ("Ask Codex to explain the error in my project",),
+               "https://developers.openai.com/codex/cli", "Uses your own ChatGPT sign-in and its limits."),
+    KnownAgent("antigravity", "Antigravity", "agy", "code, files and research, with Google's Antigravity",
+               ("Ask Antigravity to make a small website for my shop",),
+               "https://antigravity.google/docs/cli/", "Uses your own Google sign-in and its limits."),
+)
+
+
+def app(app_id: str) -> App | None:
+    return next((a for a in APPS if a.id == app_id), None)
+
+
+def agent(agent_id: str) -> KnownAgent | None:
+    return next((a for a in AGENTS if a.id == agent_id), None)
+
+
+def find(name: str) -> App | KnownAgent | None:
+    """The app or agent someone means when they say "connect my notion"."""
+    want = _plain(name)
+    if not want:
+        return None
+    everything = [*APPS, *AGENTS]
+    for exact in (True, False):
+        for entry in everything:
+            names = {_plain(entry.name), entry.id}
+            if want in names or (not exact and any(n in want or want in n for n in names if len(n) >= 4)):
+                return entry
+    return None
+
+
+def _plain(name: str) -> str:
+    return "".join(ch for ch in name.lower() if ch.isalnum())

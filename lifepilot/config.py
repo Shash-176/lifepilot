@@ -8,6 +8,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 
+FROM_DOTENV: set[str] = set()      # names read from .env: LifePilot's own, never passed on to other programs
+
+
 def _load_dotenv(path: Path) -> None:
     """Tiny .env loader so we don't need python-dotenv. Existing env wins."""
     if not path.exists():
@@ -17,6 +20,7 @@ def _load_dotenv(path: Path) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
+        FROM_DOTENV.add(key.strip())
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 

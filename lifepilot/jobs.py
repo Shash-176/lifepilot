@@ -8,7 +8,8 @@ made as an output you can open later, and messages you when it's done.
 
 Jobs run one at a time on the server, outside the conversation, so the chat stays responsive.
 Changes that need your yes become approval cards, as with any background work. A job stops after
-`MAX_ROUNDS` model turns or `TIMEOUT_S`, and `cancel_job` stops it between turns.
+`MAX_ROUNDS` model turns or `TIMEOUT_S`, and `cancel_job` stops it between turns. Work handed to another agent
+(connections/desk.py) is a job too, marked with that agent, and runs on its own instead of waiting in this line.
 
 Events: job.created, job.started, job.finished, job.failed, job.cancelled; output.saved for what it
 made. A job still running when the server stopped is marked failed when it starts again.
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import queue
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -42,8 +44,11 @@ lists, links to sources). Then answer with two or three sentences for the messag
 
 
 class Jobs:
+    AUTO_SAVE_CHARS = AUTO_SAVE_CHARS
+
     def __init__(self, lp: "LifePilot"):
         self.lp = lp
+        self.outbox: queue.SimpleQueue["Notice"] = queue.SimpleQueue()   # from other threads, for the server to send
 
     def get(self, jid: int):
         return self.lp.ledger.one("SELECT * FROM jobs WHERE id=?", jid)
@@ -52,9 +57,9 @@ class Jobs:
         return self.lp.ledger.query("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", limit)
 
     def create(self, title: str, instructions: str, *, actor: str = "user", source: str | None = None,
-               now: datetime | None = None, cause: int | None = None) -> int:
-        return self.lp.ledger.record("job.created", actor, {"title": title, "instructions": instructions,
-                                                            "source": source}, ts=now or self.lp.now(), cause=cause)
+               now: datetime | None = None, cause: int | None = None, agent: str | None = None) -> int:
+        what = {"title": title, "instructions": instructions, "source": source} | ({"agent": agent} if agent else {})
+        return self.lp.ledger.record("job.created", actor, what, ts=now or self.lp.now(), cause=cause)
 
     def cancel(self, jid: int, *, actor: str = "user", now: datetime | None = None, cause: int | None = None) -> bool:
         j = self.get(jid)
@@ -65,7 +70,8 @@ class Jobs:
 
     def recover(self, now: datetime | None = None) -> int:
         """Jobs left running by a stopped server are marked failed, so they don't look stuck."""
-        rows = self.lp.ledger.query("SELECT id FROM jobs WHERE status='running'")
+        rows = self.lp.ledger.query("SELECT id FROM jobs WHERE status='running' OR (status='queued' AND agent "
+                                    "IS NOT NULL)")
         for r in rows:
             self.lp.ledger.record("job.failed", "system", {"job": r["id"], "error": "the server restarted while "
                                                            "it was running; ask again to retry"},
@@ -73,7 +79,7 @@ class Jobs:
         return len(rows)
 
     def next_queued(self):
-        return self.lp.ledger.one("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1")
+        return self.lp.ledger.one("SELECT * FROM jobs WHERE status='queued' AND agent IS NULL ORDER BY id LIMIT 1")
 
     def save_output(self, title: str, body: str, *, job: int | None = None, actor: str = "assistant",
                     now: datetime | None = None, cause: int | None = None) -> int:
@@ -98,14 +104,14 @@ class Jobs:
         try:
             answer, meta = await asyncio.wait_for(
                 conv._loop(system, msgs, source=f"job:{jid}", utterance=job["instructions"], now=now,
-                           may_confirm=set(), rounds=MAX_ROUNDS, stop=lambda: self._cancelled(jid)),
+                           may_confirm=set(), rounds=MAX_ROUNDS, stop=lambda: self.cancelled(jid)),
                 timeout=TIMEOUT_S)
         except (ModelError, asyncio.TimeoutError) as exc:
             why = str(exc) if isinstance(exc, ModelError) else f"it took longer than {TIMEOUT_S // 60} minutes"
             self.lp.ledger.record("job.failed", "assistant", {"job": jid, "error": why}, ts=self.lp.now(), cause=jid)
             return self._notify(Notice("job", "banner", f"I couldn't finish “{job['title']}”: {why}.",
                                        "the job you asked for"))
-        if self._cancelled(jid):
+        if self.cancelled(jid):
             return []
         made = self.lp.ledger.query("SELECT id, title FROM outputs WHERE id>? AND job=? ORDER BY id", before, jid)
         if not made and len(answer) >= AUTO_SAVE_CHARS:
@@ -119,7 +125,7 @@ class Jobs:
             text += "\n" + "\n".join(f"📄 Saved: {m['title']} (Outputs on the chat page)" for m in made)
         return self._notify(Notice("job", "chime", text, "the job you asked for"))
 
-    def _cancelled(self, jid: int) -> bool:
+    def cancelled(self, jid: int) -> bool:
         j = self.get(jid)
         return j is not None and j["status"] == "cancelled"
 
@@ -127,6 +133,20 @@ class Jobs:
         notice.id = self.lp.ledger.record("notice.sent", "assistant", {
             k: v for k, v in notice.as_dict().items() if k != "id"}, ts=self.lp.now())
         return [notice]
+
+    def tell(self, text: str, reason: str) -> None:
+        """Send a message from any thread. The server's job loop picks it up and delivers it."""
+        from .scheduler import Notice
+        self.outbox.put(self._notify(Notice("job", "chime", text, reason))[0])
+
+    def told(self) -> list["Notice"]:
+        """Messages other threads left to be delivered."""
+        out = []
+        while True:
+            try:
+                out.append(self.outbox.get_nowait())
+            except queue.Empty:
+                return out
 
     async def work(self) -> list["Notice"]:
         """Run the next queued job, if any."""

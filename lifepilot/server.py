@@ -8,16 +8,19 @@ It runs three things in one event loop, sharing one `LifePilot` and one ledger:
 * the scheduler heartbeat, once a minute (tether, chief, follow-ups, debrief);
 * the Telegram bot, if `TELEGRAM_BOT_TOKEN` is set, as one more door.
 
-Everything runs on the event loop thread on purpose: SQLite and the agents are fast and
-single-user, and one thread means no locking between the API, the bot and the heartbeat.
+Almost everything runs on the event loop thread on purpose: SQLite and the agents are fast and
+single-user. What waits on something else (connected apps, other agents, the web) runs in worker threads, and
+the ledger's lock keeps their writes in one piece.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hmac
 import json
 import logging
+import secrets
 from datetime import datetime
 from typing import Any
 
@@ -27,10 +30,11 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from . import __version__
+from . import __version__, pages
 from .calls import CallManager, CallNotifier, FcmPusher
 from .commands import CommandError
 from .config import Settings
+from .connections import AppError
 from .core import LifePilot, describe
 from .metrics import baseline
 from . import uptime as uptime_mod
@@ -38,6 +42,8 @@ from .scheduler import FanOut, LogNotifier, Notifier, Scheduler
 from .uptime import UptimeLog
 
 log = logging.getLogger(__name__)
+
+SIGN_IN_COOKIE = "lp_signin"      # ties an app's sign-in to the browser that started it
 
 
 class CaptureIn(BaseModel):
@@ -122,6 +128,29 @@ class MemoryIn(BaseModel):
     kind: str = Field(default="other", pattern="^(about_me|preference|person|goal|place|health|work|other)$")
 
 
+class ConnectionIn(BaseModel):
+    """An app or agent to connect: one from the catalogue (`known`), or any other by its address."""
+    known: str | None = Field(default=None, max_length=60)
+    kind: str = Field(default="app", pattern="^(app|agent)$")
+    name: str = Field(default="", max_length=60)
+    url: str = Field(default="", max_length=500)
+    about: str = Field(default="", max_length=200)
+    sign_in: str = Field(default="auto", pattern="^(auto|key|none)$")
+    header: str = Field(default="", pattern="^[A-Za-z0-9-]{0,60}$")
+    source: str = Field(default="address", pattern="^(address|registry)$")
+    key: str = Field(default="", max_length=4000)
+
+
+class ConnectionChange(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    mode: str | None = Field(default=None, pattern="^(auto|ask|read)$")
+    enabled: bool | None = None
+
+
+class KeyIn(BaseModel):
+    key: str = Field(min_length=1, max_length=4000)
+
+
 class CommandIn(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     utterance: str | None = Field(default=None, max_length=4000)  # the words that led to it
@@ -166,7 +195,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         """Background jobs, one at a time, outside the heartbeat so a long job doesn't delay nudges."""
         while not stop.is_set():
             try:
-                notices = await lp.jobs.work()
+                notices = lp.jobs.told() + await lp.jobs.work()
                 for notice in notices:
                     await notifier.deliver(notice)
             except Exception:  # noqa: BLE001
@@ -191,6 +220,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         stop = asyncio.Event()
         lp.routines.ensure_builtins()
         lp.jobs.recover()
+        lp.connections.sync_local()
         task = asyncio.create_task(heartbeat(stop)) if heartbeat_s else None
         jobs_task = asyncio.create_task(job_loop(stop)) if heartbeat_s and jobs_poll_s else None
         watcher = asyncio.create_task(watch_control(stop)) if request_exit else None
@@ -212,6 +242,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
                 t.cancel()
             if extra_shutdown:
                 await extra_shutdown()
+            await asyncio.to_thread(lp.close)
 
     app = FastAPI(title="LifePilot", version=__version__, lifespan=lifespan)
     app.state.lp, app.state.scheduler, app.state.calls = lp, scheduler, calls
@@ -246,11 +277,13 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
 
     @app.post("/v1/commands/{name}", dependencies=[Depends(auth)])
     async def run_command(name: str, body: CommandIn) -> dict:
-        if name not in lp.commands.specs:
+        spec = lp.commands.specs.get(name)
+        if spec is None or spec.hidden:
             raise HTTPException(status_code=404, detail=f"unknown command {name!r}")
+        run = functools.partial(lp.commands.run, name, body.args, actor=body.actor, source=body.source,
+                                utterance=body.utterance)
         try:
-            res = lp.commands.run(name, body.args, actor=body.actor, source=body.source,
-                                  utterance=body.utterance)
+            res = await asyncio.to_thread(run) if spec.slow else run()
         except CommandError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return res.as_dict()
@@ -490,7 +523,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     @app.post("/v1/approvals/{approval_id}", dependencies=[Depends(auth)])
     async def answer_approval(approval_id: int, body: AnswerIn) -> dict:
         try:
-            res = lp.commands.policy.resolve(approval_id, body.answer)
+            res = await asyncio.to_thread(lp.commands.policy.resolve, approval_id, body.answer)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -584,6 +617,148 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         """What runs on a schedule. Create, change and delete them with the *_routine commands."""
         from .routines import Schedule
         return [dict(r) | {"schedule": Schedule.from_row(r).describe()} for r in lp.routines.all()]
+
+    # ------------------------------------------------------------ apps and other agents
+    def conn_error(exc: Exception, status: int = 422) -> HTTPException:
+        text = str(exc)
+        return HTTPException(status_code=status, detail=text[:1].upper() + text[1:])
+
+    @app.get("/v1/connections", dependencies=[Depends(auth)])
+    async def connections() -> dict:
+        """What's connected, and what could be."""
+        from .connections.catalogue import AGENTS, APPS
+
+        def look() -> dict:
+            apps, others = lp.connections.apps(), lp.connections.agents()
+            known = {a.id: a for a in (*APPS, *AGENTS)}
+            have = {a["id"] for a in apps}
+
+            def public(c: dict) -> dict:
+                k = known.get(c["id"])
+                extra = {"say": k.say[0], "note": k.note} if k else {}
+                if isinstance(k, type(APPS[0])):
+                    extra |= {"key_help": k.key_help, "key_url": k.key_url}
+                elif k:
+                    extra["install"] = k.install
+                return {key: c[key] for key in ("id", "kind", "name", "about", "url", "sign_in", "mode", "enabled",
+                                                "source", "state", "detail")} | extra
+            return {"apps": [public(a) for a in apps], "agents": [public(a) for a in others],
+                    "more": [{"id": a.id, "name": a.name, "about": a.about, "say": a.say[0], "sign_in": a.sign_in,
+                              "note": a.note} for a in APPS if a.id not in have]}
+        return await asyncio.to_thread(look)
+
+    @app.post("/v1/connections", dependencies=[Depends(auth)])
+    async def connect(body: ConnectionIn) -> dict:
+        def go() -> dict:
+            conn = lp.connections.add(known=body.known, kind=body.kind, name=body.name, url=body.url, about=body.about,
+                                      sign_in="none" if body.kind == "agent" else body.sign_in, header=body.header,
+                                      source=body.source)
+            if body.key:
+                lp.connections.set_key(conn["id"], body.key)
+            return lp.connections.check(conn["id"])
+        try:
+            return await asyncio.to_thread(go)
+        except AppError as exc:
+            raise conn_error(exc) from exc
+
+    @app.get("/v1/connections/search", dependencies=[Depends(auth)])
+    async def search_connections(q: str) -> list[dict]:
+        """Search the public MCP registry for an app."""
+        from .connections.registry import RegistryError, search
+        if not q.strip():
+            return []
+        try:
+            return await asyncio.to_thread(search, q.strip()[:80])
+        except RegistryError as exc:
+            raise conn_error(exc, 502) from exc
+
+    @app.post("/v1/connections/{conn_id}/check", dependencies=[Depends(auth)])
+    async def check_connection(conn_id: str) -> dict:
+        """Connect now, and list what the app offers with how careful LifePilot is with each."""
+        try:
+            return await asyncio.to_thread(lp.connections.check, conn_id)
+        except AppError as exc:
+            raise conn_error(exc, 404) from exc
+
+    @app.patch("/v1/connections/{conn_id}", dependencies=[Depends(auth)])
+    async def change_connection(conn_id: str, body: ConnectionChange) -> dict:
+        try:
+            conn = lp.connections.change(conn_id, **body.model_dump(exclude_none=True))
+        except AppError as exc:
+            raise conn_error(exc, 404) from exc
+        return {"ok": True, "mode": conn["mode"], "enabled": conn["enabled"]}
+
+    @app.put("/v1/connections/{conn_id}/key", dependencies=[Depends(auth)])
+    async def connection_key(conn_id: str, body: KeyIn) -> dict:
+        """Save an app's key. It stays on this computer, and no request ever returns it."""
+        if lp.connections.get(conn_id) is None:
+            raise HTTPException(status_code=404, detail="That isn't connected")
+
+        def go() -> dict:
+            lp.connections.set_key(conn_id, body.key)
+            return lp.connections.check(conn_id)
+        return await asyncio.to_thread(go)
+
+    @app.delete("/v1/connections/{conn_id}", dependencies=[Depends(auth)])
+    async def disconnect(conn_id: str) -> dict:
+        try:
+            await asyncio.to_thread(lp.connections.remove, conn_id)
+        except AppError as exc:
+            raise conn_error(exc, 404) from exc
+        return {"ok": True}
+
+    @app.post("/v1/connections/{conn_id}/signin", dependencies=[Depends(auth)])
+    async def sign_in_link(conn_id: str) -> dict:
+        """A link to sign in to an app. It works for ten minutes, in any browser that can reach this server."""
+        conn = lp.connections.get(conn_id)
+        if conn is None or conn["kind"] != "app":
+            raise HTTPException(status_code=404, detail="That isn't connected")
+        return {"path": f"/connect/{lp.connections.ticket(conn_id)}"}
+
+    @app.get("/connect/{ticket}", response_class=HTMLResponse, include_in_schema=False)
+    async def connect_page(ticket: str, request: Request) -> HTMLResponse:
+        """Where a sign-in link leads: says what is about to happen, and links to the app's own sign-in page."""
+        conn = lp.connections.ticket_for(ticket)
+        if conn is None:
+            return pages.message("This link has run out", "Sign-in links work for ten minutes. Ask LifePilot for a new "
+                                 "one, or open Apps.", status=410, back="/apps")
+        session = request.cookies.get(SIGN_IN_COOKIE) or secrets.token_urlsafe(24)
+        base = str(request.base_url)
+        try:
+            url = await asyncio.to_thread(lp.connections.begin_sign_in, conn, session=session, base=base)
+        except AppError as exc:
+            return pages.message(f"{conn['name']} can't be connected yet", f"{str(exc)[:1].upper()}{str(exc)[1:]}.",
+                                 status=502, back="/apps")
+        page = pages.sign_in(conn["name"], url)
+        page.set_cookie(SIGN_IN_COOKIE, session, max_age=1800, httponly=True, samesite="lax",
+                        secure=base.startswith("https://"))
+        return page
+
+    @app.get("/oauth/{issuer}/callback", response_class=HTMLResponse, include_in_schema=False)
+    async def sign_in_done(issuer: str, request: Request) -> HTMLResponse:
+        """The app sends the browser back here after you sign in."""
+        session = request.cookies.get(SIGN_IN_COOKIE, "")
+        if not session:
+            return pages.message("Something's missing", "This was started in a different browser. Start again from the "
+                                 "Apps page, in the browser you want to sign in with.", status=400, back="/apps")
+        try:
+            conn = await asyncio.to_thread(lp.connections.finish_sign_in, str(request.url), session=session)
+        except AppError as exc:
+            return pages.message("That didn't work", f"{str(exc)[:1].upper()}{str(exc)[1:]}.", status=400, back="/apps")
+        state = await asyncio.to_thread(lp.connections.check, conn["id"])
+        if state["state"] != "ready":
+            return pages.message(f"{conn['name']} is signed in, but not working yet", f"{state['detail']}.",
+                                 status=502, back="/apps")
+        from .connections.catalogue import app as known_app
+        known = known_app(conn["id"])
+        tip = f" Try: “{known.say[0]}”" if known else ""
+        lp.conversation.post("assistant", f"{conn['name']} is connected.{tip}", source="apps")
+        return pages.message(f"{conn['name']} is connected", f"You can close this page and go back to LifePilot.{tip}",
+                             back="/chat")
+
+    @app.get("/apps", response_class=HTMLResponse, include_in_schema=False)
+    async def apps_page() -> str:
+        return resources.files("lifepilot.static").joinpath("apps.html").read_text(encoding="utf-8")
 
     @app.get("/money", response_class=HTMLResponse, include_in_schema=False)
     async def money_page() -> str:

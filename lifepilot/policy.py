@@ -80,6 +80,8 @@ class Policy:
         """Every command with what happens for you and for the assistant, and whether a rule set it."""
         out = []
         for spec in self.commands.specs.values():
+            if spec.hidden:
+                continue
             row = {"command": spec.name, "description": spec.description, "writes": spec.writes}
             for who in ACTORS:
                 row[who] = self.decide(spec, "user" if who == "you" else "assistant")
@@ -90,7 +92,7 @@ class Policy:
     # ------------------------------------------------------------- rules
     def set_rule(self, command: str, who: str, decision: str, *, said: str | None = None,
                  actor: str = "user", cause: int | None = None, now: datetime | None = None) -> int:
-        if command != "*" and command not in self.commands.specs:
+        if command != "*" and (command not in self.commands.specs or self.commands.specs[command].hidden):
             raise ValueError(f"unknown command {command!r}")
         if who not in ACTORS or decision not in DECISIONS:
             raise ValueError("who is you or assistant; decision is do, ask or never")
@@ -106,7 +108,8 @@ class Policy:
     def request(self, spec: "Spec", args: dict[str, Any], *, actor: str, source: str | None,
                 utterance: str | None, now: datetime) -> int:
         summary = self.commands.describe(spec, args)
-        rec = ("deny: this can't be undone easily" if spec.destructive
+        rec = ("check it first: it reaches other people or deletes something" if spec.hidden
+               else "deny: this can't be undone easily" if spec.destructive
                else "allow: it's an everyday change and easy to undo")
         return self.lp.ledger.record("approval.requested", actor, {
             "command": spec.name, "args": args, "actor": actor, "source": source,
