@@ -90,5 +90,5 @@ pytest
 cd android && ./gradlew testDebugUnitTest
 ```
 
-`python -m exam` puts 45 everyday requests to your real models, each with a made-up person, day and phone, and marks what
+`python -m exam` puts 47 everyday requests to your real models, each with a made-up person, day and phone, and marks what
 came of them. `--aloud` speaks them. `--rehearse` runs it without a model.

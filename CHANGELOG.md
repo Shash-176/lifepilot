@@ -60,7 +60,7 @@ with other AI agents.
 * The QR code now opens the talk page.
 
 **Checked like an assistant**
-* `python -m exam`: 45 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and
+* `python -m exam`: 47 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and
   phone, and is marked on what it changed, not only on what it said. `--rehearse` runs it without a model.
 
 **Fixes**

@@ -30,7 +30,7 @@ from . import a2a, agents, catalogue
 from .helper import Helper
 from .desk import Desk
 from .risk import MODES, NEVER, risk
-from .runtime import AppError, Outcome, Runtime, SignInNeeded, Tool
+from .runtime import AppError, NotAnApp, Outcome, Runtime, SignInNeeded, Tool
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..core import LifePilot
@@ -281,8 +281,10 @@ class Connections:
         self._challenges.pop(conn["id"], None)
         return out
 
-    def check(self, conn_id: str) -> dict[str, Any]:
-        """Connect now and say how it went, with what the app offers and how careful LifePilot is with each."""
+    def check(self, conn_id: str, *, new: bool = False) -> dict[str, Any]:
+        """Connect now and say how it went, with what the app offers and how careful LifePilot is with each.
+
+        `new`: you've just added it. If its address turns out to be no app's, it isn't kept."""
         conn = self.get(conn_id)
         if conn is None:
             raise AppError("that isn't connected")
@@ -290,8 +292,10 @@ class Connections:
         if conn["kind"] == "app" and conn["enabled"]:
             try:
                 tools = self.tools(conn, refresh=True)
-            except AppError:
-                pass                                    # the state says why
+            except AppError as exc:                     # the state says why
+                if new and isinstance(exc, NotAnApp):
+                    self.remove(conn_id)
+                    raise
         conn = self.get(conn_id)
         assert conn is not None
         return conn | self.state(conn) | {"tools": [

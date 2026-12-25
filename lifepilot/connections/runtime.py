@@ -30,6 +30,8 @@ CONNECT_S = 30
 CALL_S = 60
 MAX_TOOLS = 200
 RESULT_CHARS = 8000
+ASKED_BACK = ("{app} wanted to ask the person something itself, which only works inside {app}. If it's clear what's missing, put "
+              "it in the arguments and try again. Otherwise ask, or say that this step has to be done in {app}.")
 
 
 class AppError(RuntimeError):
@@ -39,6 +41,10 @@ class AppError(RuntimeError):
 class SignInNeeded(AppError):
     """You have to sign in (again) before this app can be used. `challenge` is what the app asked for."""
     challenge: Any = None
+
+
+class NotAnApp(AppError):
+    """Something answers at this address, but no app LifePilot could use."""
 
 
 class Unsure(AppError):
@@ -183,14 +189,16 @@ class Runtime:
 
     async def _hold(self, link: _Link, conn: Mapping[str, Any]) -> None:
         try:
-            from mcp import Client
             server, auth = self._target(conn)
-            extra: dict[str, Any] = {"keep_open_on_network_error": True, "auth": auth} if isinstance(server, str) else {}
-            async with Client(server, read_timeout_seconds=CALL_S, **extra) as client:
-                link.client = client
-                if not link.ready.done():
-                    link.ready.set_result(None)
-                await link.closing.wait()
+            if not isinstance(server, str):
+                await self._stay(link, server)
+                return
+            try:
+                await self._stay(link, server, auth=auth, keep_open_on_network_error=True)
+            except Exception as exc:  # noqa: BLE001 - may be an exception group from the SDK's tasks
+                if link.ready.done() or not _turned_away(exc):
+                    raise
+                await self._stay_the_old_way(link, server, auth, exc)
         except asyncio.CancelledError:
             if not link.ready.done():
                 link.ready.cancel()
@@ -204,6 +212,26 @@ class Runtime:
             if self._links.get(link.id) is link:
                 del self._links[link.id]
 
+    async def _stay(self, link: _Link, server: Any, **how: Any) -> None:
+        """Connects, says so, and stays connected until it's told to close."""
+        from mcp import Client
+        async with Client(server, read_timeout_seconds=CALL_S, **how) as client:
+            link.client = client
+            if not link.ready.done():
+                link.ready.set_result(None)
+            await link.closing.wait()
+
+    async def _stay_the_old_way(self, link: _Link, url: str, auth: Any, first: Exception) -> None:
+        """Apps from before 2025 answer at the same kind of address with a stream (SSE). `first` is what the usual way said."""
+        from mcp.client.sse import sse_client
+        try:
+            await self._stay(link, sse_client(url, auth=auth))
+        except Exception as exc:  # noqa: BLE001
+            if link.ready.done() or _status(exc) >= 500:          # it's the right place, but it's down
+                raise
+            raise NotAnApp("there's no app I can use at that address. The app's help pages have the right one, which "
+                           "often ends in /mcp") from first
+
     async def _tools(self, conn: Mapping[str, Any], refresh: bool) -> list[Tool]:
         for attempt in (1, 2):
             link = await self._open(conn)
@@ -214,7 +242,7 @@ class Runtime:
                 cursor = None
                 while len(out) < MAX_TOOLS:
                     page = await link.client.list_tools(cursor=cursor)
-                    out += [_tool(t) for t in page.tools]
+                    out += [_tool(t) for t in page.tools if not (t.execution and t.execution.task_support == "required")]
                     cursor = page.next_cursor
                     if not cursor:
                         break
@@ -237,7 +265,8 @@ class Runtime:
                 return Outcome(_text(res), not res.is_error)
             except Exception as exc:  # noqa: BLE001
                 if isinstance(exc, MCPError) and not _broken(exc) and not _wants_sign_in(exc):
-                    return Outcome(_short(str(exc)), ok=False)         # the app said no: the model may correct itself
+                    said = ASKED_BACK.format(app=conn["name"]) if "elicitation not supported" in str(exc).lower() else str(exc)
+                    return Outcome(_short(said), ok=False)             # the app said no: the model may correct itself
                 self._drop(link)
                 unseen = isinstance(exc, SessionNotFoundError)
                 if _broken(exc) and changes and not unseen:
@@ -304,6 +333,19 @@ def _broken(exc: BaseException) -> bool:
                for e in _leaves(exc)) and not _wants_sign_in(exc)
 
 
+def _turned_away(exc: BaseException) -> bool:
+    """Something answered, but not the way an app does: a wrong address, a web page, or an app from before 2025."""
+    from mcp.shared.exceptions import MCPError
+    return _status(exc) > 0 or any(isinstance(e, MCPError) and str(e).startswith(
+        ("Not Found", "Server returned an error response", "Unexpected content type", "Redirect")) for e in _leaves(exc))
+
+
+def _status(exc: BaseException) -> int:
+    """The web error an app answered with, or 0."""
+    import httpx2
+    return next((e.response.status_code for e in _leaves(exc) if isinstance(e, httpx2.HTTPStatusError)), 0)
+
+
 def _wants_sign_in(exc: BaseException) -> bool:
     from mcp.client.oauth import AuthorizationRequiredError
     return any(isinstance(e, AuthorizationRequiredError) for e in _leaves(exc))
@@ -331,9 +373,8 @@ def explain(exc: BaseException, conn: Mapping[str, Any]) -> AppError:
     e = first(OAuthError)
     if e is not None:
         return AppError(f"signing in to {name} isn't working right now ({e.reason.replace('_', ' ')})")
-    e = first(httpx2.HTTPStatusError)
-    if e is not None:
-        return AppError(f"{name} answered with an error ({e.response.status_code})")
+    if status := _status(exc):
+        return AppError(f"{name} answered with an error ({status})")
     if first(FileNotFoundError, PermissionError, NotADirectoryError):
         return AppError(f"the program for {name} isn't installed on the LifePilot computer")
     if first(httpx2.TransportError, ConnectionError, TimeoutError):

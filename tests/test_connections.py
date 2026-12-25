@@ -363,6 +363,60 @@ def test_a_local_program_that_speaks_the_standard_works_too(lp, tmp_path):
     assert model.seen[1]["messages"][-1]["results"][0][1]["message"] == "namaste"
 
 
+@pytest.fixture
+def at():
+    """Runs a web app on this computer: at(app) gives its address."""
+    import threading
+    import time
+    uvicorn = pytest.importorskip("uvicorn")
+    servers = []
+
+    def go(app):
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error"))
+        threading.Thread(target=server.run, daemon=True).start()
+        servers.append(server)
+        until = time.monotonic() + 10
+        while not server.started and time.monotonic() < until:
+            time.sleep(0.02)
+        return f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+    yield go
+    for server in servers:
+        server.should_exit = server.force_exit = True
+
+
+def test_an_app_from_before_2025_works_too(lp, at):
+    pytest.importorskip("mcp")
+    from mcp.server.mcpserver import MCPServer
+    app = MCPServer("Old")
+
+    @app.tool()
+    def get_word() -> str:
+        """Say a word."""
+        return "namaste"
+    conn = lp.connections.add(name="Old", url=at(app.sse_app()) + "/sse", now=NOW)
+    seen = lp.connections.check(conn["id"], new=True)
+    assert (seen["state"], [t["name"] for t in seen["tools"]]) == ("ready", ["get_word"])
+    assert lp.connections.call(conn, "get_word", {}, changes=False).text == "namaste"
+
+
+def test_an_address_that_isnt_an_apps_is_said_and_not_kept(lp, at):
+    pytest.importorskip("mcp")
+
+    async def site(scope, receive, send):
+        status = 200 if scope.get("path") == "/page" else 503 if scope.get("path") == "/down" else 404
+        if scope["type"] == "http":
+            await send({"type": "http.response.start", "status": status, "headers": [(b"content-type", b"text/html")]})
+            await send({"type": "http.response.body", "body": b"<h1>Hello</h1>"})
+    base = at(site)
+    for path in ("/page", "/nothing-here"):
+        conn = lp.connections.add(name="Shop", url=base + path, now=NOW)
+        with pytest.raises(AppError, match="no app I can use at that address"):
+            lp.connections.check(conn["id"], new=True)
+        assert lp.connections.apps() == []
+    conn = lp.connections.add(name="Shop", url=base + "/down", now=NOW)
+    assert lp.connections.check(conn["id"], new=True)["detail"] == "Shop answered with an error (503)"      # it may be back later
+
+
 def test_no_app_connected_means_the_command_isnt_offered(lp):
     lp.conversation = Conversation(lp, FakeModel())
     assert "use_app" not in {t["name"] for t in lp.commands.schemas()}

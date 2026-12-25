@@ -182,14 +182,14 @@ def _ask_a2a(agent, request, session, timeout, cancelled) -> Answer:
     headers = {"Authorization": f"Bearer {agent['key']}"} if agent.get("key") else {}
     try:
         card = a2a.read_card(agent["url"], headers=headers)
-        r = a2a.ask(card, request, context=session, headers=headers, timeout=timeout, cancelled=cancelled)
+        r = a2a.ask(card, request, session=session, headers=headers, timeout=timeout, cancelled=cancelled)
     except a2a.A2AError as exc:
         raise AgentError(str(exc)) from exc
     if r.state in ("failed", "rejected", "canceled", "auth_required"):
         words = {"failed": "it couldn't finish", "rejected": "it declined", "canceled": "stopped",
                  "auth_required": "it needs a sign-in I can't do from here"}[r.state]
         raise AgentError(f"{words}: {r.text[:200]}" if r.text else words)
-    return Answer(r.text[:ANSWER_CHARS], r.context, asks=r.state == "input_required")
+    return Answer(r.text[:ANSWER_CHARS], r.session, asks=r.state == "input_required")
 
 
 def _last_json(out: str) -> dict[str, Any] | None:

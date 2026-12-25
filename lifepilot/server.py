@@ -772,7 +772,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
                                       source=body.source)
             if body.key:
                 lp.connections.set_key(conn["id"], body.key)
-            return lp.connections.check(conn["id"])
+            return lp.connections.check(conn["id"], new=not body.known)
         try:
             return await asyncio.to_thread(go)
         except AppError as exc:

@@ -98,9 +98,11 @@ class Desk:
                                                        "files": a.files}), note=note)
 
     def _failed(self, jid: int, name: str, why: str) -> Reply:
+        why = why.rstrip(". ")
         self.lp.ledger.record("job.failed", "system", {"job": jid, "error": why}, ts=self.lp.now(), cause=jid)
-        return self._done(jid, Reply(False, f"{name} couldn't do that: {why}."),
-                          note=f"{name} couldn't do what you asked: {why}.")
+        about_it = why.startswith(name)           # "Claude isn't signed in": that says it all
+        return self._done(jid, Reply(False, f"{why}." if about_it else f"{name} couldn't do that: {why}."),
+                          note=f"{why}." if about_it else f"{name} couldn't do what you asked: {why}.")
 
     def _done(self, jid: int, reply: Reply, *, note: str = "", quiet: bool = False) -> Reply:
         """Hand the answer to whoever is waiting, or send it as a message when nobody is any more."""

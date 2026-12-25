@@ -2,10 +2,13 @@
 
 An agent publishes a card at `/.well-known/agent-card.json` that says where it listens. LifePilot reads the card,
 sends the request as a message and, when the agent answers with a task instead of a reply, checks on the task until
-it's finished. Versions 1.0 and 0.3 are both in use, and differ only in names, so both are handled here.
+it's finished. It asks for the task at once, so that work of many minutes doesn't hang on one connection and can be
+stopped. Versions 1.0 and 0.3 are both in use, and differ only in names, so both are handled here.
 """
 from __future__ import annotations
 
+import queue
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -17,6 +20,7 @@ import httpx
 CARD = "/.well-known/agent-card.json"
 OLD_CARD = "/.well-known/agent.json"
 WORKING = {"submitted", "working", "unspecified", "unknown"}
+STOPPED = {"state": "canceled"}
 
 
 class A2AError(RuntimeError):
@@ -36,6 +40,12 @@ class Reply:
     text: str
     state: str          # completed | input_required | failed | rejected | canceled | auth_required
     context: str | None = None
+    task: str | None = None      # the task that waits for your answer
+
+    @property
+    def session(self) -> str | None:
+        """What to pass to `ask` to carry on from here."""
+        return "\n".join(filter(None, (self.context, self.task))) or None
 
 
 def read_card(address: str, *, headers: dict[str, str] | None = None, client: httpx.Client | None = None) -> Card:
@@ -79,11 +89,12 @@ def _same_site(url: str, at: str) -> str:
     return full
 
 
-def ask(card: Card, text: str, *, context: str | None = None, headers: dict[str, str] | None = None,
+def ask(card: Card, text: str, *, session: str | None = None, headers: dict[str, str] | None = None,
         timeout: float = 540, cancelled: Callable[[], bool] = lambda: False, client: httpx.Client | None = None,
         poll_s: float = 2.0) -> Reply:
-    """Send one message and wait for the answer."""
+    """Send one message and wait for the answer. `session` is what an earlier reply said to carry on with."""
     new = not card.version.startswith("0.")
+    context, _, waiting = (session or "").partition("\n")
     head = {**(headers or {}), **({"A2A-Version": "1.0"} if new else {})}
     msg: dict[str, Any] = {"messageId": str(uuid.uuid4())}
     if new:
@@ -92,11 +103,22 @@ def ask(card: Card, text: str, *, context: str | None = None, headers: dict[str,
         msg |= {"kind": "message", "role": "user", "parts": [{"kind": "text", "text": text}]}
     if context:
         msg["contextId"] = context
+    at_once = {"returnImmediately": True} if new else {"blocking": False}
     own = client is None
-    http = client or httpx.Client(timeout=httpx.Timeout(120, connect=15))
+    http = client or httpx.Client(timeout=httpx.Timeout(timeout, connect=15))
     until = time.monotonic() + timeout
+    pause = min(poll_s, 0.4)                      # someone may be waiting for a quick answer
+
+    def send(message: dict[str, Any]) -> dict[str, Any]:
+        return _long_rpc(http, card.url, "SendMessage" if new else "message/send",
+                         {"message": message, "configuration": at_once}, head, cancelled, until)
     try:
-        res = _rpc(http, card.url, "SendMessage" if new else "message/send", {"message": msg}, head)
+        try:
+            res = send(msg | {"taskId": waiting} if waiting else msg)
+        except A2AError:
+            if not waiting:
+                raise
+            res = send(msg)                       # it no longer knows what it had asked: a new task, same conversation
         while True:
             reply, task = _read(res)
             if reply is not None:
@@ -106,11 +128,39 @@ def ask(card: Card, text: str, *, context: str | None = None, headers: dict[str,
                 return Reply("", "canceled", context)
             if time.monotonic() > until:
                 raise A2AError("it took too long to answer")
-            time.sleep(poll_s)
+            time.sleep(pause)
+            pause = min(poll_s, pause * 1.5)
             res = _rpc(http, card.url, "GetTask" if new else "tasks/get", {"id": task}, head)
     finally:
         if own:
             http.close()
+
+
+def _long_rpc(http: httpx.Client, url: str, method: str, params: dict[str, Any], headers: dict[str, str],
+              cancelled: Callable[[], bool], until: float) -> dict[str, Any]:
+    """A request that some agents only answer when they're done. It runs on its own thread, so you can still stop."""
+    box: queue.SimpleQueue[dict[str, Any] | A2AError] = queue.SimpleQueue()
+
+    def go() -> None:
+        try:
+            box.put(_rpc(http, url, method, params, headers))
+        except A2AError as exc:
+            box.put(exc)
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the one who waits has to hear of it
+            box.put(A2AError(f"asking that agent failed ({type(exc).__name__})"))
+    threading.Thread(target=go, name="lifepilot-a2a", daemon=True).start()
+    while True:
+        try:
+            out = box.get(timeout=0.5)
+        except queue.Empty:
+            if cancelled():
+                return {"status": STOPPED}
+            if time.monotonic() > until:
+                raise A2AError("it took too long to answer") from None
+            continue
+        if isinstance(out, A2AError):
+            raise out
+        return out
 
 
 def _rpc(http: httpx.Client, url: str, method: str, params: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
@@ -150,7 +200,8 @@ def _read(res: dict[str, Any]) -> tuple[Reply | None, str]:
     made = "\n\n".join(t for a in task.get("artifacts") or [] if (t := _words(a.get("parts"))))
     said = _words((status.get("message") or {}).get("parts"))
     text = made or said if state == "completed" else said or made
-    return Reply(text, state, task.get("contextId")), str(task.get("id"))
+    tid = str(task.get("id"))
+    return Reply(text, state, task.get("contextId"), tid if state == "input_required" else None), tid
 
 
 def _words(parts: Any) -> str:

@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -159,7 +160,9 @@ class Site:
             return httpx.Response(200, json=self.card) if req.url.path == a2a.CARD else httpx.Response(404)
         body = json.loads(req.content)
         self.asked.append((body["method"], body["params"], req.headers.get("a2a-version")))
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": self.answers.pop(0)})
+        answer = self.answers.pop(0)
+        what = {"error": {"code": -32001, "message": "Task not found"}} if answer is None else {"result": answer}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, **what})
 
 
 def test_the_current_a2a_version():
@@ -174,6 +177,7 @@ def test_the_current_a2a_version():
     assert (card.name, r.text, r.state, r.context) == ("Chef", "Dal, rice, salad", "completed", "c1")
     (m1, p1, v1), (m2, p2, _) = site.asked
     assert (m1, m2, v1, p2) == ("SendMessage", "GetTask", "1.0", {"id": "t1"})
+    assert p1["configuration"] == {"returnImmediately": True}, "or work of many minutes would hang on one connection"
     assert p1["message"]["role"] == "ROLE_USER" and p1["message"]["parts"] == [{"text": "dinner?"}]
 
 
@@ -182,11 +186,35 @@ def test_the_older_a2a_version_and_a_question_back():
                 {"kind": "task", "id": "t", "contextId": "c", "status": {
                     "state": "input-required", "message": {"parts": [{"kind": "text", "text": "How many people?"}]}}})
     http = httpx.Client(transport=httpx.MockTransport(site))
-    r = a2a.ask(a2a.read_card("https://old.example.com", client=http), "dinner?", context="c", client=http)
+    card = a2a.read_card("https://old.example.com", client=http)
+    r = a2a.ask(card, "dinner?", session="c", client=http)
     assert (r.state, r.text) == ("input_required", "How many people?")
     method, params, version = site.asked[0]
     assert method == "message/send" and version is None and params["message"]["contextId"] == "c"
     assert params["message"]["parts"] == [{"kind": "text", "text": "dinner?"}]
+    assert params["configuration"] == {"blocking": False}
+
+    # your answer goes to the task that asked, or starts a new one when that's gone
+    site.answers += [None, {"kind": "message", "contextId": "c", "parts": [{"kind": "text", "text": "Rice for four"}]}]
+    assert a2a.ask(card, "four", session=r.session, client=http).text == "Rice for four"
+    assert [p["message"].get("taskId") for _, p, _ in site.asked[1:]] == ["t", None]
+    assert {p["message"]["contextId"] for _, p, _ in site.asked} == {"c"}
+
+
+def test_an_agent_that_never_answers_can_be_stopped():
+    done = threading.Event()
+
+    def slow(req: httpx.Request) -> httpx.Response:
+        done.wait(20)
+        return httpx.Response(200, json={"result": {}})
+    http, stop = httpx.Client(transport=httpx.MockTransport(slow)), iter([False, True])
+    try:
+        r = a2a.ask(a2a.Card("Slow", "", "https://slow.example.com", "1.0"), "x", client=http, cancelled=lambda: next(stop))
+        assert r.state == "canceled"
+        with pytest.raises(a2a.A2AError, match="too long"):
+            a2a.ask(a2a.Card("Slow", "", "https://slow.example.com", "1.0"), "x", client=http, timeout=0.1)
+    finally:
+        done.set()
 
 
 def test_a_card_cant_send_your_key_to_another_site():
