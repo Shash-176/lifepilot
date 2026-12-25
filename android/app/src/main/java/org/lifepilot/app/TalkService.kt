@@ -35,8 +35,10 @@ import org.webrtc.PeerConnection.PeerConnectionState
  * Runs a talk: a foreground service that holds the microphone, so the talk goes on while you look at another app.
  *
  * A talk you start opens at once, quiets your music and gives it back afterwards. A call from LifePilot is also
- * registered with Android's call system (Core-Telecom), so the phone treats it like any other call. With "Hey Jarvis"
- * turned on, the service stays between talks and listens for that name, on the phone itself.
+ * registered with Android's call system (Core-Telecom), so the phone treats it like any other call.
+ *
+ * Between talks the service stays, so that LifePilot can reach you while the app is closed (Reach.kt). With "Hey Jarvis"
+ * turned on it also listens for that name, on the phone itself.
  *
  * Everything here runs on the main thread, except what waits for the network or the phone.
  */
@@ -61,6 +63,7 @@ class TalkService : Service() {
     private var talk: Talk? = null
     private var line: Wire? = null
     private var wake: WakeWord? = null
+    private var ears = false                       // Android lets this service use the microphone while you're elsewhere
 
     override fun onCreate() {
         super.onCreate()
@@ -78,12 +81,15 @@ class TalkService : Service() {
             ANSWER -> begin(IncomingCall(intent.getStringExtra(ID).orEmpty(), intent.getStringExtra(REASON).orEmpty()), null)
             else -> if (talk == null) rest()
         }
-        return START_NOT_STICKY
+        return if (Settings(this).reach) START_STICKY else START_NOT_STICKY
     }
 
-    private fun foreground(note: Notification, call: Boolean): Boolean {
-        val mic = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        val kinds = if (call && Build.VERSION.SDK_INT >= 30) listOf(mic or ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL, mic) else listOf(mic)
+    private val mic = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+    private val micAndCall = if (Build.VERSION.SDK_INT >= 30) mic or ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL else 0
+    private val inTouch = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+
+    /** Stays in the foreground as the first of these kinds that Android allows. */
+    private fun foreground(note: Notification, vararg kinds: Int): Boolean {
         for (kind in kinds) {
             try {
                 ServiceCompat.startForeground(this, CallNotifications.LIVE_ID, note, kind)
@@ -101,7 +107,7 @@ class TalkService : Service() {
         talk = t
         Line.mine.clear(); Line.theirs.clear()
         Line.change { TalkView(phase = Phase.Connecting, open = true, call = call) }
-        if (!foreground(CallNotifications.talking(this), call != null)) {
+        if (!(if (call != null) foreground(CallNotifications.talking(this), micAndCall, mic) else foreground(CallNotifications.talking(this), mic))) {
             return end("Android didn't let LifePilot use the microphone. Open LifePilot and tap the ring.")
         }
         scope.launch {
@@ -230,14 +236,28 @@ class TalkService : Service() {
     }
 
     // ------------------------------------------------------------ between talks
-    /** Listens for its name when you turned that on, and otherwise goes away. */
+    /** Listens for its name when you turned that on, stays in touch with the laptop, or goes away when it needn't do either. */
     private fun rest() {
-        val mayListen = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (settings.wakeWord && settings.configured && mayListen && foreground(CallNotifications.waiting(this), call = false)) {
-            if (wake == null) wake = listen(this) { scope.launch { called() } }.also { it.start() }
+        val wanted = settings.wakeWord && settings.configured &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        // Android gives the microphone to a service that began in front of you, or that belongs to your assistant app. After
+        // a restart it's neither, and would only hear silence.
+        ears = ears || InFront.now || Assistant.active(this)
+        val listens = wanted && ears && foreground(CallNotifications.waiting(this), mic)
+        if (listens) { if (wake == null) wake = listen(this) { scope.launch { called() } }.also { it.start() } }
+        else { wake?.stop(); wake = null }
+
+        val deaf = wanted && !listens
+        val staysInTouch = settings.reach && settings.configured && !settings.pushed
+        if (listens || staysInTouch && foreground(CallNotifications.inTouch(this), inTouch)) {
+            if (staysInTouch) Reach.hold(this, this) else Reach.letGo(this, this)
+            Alarms.check(this, staysInTouch)
+            if (deaf) CallNotifications.listenAgain(this) else CallNotifications.cancelListenAgain(this)
             return
         }
-        wake?.stop(); wake = null
+        if (deaf) CallNotifications.listenAgain(this)
+        Reach.letGo(this, this)
+        Alarms.check(this, false)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -254,6 +274,7 @@ class TalkService : Service() {
     override fun onDestroy() {
         end()
         wake?.stop(); wake = null
+        Reach.letGo(this, this)
         scope.cancel()
         now = null
         super.onDestroy()
@@ -283,8 +304,8 @@ class TalkService : Service() {
         private fun send(context: Context, intent: Intent) {
             try { context.startService(intent) } catch (_: IllegalStateException) {
                 try { ContextCompat.startForegroundService(context, intent) } catch (e: Exception) {
-                    Log.w(TAG, "Android didn't let the talk start", e)
-                    Line.change { it.copy(trouble = "Android didn't let that start. Open LifePilot and tap the ring.") }
+                    Log.w(TAG, "Android didn't let ${intent.action} start", e)
+                    if (intent.action != REST) Line.change { it.copy(trouble = "Android didn't let that start. Open LifePilot and tap the ring.") }
                 }
             }
         }
@@ -296,12 +317,15 @@ class TalkService : Service() {
 
         /** Answers LifePilot's call. */
         fun answer(context: Context, call: IncomingCall) {
-            CallNotifications.cancelRing(context)
+            Rings.taken(context)
             send(context, of(context, ANSWER).putExtra(ID, call.id).putExtra(REASON, call.reason))
         }
 
-        /** Starts or stops listening for its name, whichever your settings say now. */
-        fun refresh(context: Context) { if (now != null || Settings(context).wakeWord) send(context, of(context, REST)) }
+        /** Stays, listens for its name, or goes: whichever your settings say now. */
+        fun refresh(context: Context) {
+            val stays = Settings(context).run { configured && (wakeWord || reach && !pushed) }
+            if (now != null || stays) send(context, of(context, REST))
+        }
 
         fun end() { now?.end() }
         fun toggleMute() { now?.takeIf { it.talk != null }?.mute() }

@@ -41,26 +41,12 @@ object Logic {
             (p[0] == 100 && p[1] in 64..127)
     }
 
-    /** A follow-up the person agreed to, as the server lists it. */
-    data class Followup(val id: Long, val about: String, val due: Instant)
-
     /** Server times are ISO 8601, with or without an offset; without one they are local time. */
     fun parseTime(text: String, zone: ZoneId = ZoneId.systemDefault()): Instant? = try {
         OffsetDateTime.parse(text).toInstant()
     } catch (_: Exception) {
         try { LocalDateTime.parse(text).atZone(zone).toInstant() } catch (_: Exception) { null }
     }
-
-    /**
-     * The phone's backup alarm rings a little after the server's own call would have,
-     * and only if the server can't be reached then. Alarms already in the past are skipped.
-     */
-    const val BACKUP_GRACE_SECONDS = 120L
-
-    fun backupAlarms(followups: List<Followup>, now: Instant, horizonHours: Long = 48): List<Pair<Followup, Instant>> =
-        followups.map { it to it.due.plusSeconds(BACKUP_GRACE_SECONDS) }
-            .filter { (_, at) -> at.isAfter(now) && at.isBefore(now.plusSeconds(horizonHours * 3600)) }
-            .sortedBy { it.second }
 
     /**
      * One of the server's pages (chat, apps, money) for showing inside the app. What the page needs rides in the

@@ -63,6 +63,16 @@ class MatchTest {
         assertEquals("+919876543210", Match.digits("+91 98765-43210"))
     }
 
+    @Test fun aNameHeardWrongHasAFewNearOnes() {
+        val people = listOf("Mom", "Riya Sharma", "Riya Patel", "Arjun Mehta", "Dr Rao", "Zoya", "Vikram")
+        fun alike(said: String) = Match.alike(said, people) { it }
+        assertEquals(listOf("Riya Sharma", "Riya Patel"), alike("Maria"))
+        assertEquals(listOf("Arjun Mehta"), alike("Arjan"))
+        assertEquals(listOf("Vikram"), alike("Wickrum"))
+        assertEquals(emptyList<String>(), alike("Zubin"))
+        assertEquals(emptyList<String>(), alike("the electrician"))
+    }
+
     @Test fun alarmTimesAndDays() {
         assertEquals(6 to 30, Match.time("06:30"))
         assertEquals(21 to 5, Match.time("21:05"))

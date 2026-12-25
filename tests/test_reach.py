@@ -136,6 +136,14 @@ def test_a_new_phone_starts_from_now(home):
                                                     "stamp": got["stamp"]}
 
 
+def test_a_phone_that_knows_more_than_a_restored_backup_starts_from_now_too(home):
+    home.scheduler.send(Notice("routine", "banner", "from before"), home.now)
+    got = home.ask(after=5000)
+    assert got["notices"] == [] and 0 < got["after"] < 5000
+    home.scheduler.send(Notice("routine", "banner", "⏰ Call Mom"), home.now)
+    assert [n["text"] for n in home.ask(after=got["after"], known=got["stamp"])["notices"]] == ["⏰ Call Mom"]
+
+
 def test_a_reminder_arrives_while_the_question_is_open(home):
     home.do("remind_me", text="Call Mom", at="15:02")
     got = home.ask()
@@ -163,6 +171,14 @@ def test_the_phones_clock_can_run_the_heartbeat(home):
     assert news["notices"] == [] and [(c["reason"], c["text"]) for c in news["calls"]] == [("Leave for the station",) * 2]
 
 
+def test_it_says_which_tasks_are_open_so_that_old_notes_go(home):
+    essay = home.do("add_task", title="Essay", due="17:00").data["task_id"]
+    other = home.do("add_task", title="Report").data["task_id"]
+    assert home.ask()["open"] == [essay, other]
+    home.do("complete_task", task_id=essay)
+    assert home.ask()["open"] == [other]
+
+
 def test_what_happened_long_ago_is_left_to_the_chat(home):
     got = home.ask()
     asyncio.run(home.deliver(home.scheduler.send(Notice("money", "banner", "80% of the food budget is gone"))))
@@ -180,6 +196,7 @@ def test_it_rings_a_phone_that_asks_and_says_so_only_once(home):
     home.later()
     news = home.ask(got["after"], got["stamp"])
     assert [c["reason"] for c in news["calls"]] == ["Take the medicine"] and news["notices"] == []
+    assert news["calls"][0]["keys"] == [got_key(home)]       # so a phone that rang by itself doesn't ring again
     call = news["calls"][0]["id"]
 
     async def picked_up_elsewhere():
@@ -198,6 +215,10 @@ def test_no_call_for_a_phone_that_is_gone(home, monkeypatch):
     home.later(listening=False)
     assert home.lp.ledger.query("SELECT * FROM calls") == []
     assert [n["text"] for n in home.ask(got["after"], got["stamp"])["notices"]] == ["Take the medicine"]
+
+
+def got_key(home):
+    return "routine:{}:2026-12-21T15:01".format(home.lp.ledger.one("SELECT id FROM routines")["id"])
 
 
 def rings(home):

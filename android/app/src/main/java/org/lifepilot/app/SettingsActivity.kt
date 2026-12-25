@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -83,11 +84,11 @@ class SettingsActivity : ComponentActivity() {
     }
 
     /** Android's questions and its own settings come on top of this screen, so look again when it's back. */
-    override fun onResume() { super.onResume(); look(); TalkService.refresh(this) }
+    override fun onResume() { super.onResume(); look(); Quiet.restore(this); TalkService.refresh(this) }
 
     private fun look() {
-        state = state.copy(steps = SetUp.steps(this), wakeWord = prefs.wakeWord, whenLocked = prefs.talkWhenLocked,
-            bank = BankMessages.on(this), server = prefs.serverUrl, tile = Build.VERSION.SDK_INT >= 33)
+        state = state.copy(steps = SetUp.steps(this), reach = prefs.reach, silences = Quiet.allowed(this), wakeWord = prefs.wakeWord,
+            whenLocked = prefs.talkWhenLocked, bank = BankMessages.on(this), server = prefs.serverUrl, tile = Build.VERSION.SDK_INT >= 33)
     }
 
     private fun catchUp() {
@@ -110,6 +111,8 @@ class SettingsActivity : ComponentActivity() {
         override fun widget() {
             if (!SetUp.addWidget(this@SettingsActivity)) state = state.copy(startNote = "Your home screen adds widgets by hand: hold an empty spot, then Widgets, LifePilot.")
         }
+        override fun reach(on: Boolean) { prefs.reach = on; TalkService.refresh(this@SettingsActivity); look() }
+        override fun silences() { startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
         override fun wakeWord(on: Boolean) {
             prefs.wakeWord = on
             if (on && !SetUp.mayListen(this@SettingsActivity)) SetUp.ask(Manifest.permission.RECORD_AUDIO)(this@SettingsActivity)
@@ -130,8 +133,8 @@ class SettingsActivity : ComponentActivity() {
     }
 }
 
-data class SettingsView(val steps: List<SetUp.Step> = emptyList(), val wakeWord: Boolean = false, val whenLocked: Boolean = false,
-                        val tile: Boolean = true, val startNote: String = "", val bank: Boolean = false, val bankNote: String = "",
+data class SettingsView(val steps: List<SetUp.Step> = emptyList(), val reach: Boolean = true, val silences: Boolean = false,
+                        val wakeWord: Boolean = false, val whenLocked: Boolean = false, val tile: Boolean = true, val startNote: String = "", val bank: Boolean = false, val bankNote: String = "",
                         val server: String = "")
 
 interface SettingsActs {
@@ -140,6 +143,8 @@ interface SettingsActs {
     fun appInfo() {}
     fun tile() {}
     fun widget() {}
+    fun reach(on: Boolean) {}
+    fun silences() {}
     fun wakeWord(on: Boolean) {}
     fun whenLocked(on: Boolean) {}
     fun bank(on: Boolean) {}
@@ -156,6 +161,12 @@ fun SettingsScreen(view: SettingsView, acts: SettingsActs) = Surface(Modifier.fi
             Top("Settings", acts::back)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 32.dp)) {
                 Steps(view, acts)
+                Section("Reaching you") {
+                    Choice("Reach me while the app is closed", "Reminders and calls arrive the minute they're due. The phone stays in touch with your " +
+                        "laptop, and knows the next two days by heart in case the laptop sleeps. Android shows a small notification for it.", view.reach) { acts.reach(it) }
+                    Choice("Silence the whole phone when I ask for quiet", "“Don't disturb me until five” then turns on the phone's Do Not Disturb as well, " +
+                        "until that time. Android asks you to allow this on the next screen.", view.silences) { acts.silences() }
+                }
                 Starting(view, acts)
                 Bank(view, acts)
                 Section("Your laptop") {

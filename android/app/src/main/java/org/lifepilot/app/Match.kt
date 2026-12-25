@@ -59,6 +59,16 @@ object Match {
         return scored.filter { it.second == top }.map { it.first }
     }
 
+    /**
+     * The few names nearest to one that isn't there, for it may have been heard wrong: "Maria" for Riya. Only good for
+     * asking "did you mean…?", never for acting on.
+     */
+    fun <T> alike(said: String, all: Iterable<T>, name: (T) -> String): List<T> {
+        fun apart(name: String): Double = words(said).map(::sound).filter { it.length > 2 }.minOfOrNull { s ->
+            words(name).map(::sound).filter { it.length > 2 }.minOfOrNull { distance(s, it).toDouble() / maxOf(s.length, it.length) } ?: 1.0 } ?: 1.0
+        return all.map { it to apart(name(it)) }.filter { it.second <= 0.4 }.sortedBy { it.second }.take(3).map { it.first }
+    }
+
     private fun inOrder(small: List<String>, big: List<String>, same: (String, String) -> Boolean): Boolean {
         var i = 0
         for (w in big) if (i < small.size && same(small[i], w)) i++

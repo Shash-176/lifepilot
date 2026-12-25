@@ -19,17 +19,30 @@ class CallActivity : TalkActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        take(intent)
+        val again = savedInstanceState != null             // the phone was turned, for one: the answer isn't given twice
+        if (again) call = Rings.state.value?.takeIf { !Line.view.value.open } ?: IncomingCall("", "") else take(intent)
         setContent {
             val view by Line.view.collectAsState()
             val ringing = call.id.isNotEmpty() && !view.open
             LifePilotTheme {
-                TalkScreen(if (ringing) TalkView(phase = Phase.Ringing, call = call, trouble = view.trouble) else view, this, "LifePilot",
+                if (ringing && call.own) AlarmScreen(call.reason, call.text, ok = { Rings.taken(this); finish() }, later = { CallActionReceiver.later(this); finish() })
+                else TalkScreen(if (ringing) TalkView(phase = Phase.Ringing, call = call, trouble = view.trouble) else view, this, "LifePilot",
                     emptyList(), emptyList(), bar = false)
             }
         }
-        // Once it's over and rated there's nothing left to see here.
-        lifecycleScope.launch { Line.view.collect { if (call.id.isEmpty() && !it.open && it.rate == null && it.trouble.isEmpty()) finish() } }
+        // It stopped ringing: you took it on the laptop, or nobody did.
+        lifecycleScope.launch {
+            var before: IncomingCall? = null
+            Rings.state.collect { if (it == null && call.id.isNotEmpty() && before?.id == call.id) finish(); before = it }
+        }
+        // Once it's over and rated there's nothing left to see here. After you've answered, the line takes a moment to open.
+        lifecycleScope.launch {
+            var talked = again
+            Line.view.collect {
+                talked = talked || it.open
+                if (talked && call.id.isEmpty() && !it.open && it.rate == null && it.trouble.isEmpty()) finish()
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -39,7 +52,7 @@ class CallActivity : TalkActivity() {
 
     private fun take(intent: Intent) {
         if (Line.view.value.open) return
-        call = IncomingCall(intent.getStringExtra(ID).orEmpty(), intent.getStringExtra(REASON).orEmpty())
+        call = IncomingCall(intent.getStringExtra(ID).orEmpty(), intent.getStringExtra(REASON).orEmpty(), intent.getStringExtra(TEXT).orEmpty())
         Line.clear()
         if (intent.action == ANSWER) ring()
     }
@@ -54,7 +67,7 @@ class CallActivity : TalkActivity() {
     }
 
     override fun decline() {
-        CallNotifications.cancelRing(this)
+        Rings.taken(this)
         val id = call.id
         val api = Api(this)
         lifecycleScope.launch {
@@ -66,11 +79,12 @@ class CallActivity : TalkActivity() {
     companion object {
         const val ID = "id"
         private const val REASON = "reason"
+        private const val TEXT = "text"
         const val SHOW = "org.lifepilot.app.SHOW_CALL"
         const val ANSWER = "org.lifepilot.app.ANSWER"
 
         fun intent(context: Context, call: IncomingCall, action: String): Intent =
             Intent(context, CallActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra(ID, call.id).putExtra(REASON, call.reason)
+                .putExtra(ID, call.id).putExtra(REASON, call.reason).putExtra(TEXT, call.text)
     }
 }

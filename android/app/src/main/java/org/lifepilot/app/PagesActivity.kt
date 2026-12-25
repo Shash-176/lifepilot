@@ -41,6 +41,7 @@ class PagesActivity : ComponentActivity() {
     private var chosen: ValueCallback<Array<Uri>>? = null
     private var loaded by mutableFloatStateOf(0f)             // how far the page is, from 0 to 1
     private var trouble by mutableStateOf<PageTrouble?>(null)
+    private var page = ""
 
     /** A bank statement to import, for example. */
     private val choose = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -101,7 +102,8 @@ class PagesActivity : ComponentActivity() {
         }
         window.decorView.setBackgroundColor(android.graphics.Color.rgb(0x0a, 0x0e, 0x14))
         setContent { LifePilotTheme { PageScreen(web, loaded, trouble) } }
-        if (savedInstanceState == null) load(intent) else web.restoreState(savedInstanceState)
+        page = intent.getStringExtra(PAGE) ?: "/chat"
+        if (savedInstanceState == null) load() else web.restoreState(savedInstanceState)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (trouble == null && web.canGoBack()) return web.goBack()
@@ -112,17 +114,33 @@ class PagesActivity : ComponentActivity() {
         lifecycleScope.launch {      // what you write on the chat page may need something done on the phone
             repeatOnLifecycle(Lifecycle.State.STARTED) { Line.helpWhile(this@PagesActivity) { awaitCancellation() } }
         }
+        lifecycleScope.launch {      // and LifePilot can ring here, too
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                Reach.hold(this@PagesActivity, this@PagesActivity)
+                try { awaitCancellation() } finally { Reach.letGo(this@PagesActivity, this@PagesActivity) }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        load(intent)
+        page = intent.getStringExtra(PAGE) ?: "/chat"
+        load()
     }
 
-    private fun load(intent: Intent) {
+    /** What's in the notifications is on the chat page as well. After a new intent this runs, too. */
+    override fun onResume() {
+        super.onResume()
+        chatting = page == "/chat"
+        if (chatting) Notes.seen(this)
+    }
+
+    override fun onPause() { super.onPause(); chatting = false }
+
+    private fun load() {
         val prefs = Settings(this)
         trouble = null
-        web.loadUrl(Logic.pageUrl(prefs.serverUrl, intent.getStringExtra(PAGE) ?: "/chat", prefs.token, prefs.deviceId, PhoneActions(this).can()))
+        web.loadUrl(Logic.pageUrl(prefs.serverUrl, page, prefs.token, prefs.deviceId, PhoneActions(this).can()))
     }
 
     private fun browse(url: Uri) {
@@ -149,6 +167,9 @@ class PagesActivity : ComponentActivity() {
 
     companion object {
         private const val PAGE = "page"
+        /** The conversation is on the screen right now. */
+        var chatting = false
+            private set
         private val TALKING = setOf("/", "/talk", "/call")
 
         fun intent(context: Context, page: String): Intent = Intent(context, PagesActivity::class.java).putExtra(PAGE, page)

@@ -4,15 +4,21 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
 /** The server said no, in words that can be shown. `code` is its HTTP status. */
 class ApiException(message: String, val code: Int = 0) : IOException(message)
@@ -51,10 +57,6 @@ class Api(private val settings: Settings) {
         return read(req, http)
     }
 
-    fun health(): Boolean = try {
-        client.newCall(Request.Builder().url(settings.serverUrl + "/health").build()).execute().use { it.isSuccessful }
-    } catch (_: IOException) { false }
-
     /** Tells the server this phone exists. Returns whether the server can ring it by push. */
     fun registerDevice(): Boolean {
         val body = JSONObject()
@@ -65,13 +67,28 @@ class Api(private val settings: Settings) {
         return JSONObject(send("POST", "/v1/devices", body)).optBoolean("can_ring")
     }
 
-    fun pendingCalls(): List<IncomingCall> {
-        val arr = JSONArray(send("GET", "/v1/calls/pending"))
-        return (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            IncomingCall(o.getString("id"), o.optString("reason"), "")
+    /** The open question (Reach.kt): answered as soon as the laptop has something, or after `wait` seconds. */
+    suspend fun reach(wait: Int, ringing: String, due: Boolean): JSONObject {
+        if (!settings.configured) throw ApiException("Connect this phone to LifePilot first.")
+        val url = (settings.serverUrl + "/v1/reach").toHttpUrl().newBuilder().addQueryParameter("device", settings.deviceId)
+            .addQueryParameter("stamp", settings.aheadStamp).addQueryParameter("wait", wait.toString())
+            .addQueryParameter("ringing", ringing).addQueryParameter("due", due.toString())
+        settings.reachedUpTo?.let { url.addQueryParameter("after", it.toString()) }
+        val call = client.newBuilder().readTimeout(wait + 30L, TimeUnit.SECONDS).build()
+            .newCall(Request.Builder().url(url.build()).header("Authorization", "Bearer " + settings.token).build())
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = cont.resumeWithException(e)
+                override fun onResponse(call: Call, response: Response) = cont.resumeWith(runCatching {
+                    try { JSONObject(read(response)) } catch (_: JSONException) { throw IOException("not LifePilot's answer") } })
+            })
         }
     }
+
+    /** One of LifePilot's commands, done by you with a tap. Returns what it says. */
+    fun command(name: String, args: JSONObject): String =
+        JSONObject(send("POST", "/v1/commands/$name", JSONObject().put("args", args).put("source", "app"))).getString("message")
 
     /** The greeting, what matters now and how to connect. Also kept for next time. */
     fun home(): Home {
@@ -107,21 +124,11 @@ class Api(private val settings: Settings) {
     fun answer(callId: String, sdp: String, can: List<String>): JSONObject =
         JSONObject(send("POST", "/v1/calls/$callId/webrtc", offer(sdp, can)))
 
-    fun followups(): List<Logic.Followup> {
-        val arr = JSONArray(send("GET", "/v1/followups"))
-        return (0 until arr.length()).mapNotNull { i ->
-            val o = arr.getJSONObject(i)
-            Logic.parseTime(o.getString("due"))?.let { Logic.Followup(o.getLong("id"), o.getString("about"), it) }
-        }
-    }
-
     /** Bank alerts, as {"text", "received"} objects. The server answers new, duplicate, ignored and so on. */
     fun sendBankMessages(messages: JSONArray): List<String> {
         val res = JSONObject(send("POST", "/v1/finance/sms", JSONObject().put("messages", messages))).getJSONArray("results")
         return (0 until res.length()).map { res.getString(it) }
     }
-
-    fun followupStatus(id: Long): String = JSONObject(send("GET", "/v1/followups/$id")).getString("status")
 
     companion object {
         val client: OkHttpClient = OkHttpClient.Builder()
@@ -132,7 +139,9 @@ class Api(private val settings: Settings) {
         /** For answers that take the model a while. */
         private val patient: OkHttpClient by lazy { client.newBuilder().readTimeout(180, TimeUnit.SECONDS).build() }
 
-        private fun read(req: Request, http: OkHttpClient = client): String = http.newCall(req).execute().use { res ->
+        private fun read(req: Request, http: OkHttpClient = client): String = read(http.newCall(req).execute())
+
+        private fun read(answer: Response): String = answer.use { res ->
             val text = res.body.string()
             if (!res.isSuccessful) {
                 val detail = try { JSONObject(text).optString("detail") } catch (_: JSONException) { "" }
@@ -180,5 +189,15 @@ class Api(private val settings: Settings) {
     }
 }
 
-/** LifePilot calling you: which call, and why. */
-data class IncomingCall(val id: String, val reason: String, val text: String = "")
+/**
+ * LifePilot calling you: which call, and why. `own`: this phone rings by itself, for the laptop doesn't answer. `asked`:
+ * you wanted to be called then, so it rings like an alarm you set.
+ */
+data class IncomingCall(val id: String, val reason: String, val text: String = "", val asked: Boolean = false) {
+    val own: Boolean get() = id.startsWith(OWN)
+
+    /** What it's about, in the words it would open with. */
+    val about: String get() = text.ifBlank { reason }
+
+    companion object { const val OWN = "own:" }
+}

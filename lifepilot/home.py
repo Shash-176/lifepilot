@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from .quiet import when
 from .router.when import clock, day_only
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -19,6 +20,9 @@ def glance(lp: "LifePilot", now: datetime) -> list[dict[str, str]]:
     if waiting:
         out.append({"text": f"“{waiting[0]['summary']}” needs your yes" if len(waiting) == 1 else
                     f"{len(waiting)} things need your yes", "page": "/chat"})
+    quiet = lp.quiet.until(now)
+    if quiet:
+        out.append({"text": f"Quiet until {when(quiet, now)}"})
     running = lp.focus.active()
     if running:
         out.append({"text": f"Working on “{running['title']}”: {lp.focus.session_minutes(running, now)} of "
@@ -28,10 +32,10 @@ def glance(lp: "LifePilot", now: datetime) -> list[dict[str, str]]:
     if today:
         first = min(today, key=lambda t: datetime.fromisoformat(t["due"]))
         due = datetime.fromisoformat(first["due"])
-        when = (("is on now" if due < now else f"is at {clock(due)}") if first["fixed"] else "is overdue" if due < now else
-                "is due today" if day_only(due) else f"is due at {clock(due)}")
+        state = (("is on now" if due < now else f"is at {clock(due)}") if first["fixed"] else "is overdue" if due < now else
+                 "is due today" if day_only(due) else f"is due at {clock(due)}")
         more = f", and {len(today) - 1} more today" if len(today) > 1 else ""
-        out.append({"text": f"“{first['title']}” {when}{more}"})
+        out.append({"text": f"“{first['title']}” {state}{more}"})
     return out[:SHOW]
 
 

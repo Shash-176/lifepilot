@@ -22,6 +22,7 @@ from .google_api import Google, brief_lines as google_brief_lines
 from .jobs import Jobs
 from .memory import Memory
 from .phone import Phones
+from .quiet import Quiet
 from .routines import Routines
 from .router import Item, route
 from .router.when import label
@@ -64,6 +65,7 @@ class LifePilot:
         self.commands = Commands(self)
         self.conversation = Conversation(self)   # the model loads on first use
         self.routines = Routines(self)
+        self.quiet = Quiet(self)                 # "don't disturb me until five"
         self.memory = Memory(self)
         self.weather = Weather(self)             # once it knows where you live
         self.jobs = Jobs(self)
@@ -128,7 +130,8 @@ class LifePilot:
 
     # --------------------------------------------------------- proactive
     def check(self, now: datetime | None = None) -> list[Decision]:
-        return self.chief.check(now or self.now())
+        now = now or self.now()
+        return self.chief.check(now, hush=self.quiet.until(now) is not None)
 
     def tick(self, now: datetime | None = None) -> Nudge | None:
         return self.tether.tick(now or self.now())

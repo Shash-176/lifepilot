@@ -27,6 +27,7 @@ class Action:
     params: dict[str, dict] = field(default_factory=dict)
     required: tuple[str, ...] = ()
     asks: bool = False          # reaches another person with no tap of yours: always asks first
+    inside: bool = False        # a part of something else, so the model isn't offered it on its own
     writes: bool = True
     wait_s: float = 15
 
@@ -78,6 +79,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            {"who": {"type": "string", "description": "Who it's from, as the notification shows it"},
             "text": {"type": "string", "description": "The reply, word for word"},
             "app": {"type": "string"}}, ("who", "text"), asks=True),
+    Action("silence", "Silence the whole phone until a time, as part of do_not_disturb.",
+           {"until": {"type": "string", "description": "ISO 8601, or empty to end it"}}, inside=True, wait_s=5),
 )}
 
 

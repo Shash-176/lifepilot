@@ -16,7 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -32,7 +32,6 @@ class MainActivity : TalkActivity() {
     private var left by mutableStateOf(0)                    // things not yet allowed on this phone
     private var connecting by mutableStateOf<String?>(null)  // the address being connected to, or null when it's done
     private var unlocking by mutableStateOf(false)
-    private var rung = ""                                    // the last call this screen rang for
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,7 +45,8 @@ class MainActivity : TalkActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { Line.watchOpen { if (!it) greet() } }
                 launch { withContext(Dispatchers.IO) { keepUp() } }
-                while (true) { delay(RING_CHECK_MS); checkRing() }
+                Reach.hold(this@MainActivity, this@MainActivity)
+                try { awaitCancellation() } finally { Reach.letGo(this@MainActivity, this@MainActivity) }
             }
         }
     }
@@ -75,6 +75,7 @@ class MainActivity : TalkActivity() {
     override fun onResume() {
         super.onResume()
         left = if (settings.setUpLater) 0 else SetUp.steps(this).count { !it.done }
+        TalkService.refresh(this)
         if (unlocking) window.decorView.post { unlock() }
     }
 
@@ -108,14 +109,13 @@ class MainActivity : TalkActivity() {
         } catch (e: Exception) { trouble = e }
     }
 
-    /** Lets the server know this phone, and brings bank alerts and backup alarms up to date. */
+    /** Lets the laptop know this phone, and sends bank alerts that are still waiting. */
     private suspend fun keepUp() {
         if (!settings.configured) return
         try {
             if (BuildConfig.HAS_FIREBASE) settings.pushToken = pushToken() ?: settings.pushToken
-            Api(settings).registerDevice()
+            settings.pushed = Api(settings).registerDevice()
             if (BankMessages.on(this)) BankMessages.flush(this)
-            BackupAlarms.sync(this)
         } catch (_: Exception) { }                            // greet() says when the laptop can't be reached
     }
 
@@ -123,13 +123,6 @@ class MainActivity : TalkActivity() {
         try {
             FirebaseMessaging.getInstance().token.addOnCompleteListener { cont.resume(if (it.isSuccessful) it.result else null) }
         } catch (_: Exception) { cont.resume(null) }
-    }
-
-    /** Rings for a call that's waiting, in case it couldn't be pushed to the phone. */
-    private suspend fun checkRing() {
-        if (!settings.configured || Line.view.value.open) return
-        val waiting = withContext(Dispatchers.IO) { try { Api(settings).pendingCalls().lastOrNull() } catch (_: Exception) { null } } ?: return
-        if (waiting.id != rung) { rung = waiting.id; CallNotifications.ring(this, waiting) }
     }
 
     // ------------------------------------------------------------ the screen
@@ -144,6 +137,8 @@ class MainActivity : TalkActivity() {
                 settings.connectTo(server, token)
                 connecting = null
                 home = null
+                Reach.afresh(this)
+                TalkService.refresh(this)
                 lifecycleScope.launch { greet(); withContext(Dispatchers.IO) { keepUp() } }
             }
             else -> {
@@ -174,7 +169,6 @@ class MainActivity : TalkActivity() {
         private const val TALK = "org.lifepilot.app.TALK"
         private const val SETTINGS = "settings"
         private val TALKS = setOf(TALK, Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)
-        private const val RING_CHECK_MS = 5_000L
 
         /** Opens the app with a talk already starting. */
         fun talk(context: Context): Intent = show(context).setAction(TALK)

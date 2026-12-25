@@ -64,6 +64,7 @@ class TalkServiceTest {
         TalkService.dial = { _, _, _, _, state, message -> Fake(state, message).also { wires += it } }
         TalkService.listen = { _, called -> Ears(called).also { ears += it } }
         laptop.on("POST /v1/talk") { """{"sdp":"its answer","type":"answer"}""" }
+        Settings(app).reach = false                // staying in touch between talks has tests of its own, below
         InFront.onActivityStarted(screen)
         service = Robolectric.buildService(TalkService::class.java).create()
     }
@@ -265,6 +266,40 @@ class TalkServiceTest {
         Settings(app).talkWhenLocked = true
         callByName()
         assertTrue(view.open)
+    }
+
+    private fun notes() = app.getSystemService(NotificationManager::class.java).activeNotifications
+        .map { shadowOf(it.notification).contentTitle.toString() }
+
+    @Test fun itStaysInTouchBetweenTalks() {
+        laptop.on("GET /v1/reach") { """{"now":"2026-12-25T10:00:00Z","after":1,"stamp":"a","notices":[],"calls":[]}""" }
+        Settings(app).reach = true
+        TalkService.refresh(app); deliver()
+        assertEquals("LifePilot can reach you", shadowOf(shadowOf(service.get()).lastForegroundNotification).contentTitle.toString())
+        until("its question") { laptop.asked.any { it.path.startsWith("/v1/reach") } }
+        laptop.asked.removeIf { it.path.startsWith("/v1/reach") }
+        TalkService.talk(app); deliver()
+        TalkService.end()
+        assertFalse("it's still there", shadowOf(service.get()).isStoppedBySelf)
+        assertEquals("LifePilot can reach you", shadowOf(shadowOf(service.get()).lastForegroundNotification).contentTitle.toString())
+
+        Settings(app).reach = false
+        TalkService.refresh(app); deliver()
+        assertTrue("and goes when you don't want that", shadowOf(service.get()).isStoppedBySelf)
+    }
+
+    @Test fun afterARestartItSaysThatItCantHearItsName() {
+        laptop.on("GET /v1/reach") { """{"now":"2026-12-25T10:00:00Z","after":1,"stamp":"a","notices":[],"calls":[]}""" }
+        Settings(app).run { reach = true; wakeWord = true }
+        InFront.onActivityStopped(screen)          // the phone restarted, and nobody has opened the app
+        TalkService.refresh(app); deliver()
+        assertTrue("Android would only give it silence", ears.isEmpty())
+        assertTrue(notes().toString(), "“Hey Jarvis” is off since the restart" in notes() && "LifePilot can reach you" in notes())
+
+        InFront.onActivityStarted(screen)
+        TalkService.refresh(app); deliver()
+        assertTrue(ears.single().listening)
+        assertEquals(listOf("Say “Hey Jarvis”"), notes())
     }
 
     @Test fun anUnansweredTalkCanBeStopped() {

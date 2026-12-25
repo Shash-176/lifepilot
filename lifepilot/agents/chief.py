@@ -147,9 +147,14 @@ class ChiefOfStaff:
             t, minutes = then, self.s.quiet_minutes(then, t)
         return t.replace(second=0, microsecond=0)
 
-    def ahead(self, now: datetime, until: datetime) -> list[tuple[datetime, Decision]]:
+    def latest_start(self, task) -> datetime:
+        """When a deadline can't wait any longer."""
+        return self._awake_before(self._ends(datetime.fromisoformat(task["due"])), self.focus.need(task) + 15)
+
+    def ahead(self, now: datetime, until: datetime, hush: datetime | None = None) -> list[tuple[datetime, Decision]]:
         """Your appointments' reminders, and the rings for deadlines that can't wait, up to a time: when, and what it
-        will say then if nothing changes. For the phone, in case the laptop sleeps."""
+        will say then if nothing changes. For the phone, in case the laptop sleeps. `hush`: you asked for quiet until
+        then."""
         out = []
         for task in self.focus.open_tasks():
             if not task["due"] or task["started"]:
@@ -161,7 +166,7 @@ class ChiefOfStaff:
             elif self.s.shadow_mode:
                 continue
             else:
-                moments = [(NOW, self._awake_before(self._ends(due), self.focus.need(task) + 15))]
+                moments = [(NOW, max(self.latest_start(task), hush or now))]
             known = datetime.fromisoformat(task["touched"]) + YOU_KNOW
             until_later = datetime.fromisoformat(task["snoozed_until"]) if task["snoozed_until"] else known
             told, _ = self._told(task)
@@ -199,8 +204,9 @@ class ChiefOfStaff:
         first = "the evening before" if self.s.in_quiet_hours(hour_before) and due.date() > now.date() else "an hour before"
         return f" I'll remind you {first} and ten minutes before."
 
-    def check(self, now: datetime) -> list[Decision]:
-        """Look at every open task and decide what, if anything, gets to interrupt."""
+    def check(self, now: datetime, *, hush: bool = False) -> list[Decision]:
+        """Look at every open task and decide what, if anything, gets to interrupt. `hush`: you asked for quiet, so only
+        the appointments you made yourself do."""
         quiet = self.s.in_quiet_hours(now.time())
         used = self.interruptions_today(now)
         act = self.activity() if self.activity else None
@@ -213,7 +219,7 @@ class ChiefOfStaff:
             if running and task["id"] == running["id"]:
                 continue  # the tether looks after the task you're on
             d = self.assess(task, now)
-            if d.rung is None or not self._news(task, d, now):
+            if d.rung is None or hush and not d.yours or not self._news(task, d, now):
                 continue
             urgent = d.rung in ("call-style ring", "real call")
             sure = urgent or (d.yours and d.step == NOW)

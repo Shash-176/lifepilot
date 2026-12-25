@@ -13,6 +13,9 @@ to test: give it a time and it says what's due. It runs:
 * routines (routines.py): reminders, calls, briefs and check-ins on your schedule. Check-ins
   need the language model, so they run in `tick`, the async version of `due`.
 
+While you asked for quiet (quiet.py) it brings up nothing of its own. What you set up yourself still comes, without a
+sound, and only a call you asked for rings.
+
 Every delivered notice is written to the ledger as `notice.sent`, so the phone app can
 fetch what it missed and the chief can count interruptions honestly.
 """
@@ -39,7 +42,7 @@ WEATHER_WAIT_S = 2
 
 @dataclass
 class Notice:
-    kind: str                     # tether | chief | followup | debrief | routine | job | distraction | money | missed
+    kind: str                     # tether | chief | followup | debrief | routine | job | distraction | money | missed | quiet
     rung: str                     # silent note | chime | soft chime | banner | voice note | call-style ring
     text: str                     # what you'd hear or read
     reason: str = ""              # the why receipt
@@ -47,6 +50,7 @@ class Notice:
     switch_to: int | None = None  # a waiting deadline task you might switch to
     id: int | None = None         # the notice.sent event
     keys: list[str] = field(default_factory=list)   # which of the phone's own alarms this is (reach.py)
+    hushed: bool = False          # it would have made a sound, but you asked for quiet
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -113,11 +117,18 @@ class Scheduler:
         now = now or self.lp.now()
         out: list[Notice] = []
 
-        n = self.lp.tick(now)
+        if self.lp.quiet.has_ended(now):
+            meanwhile, keys = self.lp.quiet.finish(now)
+            if meanwhile:
+                out.append(Notice("quiet", "silent note" if self.lp.s.in_quiet_hours(now.time()) else "banner",
+                                  f"While you weren't to be disturbed:\n{meanwhile}", "the quiet you asked for is over", keys=keys))
+        hush = self.lp.quiet.until(now) is not None
+
+        n = None if hush else self.lp.tick(now)
         if n:
             out.append(Notice("tether", n.rung, n.message, n.reason, n.task_id, n.waiting_id))
 
-        if self.lp.aw is not None:
+        if self.lp.aw is not None and not hush:
             d = self.lp.distraction.check(now)
             if d:
                 out.append(Notice("distraction", "banner", d[0], d[1], d[2]))
@@ -132,8 +143,8 @@ class Scheduler:
                 out.append(Notice("chief", said[0].rung, "\n".join(d.message for d in said),
                                   "; ".join(d.reason for d in said), said[0].task_id, keys=[d.key for d in said]))
 
-        for f in self.lp.ledger.query("SELECT * FROM followups WHERE status='pending' AND due<=? ORDER BY due",
-                                      now.isoformat(timespec="seconds")):
+        for f in [] if hush else self.lp.ledger.query("SELECT * FROM followups WHERE status='pending' AND due<=? ORDER BY due",
+                                                      now.isoformat(timespec="seconds")):
             self.lp.ledger.record("followup.fired", "chief", {"followup": f["id"]}, ts=now, cause=f["id"])
             out.append(Notice("followup", "voice note", followup_words(f), "you asked me to check back", f["task"],
                               keys=[followup_key(f["id"])]))
@@ -142,14 +153,18 @@ class Scheduler:
             self.lp.ledger.record("debrief.sent", "chief", {"date": now.date().isoformat()}, ts=now)
             out.append(Notice("debrief", "silent note", self.lp.debrief(now), "it's debrief time"))
 
-        out += [Notice("money", rung, text, why) for rung, text, why in self.lp.finance.alerts(now)]
+        out += [Notice("money", rung, text, why) for rung, text, why in ([] if hush else self.lp.finance.alerts(now))]
         out += self._routines(now)
         return self._send(out, now)
 
     def _send(self, notices: list[Notice], now: datetime) -> list[Notice]:
+        hush = self.lp.quiet.until(now) is not None
         for notice in notices:
+            asked_to_call = notice.kind == "routine" and notice.rung == "call-style ring" and notice.keys
+            if hush and notice.rung != "silent note" and not asked_to_call:
+                notice.rung, notice.hushed = "silent note", True
             notice.id = self.lp.ledger.record("notice.sent", "chief", {
-                k: v for k, v in notice.as_dict().items() if k != "id" and (k != "keys" or v)}, ts=now)
+                k: v for k, v in notice.as_dict().items() if k != "id" and (k not in ("keys", "hushed") or v)}, ts=now)
         return notices
 
     def send(self, notice: Notice, now: datetime | None = None) -> Notice:

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from ..agents.money import rupees
 from ..calls import YOU_STARTED
 from ..commands import CommandError
+from ..quiet import when
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..core import LifePilot
@@ -110,6 +111,9 @@ def situation(lp: "LifePilot", now: datetime) -> list[str]:
     if home:
         weather = lp.weather.line(now)
         out.append(f"They live in {home}." + (f" The weather in {weather}" if weather else ""))
+    quiet = lp.quiet.until(now)
+    if quiet:
+        out.append(f"They asked not to be disturbed until {when(quiet, now)}.")
     running = lp.focus.active()
     if running:
         mins = lp.focus.session_minutes(running, now)

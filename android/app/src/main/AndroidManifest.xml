@@ -11,8 +11,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
-    <!-- LifePilot calling you, and reminders that don't depend on it -->
+    <!-- LifePilot calling you and reminding you, also when the laptop sleeps -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
@@ -178,7 +180,11 @@
         <service
             android:name=".TalkService"
             android:exported="false"
-            android:foregroundServiceType="microphone|phoneCall" />
+            android:foregroundServiceType="microphone|phoneCall|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Stays in touch with the person's own LifePilot laptop, so that it can ring and remind them while the app is closed. There is no push service in between." />
+        </service>
 
         <!-- Bank payment alerts. Does nothing until you turn it on in the app. -->
         <receiver
@@ -203,14 +209,19 @@
             android:exported="false" />
 
         <receiver
-            android:name=".BackupAlarms$Receiver"
+            android:name=".Notes$Buttons"
             android:exported="false" />
 
         <receiver
-            android:name=".BackupAlarms$BootReceiver"
+            android:name=".Alarms$Receiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".Alarms$Boot"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
     </application>

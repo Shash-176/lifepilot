@@ -66,13 +66,14 @@ class Spec:
     slow: bool = False                 # can take a while (the web, an app, an agent): a talk carries on meanwhile
     hidden: bool = False               # only run by an approval card; never offered to a model or the API
     own_yes: bool = False              # asks for a yes itself, about one exact step (use_app)
+    here: bool = False                 # does something on the device they're talking through, if it's one that can
     core: bool = True                  # offered in a talk directly; the rest are reached through anything_else
     also: Callable[[], str] | None = None   # more for the description, true right now (which apps are connected)
 
     @property
     def waits(self) -> bool:
         """Whether running it waits on something outside this program, so it must stay off the event loop."""
-        return self.slow or self.needs in ("google", "phone")
+        return self.slow or self.here or self.needs in ("google", "phone")
 
     def schema(self) -> dict[str, Any]:
         """Tool definition in the shape most model APIs accept."""
@@ -180,7 +181,7 @@ class Commands:
         spec = self.specs[name]
         args = {k: v for k, v in args.items() if k != "confirm"}
         more = {"source": source, "utterance": utterance, "confirmed": confirmed} if spec.own_yes else \
-            {"source": source} if spec.needs == "phone" else {}
+            {"source": source} if spec.needs == "phone" or spec.here else {}
         if not spec.writes:
             return spec.fn(args, now=now, actor=actor, cause=None, **more)
         before = self._last_event_id()
@@ -389,6 +390,12 @@ class Commands:
                   "at": {"type": "string", "description": "When: ISO 8601 or words like 'tomorrow 9am', 'at 5pm'"},
                   "call": {"type": "boolean", "description": "Ring their phone instead of a message"}},
                  ["text", "at"], self._remind_me),
+            Spec("do_not_disturb", "Leave them alone until a time, when they ask for quiet: “don't disturb me until 5”, “hold "
+                 "my calls for an hour”. Until then you bring nothing up; what they asked for still comes. Call it again to "
+                 "change the time. With off true it ends: “I'm back”, “what did I miss?”.",
+                 {"until": {"type": "string", "description": "ISO 8601 or words like '5pm'"},
+                  "minutes": {"type": "integer", "minimum": 1, "description": "Instead of until. An hour if they don't say"},
+                  "off": {"type": "boolean"}}, [], self._do_not_disturb, here=True),
             Spec("change_routine", "Change a routine: its time, days, words, name, or pause (enabled false) / resume it.",
                  {"routine_id": {"type": "integer"}, "name": {"type": "string"}, "text": {"type": "string"},
                   "at": {"type": "string"}, "days": {"type": "string"},
@@ -553,7 +560,7 @@ class Commands:
                  {"txn_id": {"type": "integer"}, "same": {"type": "boolean"}},
                  ["txn_id", "same"], self._same_payment, core=False),
             *(Spec(a.name, a.description, dict(a.params), list(a.required), functools.partial(self._on_phone, a.name),
-                   writes=a.writes, destructive=a.asks, needs="phone") for a in PHONE_ACTIONS.values()),
+                   writes=a.writes, destructive=a.asks, needs="phone") for a in PHONE_ACTIONS.values() if not a.inside),
         ]
 
     def _set_rule(self, a, *, now, actor, cause) -> Result:
@@ -1166,6 +1173,40 @@ class Commands:
             raise CommandError(str(exc)) from exc
         how = "I'll call you" if a.get("call") else "I'll remind you"
         return Result(True, f"{how} {self._say(when, now)}: {a['text']}.", {"routine_id": rid})
+
+    def _do_not_disturb(self, a, *, now, actor, cause, source) -> Result:
+        from .quiet import LONGEST, USUAL, when
+        quiet, was = self.lp.quiet, self.lp.quiet.until(now)
+        if a.get("off"):
+            if was is None:
+                return Result(True, "Nothing is being held back right now.")
+            meanwhile, _ = quiet.finish(now, actor=actor, cause=cause)
+            self._silence_phone(source, "")
+            return Result(True, f"While you weren't to be disturbed, this came in:\n{meanwhile}" if meanwhile else
+                          "It's over. Nothing came in meanwhile.")
+        until = self._when(a["until"], now, moment=True, actor=actor) if a.get("until") else \
+            now + (timedelta(minutes=a["minutes"]) if a.get("minutes") else USUAL)
+        until = until.replace(second=0, microsecond=0)
+        if until <= now:
+            raise CommandError("that time has already passed")
+        if until - now > LONGEST:
+            raise CommandError("that's longer than a week. For a break that long, pause the routines instead")
+        beforehand = quiet.beforehand(now, until)
+        quiet.begin(until, now=now, actor=actor, cause=cause)
+        long = "" if a.get("until") or a.get("minutes") else "for an hour, "
+        return Result(True, " ".join(filter(None, (f"Quiet {long}until {when(until, now)}.", beforehand,
+                                                   self._silence_phone(source, until.isoformat(timespec="seconds"))))),
+                      {"until": until.isoformat(timespec="seconds")})
+
+    def _silence_phone(self, source: str | None, until: str) -> str:
+        """Asks the phone they're talking through to silence everything else, too. How that went, in words."""
+        if not self.lp.phones.can(source, "silence"):
+            return ""
+        try:
+            done = self.lp.phones.at(source).do("silence", {"until": until})
+        except PhoneError:
+            return ""
+        return done["message"]
 
     def _routine(self, rid: int):
         r = self.lp.routines.get(rid)

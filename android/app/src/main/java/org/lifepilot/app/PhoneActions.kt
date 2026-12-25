@@ -55,7 +55,7 @@ class PhoneActions(private val context: Context, private val show: (Card) -> Uni
 
     fun can(): List<String> = buildList {
         addAll(listOf("open_app", "open_link", "open_setting", "text_someone", "directions", "play", "media", "phone_status",
-            "read_notifications", "answer_notification"))
+            "read_notifications", "answer_notification", "silence"))
         if (pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) add("phone_call")
         if (Intent(AlarmClock.ACTION_SET_ALARM).resolveActivity(pm) != null) add("set_alarm")
         if (pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)) add("torch")
@@ -76,6 +76,7 @@ class PhoneActions(private val context: Context, private val show: (Card) -> Uni
             "phone_status" -> Answer(true, status())
             "read_notifications" -> readNotifications(args.optString("app"))
             "answer_notification" -> answerNotification(args.getString("who"), args.getString("text"), args.optString("app"))
+            "silence" -> silence(args.optString("until"))
             else -> Answer(false, "This phone can't do that.")
         }
     } catch (_: SecurityException) {
@@ -163,7 +164,10 @@ class PhoneActions(private val context: Context, private val show: (Card) -> Uni
         val people = fits.groupBy { it.id }.values.map { numbers -> numbers.minBy { it.rank } }
             .distinctBy { Match.digits(it.number).takeLast(10) }
         return when (people.size) {
-            0 -> Found.Not(Answer(false, "There's no $who in their contacts. Ask how it's saved, or for the number."))
+            0 -> Found.Not(Answer(false, "There's no $who in their contacts. " +
+                Match.alike(who, contacts()) { it.name }.map { it.name }.distinct().let { near ->
+                    if (near.isEmpty()) "Ask how it's saved, or for the number."
+                    else "Sounding like it: ${near.joinToString(", ")}. Ask if they meant ${if (near.size > 1) "one of them" else near[0]}." }))
             1 -> Found.One(people[0].name, people[0].number)
             else -> {
                 val same = people.distinctBy { Match.plain(it.name) }.size < people.size
@@ -301,6 +305,16 @@ class PhoneActions(private val context: Context, private val show: (Card) -> Uni
             else -> return Answer(false, "This phone can't do that.")
         }
         return Answer(true, "Done.")
+    }
+
+    /** A part of "don't disturb me until five". Its answer goes with what LifePilot says about the rest. */
+    private fun silence(until: String): Answer {
+        Quiet.set(context, Logic.parseTime(until)?.toEpochMilli() ?: 0)
+        return when {
+            until.isEmpty() -> Answer(true, "The phone makes sounds again.")
+            Quiet.allowed(context) -> Answer(true, "The rest of your phone is silent until then, too.")
+            else -> Answer(false, "Other apps can still make a sound. To silence the whole phone with this, allow it once in LifePilot's settings.")
+        }
     }
 
     private fun torch(on: Boolean): Answer {

@@ -106,7 +106,7 @@ class World:
             if not fits and not re.fullmatch(r"[+\d ()-]{3,}", who):
                 close = [c for c in CONTACTS if sounds_like(who, c)]
                 return False, f"There's no {who} in their contacts." + (
-                    f" These sound like it: {', '.join(close)}. Ask if they meant one of them." if close else
+                    f" Sounding like it: {', '.join(close)}. Ask if they meant one of them." if close else
                     " Ask how it's saved, or for the number.")
             if len(fits) > 1:
                 return False, f"Several people fit: {', '.join(fits)}. Ask which one."
@@ -133,7 +133,7 @@ class World:
 
 
 def sounds_like(heard: str, name: str) -> bool:
-    """The rough likeness the Android app looks for when a name was heard wrong (Names.kt)."""
+    """The rough likeness the Android app looks for when a name was heard wrong (Match.kt)."""
     def plain(word: str) -> str:
         for a, b in (("ee", "i"), ("oo", "u"), ("ph", "f"), ("w", "v"), ("z", "s"), ("y", "i"), ("h", "")):
             word = word.replace(a, b)

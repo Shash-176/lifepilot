@@ -132,6 +132,15 @@ class PhoneActionsTest {
         assertNull("nothing is dialled yet", opened())
     }
 
+    @Test fun aNameHeardWrongIsAskedAboutAndNeverActedOn() {
+        allow(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
+        contacts(Triple(1, "Riya Sharma", "98765 43210"), Triple(2, "Rahul", "91234 56789"))
+        val who = act("phone_call", "who" to "Maria")
+        assertFalse(who.ok)
+        assertEquals("There's no Maria in their contacts. Sounding like it: Riya Sharma. Ask if they meant Riya Sharma.", who.message)
+        assertNull(who.after)
+    }
+
     @Test fun whenSeveralPeopleFitItAsks() {
         allow(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
         contacts(Triple(1, "Riya Sharma", "98765 43210"), Triple(2, "Riya Patel", "91234 56789"), Triple(3, "Rahul", "90000 11111"),

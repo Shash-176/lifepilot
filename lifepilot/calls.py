@@ -53,6 +53,7 @@ class CallOffer:
     text: str
     task_id: int | None
     notice_id: int | None
+    asked: bool = False       # they wanted to be called at that time, so the phone rings like an alarm
 
 
 class Pusher(Protocol):
@@ -118,7 +119,7 @@ class CallManager:
         self.lp.ledger.record("call.offered", "chief", {
             "call": call_id, "reason": reason, "text": text, "task": task_id, "notice": notice_id,
             "direction": direction, **({"tries": tries} if tries > 1 else {})}, ts=now or self.lp.now(), cause=notice_id)
-        return CallOffer(call_id, reason, text, task_id, notice_id)
+        return CallOffer(call_id, reason, text, task_id, notice_id, asked=self._asked_for(notice_id))
 
     def get(self, call_id: str):
         return self.lp.ledger.one("SELECT * FROM calls WHERE id=?", call_id)
@@ -179,7 +180,7 @@ class CallManager:
             opening = self.opening(c["id"])
             if self._in_touch(c["offered"]):
                 how = "moot"                                    # you've talked since; the chat has it
-            elif c["tries"] == 1 and self._matters(c) and now - datetime.fromisoformat(c["ended"]) < TOO_LATE:
+            elif c["tries"] == 1 and self._matters(c, now) and now - datetime.fromisoformat(c["ended"]) < TOO_LATE:
                 if self.talks or self.pending(now):
                     continue                                    # busy right now: look again in a minute
                 how = "again"
@@ -197,11 +198,17 @@ class CallManager:
         return self.lp.ledger.one("SELECT 1 FROM events WHERE ts>? AND actor='user' AND type NOT LIKE 'device.%' LIMIT 1",
                                   since) is not None
 
-    def _matters(self, c) -> bool:
-        """Calls you asked for and deadlines that can't wait. The evening call isn't worth ringing twice."""
+    def _matters(self, c, now: datetime) -> bool:
+        """Calls you asked for and deadlines that can't wait. The evening call isn't worth ringing twice, and while you
+        asked for quiet, neither is a deadline."""
         ev = self.lp.ledger.event(c["notice"]) if c["notice"] else None
-        n = ev.payload if ev else {}
-        return n.get("kind") in ("chief", "followup") or n.get("kind") == "routine" and bool(n.get("keys"))
+        return self._asked_for(c["notice"]) or bool(ev) and ev.payload.get("kind") in ("chief", "followup") \
+            and self.lp.quiet.until(now) is None
+
+    def _asked_for(self, notice_id: int | None) -> bool:
+        """“Call me at half past four.”"""
+        ev = self.lp.ledger.event(notice_id) if notice_id else None
+        return bool(ev) and ev.payload.get("kind") == "routine" and bool(ev.payload.get("keys"))
 
     def pending(self, now: datetime | None = None) -> list[dict]:
         """Rings waiting for you. A talk you started is never one of them."""
@@ -289,7 +296,7 @@ class FcmPusher:
         return {"message": {
             "token": token,
             "data": {"type": "call", "call_id": offer.call_id, "reason": offer.reason[:500],
-                     "text": offer.text[:500], "task_id": str(offer.task_id or "")},
+                     "text": offer.text[:500], "task_id": str(offer.task_id or ""), "asked": str(offer.asked).lower()},
             "android": {"priority": "HIGH", "ttl": f"{int(RING_TIMEOUT.total_seconds())}s"},
         }}
 

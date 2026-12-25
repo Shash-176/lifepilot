@@ -88,11 +88,12 @@ def test_only_calling_rungs_ring_and_only_registered_phones(lp, calls):
 
 def test_fcm_message_is_high_priority_data_only():
     p = object.__new__(FcmPusher)
-    calls_offer = type("O", (), {"call_id": "abc", "reason": "deadline at risk", "text": "Switch?", "task_id": 3})
+    calls_offer = type("O", (), {"call_id": "abc", "reason": "deadline at risk", "text": "Switch?", "task_id": 3,
+                                    "asked": False})
     m = p.message("tok", calls_offer)["message"]
     assert m["android"]["priority"] == "HIGH" and "notification" not in m
     assert m["data"] == {"type": "call", "call_id": "abc", "reason": "deadline at risk", "text": "Switch?",
-                         "task_id": "3"}
+                         "task_id": "3", "asked": "false"}
 
 
 # --------------------------------------------------------------- concierge
