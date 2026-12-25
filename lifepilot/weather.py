@@ -7,6 +7,7 @@ Weather data by Open-Meteo.com (CC BY 4.0).
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import time
@@ -62,7 +63,7 @@ class Place:
 
 def _get(url: str, params: dict[str, Any]) -> dict[str, Any]:
     import httpx
-    r = httpx.get(url, params=params, timeout=5)
+    r = httpx.get(url, params=params, timeout=4)
     r.raise_for_status()
     return r.json()
 
@@ -139,6 +140,8 @@ class Weather:
         return got
 
     def _ask(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
+        with contextlib.suppress(Exception):       # often it's only a hiccup, so there's a second try
+            return self.get(url, params)
         try:
             return self.get(url, params)
         except Exception as exc:  # noqa: BLE001 - offline, busy or changed: the answer is the same

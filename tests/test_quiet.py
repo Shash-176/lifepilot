@@ -44,7 +44,8 @@ def test_it_says_beforehand_what_falls_in_that_time(home):
     ("20:00", "5pm", "Quiet until 5 pm.")])
 def test_it_says_when_to_start_whats_due_then(home, due, until, words):
     home.do("add_task", title="Essay", due=due, est_min=40)
-    assert home.do("do_not_disturb", until=until).message == words
+    said = home.do("do_not_disturb", until=until)
+    assert said.message == words and ("next" in said.data) == ("Essay" in words)       # a model is told to pass that on
 
 
 def test_nothing_of_its_own_until_then_and_one_message_after(home):

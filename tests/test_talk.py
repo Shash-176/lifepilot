@@ -498,6 +498,26 @@ def test_what_you_say_meanwhile_is_what_it_answers(talk):
     assert "the line broke" in first and not answer and then == [("And milk.", True)]
 
 
+def test_news_that_got_lost_with_the_line_comes_again(talk):
+    assert talk.tell("The essay is finished.")
+    broken(talk)
+    assert "The essay is finished." in talk.told[1][0] and talk.told[1][1]
+    talk.saying("Your essay's finished.")
+    broken(talk)
+    assert len(talk.told) == 1                                        # it has told them
+
+
+def test_a_voice_model_that_was_not_there_gets_the_talk_so_far(talk):
+    talk.heard("Add milk.")
+    talk._did("Added “Buy milk”.")
+    talk.saying("Added milk.")
+    talk.said()
+    broken(talk, 5)
+    talk.heard("And bread?")
+    assert talk.so_far() == [{"role": "user", "content": "Add milk."}, {"role": "user", "content": "(Done: Added “Buy milk”.)"},
+                             {"role": "assistant", "content": "Added milk."}, {"role": "user", "content": "And bread?"}]
+
+
 def test_a_break_is_no_silence(talk):
     talk.lost()
     after(talk, 60)
@@ -505,6 +525,12 @@ def test_a_break_is_no_silence(talk):
     lines = talk.lines
     talk.lost()
     assert talk.lines == lines                                        # still the same one
+
+
+def test_what_it_says_before_and_after_a_look_reads_well(talk):
+    for part in ("Checking", " your messages.", "You have one from Riya: 3.", "5 stars for the cafe."):
+        talk.saying(part)
+    assert talk.turns[-1].text == "Checking your messages. You have one from Riya: 3.5 stars for the cafe."
 
 
 def test_no_news_for_a_phone_that_is_gone(talk):

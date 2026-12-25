@@ -49,6 +49,7 @@ HERE_S = 3.0              # nothing at all from your microphone for this long: y
 UNSEEN_S = 20.0           # a break can go unnoticed for about this long, and what you said meanwhile is lost
 RESULT_CHARS = 5000       # the most of one answer the voice model gets
 CARD_CHARS = 1500
+SO_FAR = 60               # turns of the talk that a voice model gets which wasn't there
 
 # Commands answer in a sentence; these say what the wait is about, for the ones that take a moment.
 WORKING = {
@@ -134,6 +135,7 @@ class Talk:
         self.opening = ""                          # what has LifePilot speak first, when it's to
         self._break: Break | None = None
         self._kept: list[tuple[str, bool]] = []    # what's meant for the model while it can't hear
+        self._untold: list[str] = []               # news it was given and has said nothing after
         self._here: float | None = None            # when your microphone last sent anything, silence included
         self._words: list[tuple[float, str]] = []  # what you said, with when it arrived
         self._sound = float("-inf")                # when a voice was last heard on the microphone
@@ -165,6 +167,8 @@ class Talk:
             spoke_since = self._sound > gone.at                     # then what you said is the thing to answer
             self._waiting = gone.owes or gone.missed or spoke_since
             self._inject(self._where_we_were(gone), (gone.owes or gone.missed) and not spoke_since)
+            for news in self._untold:                               # it may never have got there
+                self._inject(news, True)
         elif self.opening:
             self._waiting = True
             self._inject(self.opening, True)
@@ -203,6 +207,12 @@ class Talk:
                "They said something that got lost. Say you lost them for a moment and ask them to say it again."
                if gone.missed else "Nothing is open, so just go on listening.")
         return f"(From LifePilot itself: the line broke for a moment and is back. {now} The end of this talk so far:\n{last})"
+
+    def so_far(self) -> list[dict[str, str]]:
+        """The talk as messages, for a voice model that wasn't there."""
+        said = [(t.who, t.text.strip()) for t in self.turns if t.text.strip()]
+        return [{"role": "assistant" if who == "me" else "user", "content": f"(Done: {text})" if who == "did" else text}
+                for who, text in said[-SO_FAR:]]
 
     def _to_model(self, text: str, answer: bool) -> None:
         if self.listening:
@@ -259,13 +269,16 @@ class Talk:
         now = self._moved = self._now()
         last = self.turns[-1] if self.turns else None
         if last and last.who == "me" and last.over is None:
-            last.text, last.last = last.text + text, now
+            # after a pause, for a tool say, the next sentence comes without a space
+            gap = " " if last.text[-1:] in tuple(".!?।…") and text[0].isalpha() and not text[0].islower() else ""
+            last.text, last.last = last.text + gap + text, now
         else:
             if last and last.over is None:
                 last.over = now
                 self._caption(last)
             last = Turn("me", text.lstrip(), now, now)
             self.turns.append(last)
+            self._untold.clear()
             self._waiting = not self._speaking     # its voice is a moment behind its words
         self._caption(last)
         self._show()
@@ -312,7 +325,8 @@ class Talk:
         if self.leaving or not self.listening or self.silent_line():
             return False
         self.trust.told()
-        self._to_model(f"(News for them that just came in. Tell them in a sentence, when it fits: {text[:1500]})", True)
+        self._untold.append(f"(News for them that just came in. Tell them in a sentence, when it fits: {text[:1500]})")
+        self._to_model(self._untold[-1], True)
         return True
 
     def bye(self, why: str, text: str = "") -> None:

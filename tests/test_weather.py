@@ -139,11 +139,25 @@ def test_the_heartbeat_keeps_it_fresh_and_gives_a_dead_network_a_rest(lp, monkey
     assert len(net.asked) == 1
     net.down, clock[0] = True, clock[0] + 31 * 60
     tick(), tick()
-    assert len(net.asked) == 2 and lp.weather.line(NOW)                   # an older copy is better than none
+    assert len(net.asked) == 1 + 2 and lp.weather.line(NOW)               # tried twice. An older copy is better than none
     clock[0] += 4 * 3600
     assert lp.weather.line(NOW) is None                                   # but not one from this morning
     with pytest.raises(CommandError, match="isn't answering"):
         lp.commands.run("weather")
+
+
+def test_a_hiccup_of_the_service_goes_unnoticed(lp):
+    class Hiccup(Net):
+        def __call__(self, url, params):
+            self.down = not self.down                                     # every other time
+            return super().__call__(url, params)
+    lp.weather.get = Hiccup()
+    assert lp.commands.run("live_in", {"place": "Chennai"}).message.startswith("Home is Chennai, Tamil Nadu.\n")
+    lp.weather.get = Net()
+    lp.weather.get.down = True
+    with pytest.raises(CommandError, match="isn't answering right now, so the town isn't saved"):
+        lp.commands.run("live_in", {"place": "Pune"})
+    assert lp.weather.home().name == "Chennai"
 
 
 def test_only_the_place_is_sent(lp):

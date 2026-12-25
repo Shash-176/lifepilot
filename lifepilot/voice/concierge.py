@@ -132,13 +132,13 @@ def build_tools(talk: Talk) -> list[tuple[Any, Callable, bool]]:
     return tools
 
 
-def gemini(models: VoiceModels, **how):
+def gemini(models: VoiceModels, so_far: Callable[[], list[dict[str, str]]] = list, **how):
     """Gemini Live as a pipeline step that gets back in when the line to Google breaks.
 
     Pipecat by itself tries three times within the same instant, and takes the first sound it can't send for the end. This
     one keeps trying for a while, with growing pauses, unless the reason is one that waiting doesn't change. `broke` is that
     reason once it has given up. A model that's at its limit or fails twice in a row makes way for the next one, which gets
-    what's been said so far as text. `resting` is on while all of them are at their limit and it waits for that to pass.
+    what's been said `so_far` as text. `resting` is on while all of them are at their limit and it waits for that to pass.
     """
     from google.genai.types import HttpOptions
     from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService
@@ -153,7 +153,7 @@ def gemini(models: VoiceModels, **how):
             self._down = self._tried = time.monotonic()   # since when there's trouble, and the last attempt
             self._up: float | None = None                 # since when it can hear
             self._began = self._deaf = False
-            self._tries = 0
+            self._tries = self._strikes = 0               # attempts in this break, and this model's failures in a row
             self._before: set[str] = set()                # tools that an earlier line asked for
 
         def hears(self) -> bool:
@@ -197,15 +197,15 @@ def gemini(models: VoiceModels, **how):
             """Whether to try again. Takes its time over the answer, so that the next attempt has a chance."""
             now = time.monotonic()
             if self._up is not None and now - self._up > STEADY_S:
-                self._down, self._tries = now, 0          # a new break, and not more of the last one
+                self._down, self._tries, self._strikes = now, 0, 0        # a new break, and not more of the last one
             self._up, self._tried = None, float("inf")
-            self._tries += 1
+            self._tries, self._strikes = self._tries + 1, self._strikes + 1
             model = str(self._settings.model)
             why = trouble(error, "Gemini", model=model, key="")
             log.warning("the line to %s broke (%s, %d tokens in the last minute): %s", model, why.kind, models.lately(model),
                         str(error)[:300])
             if why.kind in ("limit", "retired") or why.kind not in ("offline", "refused") and (
-                    self._tries > 1 or why.kind == "slow" and self._session is None):
+                    self._strikes > 1 or why.kind == "slow" and self._session is None):
                 models.fails(model, why)
             other = model if models.ready(model) else models.pick()
             fresh = other != model and models.ready(other)       # gets its chance, however long this has taken already
@@ -216,9 +216,11 @@ def gemini(models: VoiceModels, **how):
                 return False
             if other != model:
                 log.info("%s takes over", other)
-                self._settings.model = other
+                self._settings.model, self._strikes = other, 0
             if other != model or self.resting or self._session is None and why.kind not in ("offline", "slow"):
                 self._session_resumption_handle = None    # it isn't this one's talk, or it won't take that up: start from the text
+            if self._context and not self._session_resumption_handle:
+                self._context.set_messages(so_far())      # ours is in order, and has no notes about earlier breaks
             pause = REST_TRY_S if self.resting else 0.1 if fresh or self._tries == 1 else min(4.0, 0.25 * 2 ** (self._tries - 1))
             await asyncio.sleep(pause)
             return True
@@ -378,7 +380,7 @@ async def run_call(connection, lp: "LifePilot", calls: "CallManager", call_id: s
         # background tools to the instructions as it learns of them.
         tools = build_tools(talk)
         llm = gemini(
-            lp.voice_models, api_key=s.google_api_key, tools=[schema for schema, _, _ in tools],
+            lp.voice_models, talk.so_far, api_key=s.google_api_key, tools=[schema for schema, _, _ in tools],
             inference_on_context_initialization=False,
             settings=GeminiLiveLLMService.Settings(
                 model=lp.voice_models.pick(), voice=s.voice_name, system_instruction=system,

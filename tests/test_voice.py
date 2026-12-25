@@ -241,6 +241,9 @@ def test_a_break_in_the_middle_of_a_talk(lp, monkeypatch):
             await live.connected()
             said = await live.until(lambda: next((t for t in live.texts if "the line broke" in t), None))
             assert "You: Added milk." in said and "Them: And what's the time in Tokyo?" in said and "pick it up" in said
+            asked, done, told, open_ = live.texts[:4]                           # and before that, the talk so far
+            assert asked == "Add milk to my list." and done.startswith("(Done: Added") and told == "Added milk."
+            assert open_ == "And what's the time in Tokyo?"
             await live.until(lambda: "Or in Osaka." in live.texts and live.answer_wanted)
             await live.until(lambda: live.audio_s > 0.8)                        # the sound of the second it was away
             assert live.setups == 2 and not live.results                        # it never asked for that tool: no answer to it
@@ -275,6 +278,7 @@ def test_another_voice_model_goes_on_with_the_talk(lp, monkeypatch):
             await live.drops()                                     # only a break: the same one takes the same talk up again
             await live.connected()
             assert live.models == [one, one] and live.handle == "talk-1"
+            await live.until(lambda: any("the line broke" in t for t in live.texts))
             await live.heard("Who built it?")
             await line.sees(type="caption", who="you", text="Who built it?")
 
@@ -284,12 +288,21 @@ def test_another_voice_model_goes_on_with_the_talk(lp, monkeypatch):
             await live.drops(LIMIT)
             await live.connected()
             assert live.models == [one, one, two] and live.handle is None
-            said = await live.until(lambda: next((t for t in live.texts if "the line broke" in t), None))
-            assert "You: It's a mausoleum in Agra." in said and "Them: Who built it?" in said
+            await live.until(lambda: live.answer_wanted)
+            *talk_so_far, note = live.texts                        # what was said, in order, and one note on this break
+            assert talk_so_far == ["Tell me about the Taj Mahal.", "It's a mausoleum in Agra.", "Who built it?"]
+            assert "the line broke" in note and "pick it up" in note and "Them: Who built it?" in note
             await live.say("Shah Jahan did.")
             await line.sees(type="caption", who="me", text="Shah Jahan did.", done=True)
             assert [m["what"] for m in line.got if m.get("state") == "connecting"] == ["Getting the line back"]
             assert not [m for m in line.got if m["type"] == "bye"]
+
+            await live.can_go_on("talk-2")
+            await live.say("He was a Mughal emperor.")
+            await line.sees(type="caption", who="me", text="He was a Mughal emperor.", done=True)
+            await live.drops()                                     # its own first break is only a break, too
+            await live.connected()
+            assert live.models == [one, one, two, two] and live.handle == "talk-2"
 
             async with Line(lp, to=line, device="laptop") as other:      # and the next talk begins with the one that can
                 await other.sees(type="state", state="thinking")

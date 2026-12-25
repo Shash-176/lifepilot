@@ -912,7 +912,7 @@ class Commands:
         try:
             place = self.lp.weather.find(a["place"])
         except WeatherError as exc:
-            raise CommandError(str(exc)) from exc
+            raise CommandError(f"{exc}, so the town isn't saved") from exc
         if not confirmed and place.zone and place.zone != self.lp.s.timezone.key and _talk(source):
             # a name heard wrong usually lands on the other side of the world
             return Result(False, f"The only {a['place']} I found is {place.in_full}, far from here. Is that the one, or did I "
@@ -1339,7 +1339,8 @@ class Commands:
         long = "" if a.get("until") or a.get("minutes") else "for an hour, "
         return Result(True, " ".join(filter(None, (f"Quiet {long}until {when(until, now)}.", beforehand,
                                                    self._silence_phone(source, until.isoformat(timespec="seconds"))))),
-                      {"until": until.isoformat(timespec="seconds")})
+                      {"until": until.isoformat(timespec="seconds")} | (
+                          {"next": "Tell them what falls in that time as well, while they can still change it."} if beforehand else {}))
 
     def _silence_phone(self, source: str | None, until: str) -> str:
         """Asks the phone they're talking through to silence everything else, too. How that went, in words."""
