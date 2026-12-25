@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import urlsplit
 
 from .gate import Gate, WebError, gate as the_gate
-from .web import check_public
+from .web import check_public, readable
 
 if TYPE_CHECKING:  # pragma: no cover
     from .config import Settings
@@ -42,6 +42,7 @@ log = logging.getLogger(__name__)
 
 IDLE_CLOSE_S = 300
 STUCK_S = 75                  # a page that keeps us waiting this long is given up
+SCRIPTS_S = 8                 # how long an empty page's scripts may take to fill it
 TEXT_CHARS = 5000
 MAX_ELEMENTS = 60
 MAX_TABS = 4
@@ -142,6 +143,7 @@ class Browser:
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="lifepilot-browser")
         self._pw = self._browser = self._ctx = None
         self._tabs: dict[str, Tab] = {}
+        self._used = _time.monotonic()
 
     # ------------------------------------------------------------ plumbing
     def _run(self, fn: Callable[[], Any]) -> Any:
@@ -161,6 +163,7 @@ class Browser:
         pool.shutdown(wait=False, cancel_futures=True)
 
     def _start(self):
+        self._used = _time.monotonic()
         if self._browser is not None and self._browser.is_connected():
             return self._ctx
         self._stop()
@@ -234,7 +237,7 @@ class Browser:
         snap = t.page.evaluate(SNAPSHOT_JS, MAX_ELEMENTS)
         text = re.sub(r"\n{3,}", "\n\n", snap["text"] or "").strip()
         snap["text"] = text[:TEXT_CHARS] + (" …(cut)" if len(text) > TEXT_CHARS else "")
-        t.used = _time.monotonic()
+        t.used = self._used = _time.monotonic()
         return snap
 
     def _el(self, t: Tab, n: int):
@@ -248,15 +251,57 @@ class Browser:
         why = self.gate.why(urlsplit(url).hostname or "")
         return BrowserError(why or f"the page didn't open ({type(exc).__name__})")
 
-    # ---------------------------------------------------------------- tools
-    def open(self, url: str, who: str = "") -> dict:
-        """Open an address. `who` is the conversation it's for."""
+    def _public(self, url: str) -> str:
         if not re.match(r"^https?://", url, re.I):
             url = "https://" + url
         try:
-            check_public(url, self.gate.look_up)
+            return check_public(url, self.gate.look_up)
         except WebError as exc:
             raise BrowserError(str(exc)) from exc
+
+    # ---------------------------------------------------------------- tools
+    def read(self, url: str) -> dict:
+        """What one page says (web.readable), for sites that only answer a browser and pages that are empty without their
+        scripts. The page is closed again, and what conversations have open stays as it is."""
+        url = self._public(url)
+
+        def go():
+            page = self._start().new_page()
+            page.on("popup", lambda another: another.close())
+            try:
+                answer = page.goto(url, wait_until="domcontentloaded")
+                if answer is not None and answer.status >= 400:
+                    raise BrowserError(self.gate.why(urlsplit(url).hostname or "") or f"the page answered {answer.status}")
+                return self._settled(page)
+            except BrowserError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - whatever Playwright raises
+                raise self._closed(url, exc) from exc
+            finally:
+                with contextlib.suppress(Exception):
+                    page.close()
+        return self._run(go)
+
+    @staticmethod
+    def _settled(page) -> dict:
+        """What a page says once its scripts have had their say."""
+        got, same, until = None, 0, _time.monotonic() + SCRIPTS_S
+        while got is None or got["thin"] and same < 4 and _time.monotonic() < until:
+            page.wait_for_timeout(400 if got else 800)
+            try:
+                now = readable(page.content(), page.url)
+            except Exception:  # noqa: BLE001 - it's on its way to another page
+                if _time.monotonic() > until:
+                    raise
+                page.wait_for_load_state("domcontentloaded", timeout=15000)
+                continue
+            same = same + 1 if got and got["text"] and got["text"] == now["text"] else 0
+            got = now
+        return got
+
+    def open(self, url: str, who: str = "") -> dict:
+        """Open an address. `who` is the conversation it's for."""
+        url = self._public(url)
 
         def go():
             t = self._tab(who, new=True)
@@ -346,8 +391,7 @@ class Browser:
         self._run(self._stop)
 
     def close_if_idle(self) -> bool:
-        used = [t.used for t in list(self._tabs.values())]
-        if used and _time.monotonic() - max(used) > IDLE_CLOSE_S:
+        if self._browser is not None and _time.monotonic() - self._used > IDLE_CLOSE_S:
             self.close()
             return True
         return False

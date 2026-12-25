@@ -30,12 +30,13 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
-from ..commands import to_read
+from ..commands import about, to_read
 from ..phone import Phone, did as phone_did
 from ..trust import of_thread
 from .brief import ANYTHING_ELSE, RECENT, run_tool
 
 if TYPE_CHECKING:  # pragma: no cover
+    from ..commands import Spec
     from ..core import LifePilot
 
 log = logging.getLogger(__name__)
@@ -63,9 +64,6 @@ TITLES = {"list_tasks": "Open tasks", "plan_today": "Today's plan", "morning_bri
           "calendar_agenda": "Calendar", "check_inbox": "Inbox", "read_email": "Mail", "list_routines": "Routines",
           "list_jobs": "Jobs", "search_history": "From before", "list_apps": "Apps", "checkup": "What works", ANYTHING_ELSE: "Here it is",
           "read_notifications": "Notifications"}
-# Free wording that may differ between the question and the yes. What was asked about is what runs.
-_WORDING = frozenset("said reason title text request description label name what".split())
-
 _NO = frozenset("""no nope nah not don't dont stop wait cancel never nahi nahin nahii nai mat ruko ruk rehne rahne
     chhodo chodo नहीं नही मत रुको रुक रहने छोड़ो छोड़""".split())
 _NO_PHRASES = ("hold on", "hang on", "leave it", "forget it")
@@ -125,7 +123,7 @@ class Talk:
         """`send` puts a message on the screen and `inject` puts words in front of the voice model, to answer or just
         to know. Both have to be safe to call from any thread."""
         self.lp, self.call_id, self.source = lp, call_id, f"call:{call_id}"
-        self._send, self._inject, self._now = send, inject, clock
+        self._send, self._inject, self._clock, self._last = send, inject, clock, float("-inf")
         self.phone = Phone(can, send)
         self.trust = of_thread(lp, limit=RECENT)   # what it has heard from you, and read from others
         self.turns: list[Turn] = []
@@ -140,7 +138,7 @@ class Talk:
         self._sound = float("-inf")                # when a voice was last heard on the microphone
         self._speaking = self._waiting = False
         self._busy: dict[object, str] = {}
-        self._moved = clock()
+        self._moved = self._now()
         self._shown: tuple[str, str] | None = None
         self._asks: dict[str, Ask] = {}
         self._recent: dict[str, tuple[float, asyncio.Future]] = {}
@@ -150,6 +148,12 @@ class Talk:
         self.why = ""                              # how it ended: done | quiet | trouble | moved | hung up
         self._errand: list[dict[str, Any]] = []    # the thread of anything_else, so a follow-up makes sense
         self._errand_asks: list[dict[str, Any]] = []        # the steps its last errand asked a yes for
+
+    def _now(self) -> float:
+        """The time, and never the same twice. What came after what decides whether a yes was one, and Windows' clock
+        only moves every 16 ms."""
+        self._last = max(self._clock(), self._last + 1e-6)
+        return self._last
 
     # ------------------------------------------------------------- what's said
     def ready(self) -> None:
@@ -274,9 +278,10 @@ class Talk:
 
     def quiet_for(self) -> float:
         """Seconds since anyone said anything. Zero while it's speaking or working on something."""
+        now = self._now()
         if self._busy or self._speaking or self._break is not None:
-            self._moved = self._now()
-        quiet = self._now() - self._moved
+            self._moved = now
+        quiet = now - self._moved
         if self._waiting and quiet > THINK_S:
             self._waiting = False
             self._show()
@@ -381,12 +386,13 @@ class Talk:
             if why_not:
                 return {"ok": False, "message": why_not}
             args = dict(ask.args)
+        words = await self._saying_so(spec, args) if spec is not None and ask is None else self._utterance()
         with self._working(self._what(name, args)):
             if name == ANYTHING_ELSE:
                 result = await self._anything_else(args, yes=ask is not None)
             else:
                 run = lambda: run_tool(self.lp, name, args | ({"confirm": True} if ask else {}),  # noqa: E731
-                                       call_id=self.call_id, utterance=self._utterance(), trust=self.trust)
+                                       call_id=self.call_id, utterance=words, trust=self.trust)
                 if spec is not None and (spec.slow or spec.needs):
                     result = await asyncio.to_thread(run)
                 else:
@@ -435,8 +441,23 @@ class Talk:
         return WORKING.get(name, "")
 
     def _utterance(self) -> str | None:
-        last = next((t for t in reversed(self.turns) if t.who == "you"), None)
-        return last.text if last else None
+        """What they said last, or nothing while the text of it is still to come."""
+        for turn in reversed(self.turns):
+            if turn.who == "you":
+                return turn.text
+            if turn.who == "me" and turn.over is not None and self._sound > turn.over:
+                return None
+        return None
+
+    async def _saying_so(self, spec: "Spec", args: dict[str, Any]) -> str | None:
+        """What they said last. When that may be the yes to this step already ("I finished the essay"), it gets a moment to
+        arrive: the model hears it before there's any text."""
+        policy, until = self.lp.commands.policy, self._now() + HEAR_WAIT_S
+        while True:
+            words = self._utterance()
+            if not policy.may_say_so(spec) or policy.said_so(spec, args, words) or self._now() >= until:
+                return words
+            await asyncio.sleep(0.1)
 
     async def _anything_else(self, args: dict[str, Any], *, yes: bool) -> dict[str, Any]:
         """A request the voice model has no tool for goes to the chat's model, which has them all."""
@@ -465,8 +486,6 @@ class Talk:
     # ------------------------------------------------------------- asking first
     def _asked(self, name: str, args: dict[str, Any]) -> Ask | None:
         """The open question this yes belongs to: the same command about the same thing."""
-        def about(a: dict[str, Any]) -> dict[str, Any]:
-            return {k: str(v).strip().lower() for k, v in a.items() if k != "confirm" and k not in _WORDING}
         mine = [a for a in self._asks.values() if a.name == name and about(a.args) == about(args)]
         return next((a for a in mine if a.args == args), mine[-1] if mine else None)
 

@@ -43,6 +43,13 @@ def test_the_assistant_remembers_from_the_chat_and_uses_it_next_time(lp):
     assert f"- [{m['id']}] (preference) Is vegetarian" in model.seen[-1]
 
 
+def test_a_town_belongs_with_the_weather(lp):
+    """Kept as a memory only, it would be known, and the weather would still ask where they live."""
+    run = lambda text: lp.commands.run("remember", {"text": text}, actor="assistant", source="chat:web").data  # noqa: E731
+    assert "live_in" in run("Lives in Pune")["next"] and "live_in" in run("Has moved to Goa")["next"]
+    assert "next" not in run("Likes living on filter coffee")
+
+
 def test_saying_it_twice_keeps_one_memory_and_edits_and_forgets_work(lp):
     r1 = lp.commands.run("remember", {"text": "Ravi is their roommate", "kind": "person"}, now=NOW)
     r2 = lp.commands.run("remember", {"text": "ravi is their  roommate."}, now=NOW)

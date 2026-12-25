@@ -68,6 +68,7 @@ class TalkService : Service() {
     private var line: Wire? = null
     private var wake: WakeWord? = null
     private var ears = false                       // Android lets this service use the microphone while you're elsewhere
+    private var second = false                     // it was started in place of one that Android refused the microphone
 
     override fun onCreate() {
         super.onCreate()
@@ -80,6 +81,7 @@ class TalkService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        second = intent?.getBooleanExtra(SECOND, false) == true
         when (intent?.action) {
             TALK -> begin(null, intent.getStringExtra(SAY))
             ANSWER -> begin(IncomingCall(intent.getStringExtra(ID).orEmpty(), intent.getStringExtra(REASON).orEmpty()), null)
@@ -103,6 +105,20 @@ class TalkService : Service() {
         return false
     }
 
+    /**
+     * Android 15 and newer never gives the microphone to a service that began when the phone started, however long ago that
+     * was. This one does begin then, to stay in touch with the laptop. So it makes way for a new one, which gets it.
+     * False when this is the new one already, and it was refused as well.
+     */
+    private fun makeWay(intent: Intent): Boolean {
+        if (second) return false
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        if (!send(this, intent.putExtra(SECOND, true))) return false
+        talk = null                                // it's the new one's
+        return true
+    }
+
     // ------------------------------------------------------------ a talk
     private fun begin(call: IncomingCall?, say: String?, byName: Boolean = false) {
         if (talk != null) { say?.let { send(JSONObject().put("type", "text").put("text", it)) }; return }
@@ -112,6 +128,7 @@ class TalkService : Service() {
         Line.mine.clear(); Line.theirs.clear()
         Line.change { TalkView(phase = Phase.Connecting, open = true, call = call) }
         if (!(if (call != null) foreground(CallNotifications.talking(this), micAndCall, mic) else foreground(CallNotifications.talking(this), mic))) {
+            if (makeWay(if (call != null) answering(this, call) else talking(this, say))) return
             return end("Android didn't let LifePilot use the microphone. Open LifePilot and tap the ring.")
         }
         scope.launch {
@@ -269,8 +286,6 @@ class TalkService : Service() {
     }
 
     // ------------------------------------------------------------ between talks
-
-    // ------------------------------------------------------------ between talks
     /** Listens for its name when you turned that on, stays in touch with the laptop, or goes away when it needn't do either. */
     private fun rest() {
         val wanted = settings.wakeWord && settings.configured &&
@@ -279,6 +294,7 @@ class TalkService : Service() {
         // a restart it's neither, and would only hear silence.
         ears = ears || InFront.now || Assistant.active(this)
         val listens = wanted && ears && foreground(CallNotifications.waiting(this), mic)
+        if (wanted && ears && !listens && makeWay(of(this, REST))) return
         if (listens) { if (wake == null) wake = listen(this) { scope.launch { called() } }.also { it.start() } }
         else { wake?.stop(); wake = null }
 
@@ -323,6 +339,7 @@ class TalkService : Service() {
         private const val SAY = "say"
         private const val ID = "id"
         private const val REASON = "reason"
+        private const val SECOND = "second"
         private const val DROPPED = "The line dropped. Tap to pick it up again."
         private const val BACK = "Getting the line back"
         private const val LOST_MS = 5_000L          // how long a dropped line may take to come back by itself,
@@ -339,24 +356,28 @@ class TalkService : Service() {
         internal var dial: (Context, List<String>, Voice, Voice, (PeerConnectionState) -> Unit, (JSONObject) -> Unit) -> Wire = ::WebRtcCall
         internal var listen: (Context, () -> Unit) -> WakeWord = ::WakeWord
 
-        private fun send(context: Context, intent: Intent) {
+        private fun send(context: Context, intent: Intent): Boolean {
             try { context.startService(intent) } catch (_: IllegalStateException) {
                 try { ContextCompat.startForegroundService(context, intent) } catch (e: Exception) {
                     Log.w(TAG, "Android didn't let ${intent.action} start", e)
                     if (intent.action != REST) Line.change { it.copy(trouble = "Android didn't let that start. Open LifePilot and tap the ring.") }
+                    return false
                 }
             }
+            return true
         }
 
         private fun of(context: Context, action: String) = Intent(context, TalkService::class.java).setAction(action)
+        private fun talking(context: Context, say: String?) = of(context, TALK).putExtra(SAY, say)
+        private fun answering(context: Context, call: IncomingCall) = of(context, ANSWER).putExtra(ID, call.id).putExtra(REASON, call.reason)
 
         /** Starts a talk, or says something in the one that's open. The microphone has to be allowed already. */
-        fun talk(context: Context, say: String? = null) = send(context, of(context, TALK).putExtra(SAY, say))
+        fun talk(context: Context, say: String? = null) { send(context, talking(context, say)) }
 
         /** Answers LifePilot's call. */
         fun answer(context: Context, call: IncomingCall) {
             Rings.taken(context)
-            send(context, of(context, ANSWER).putExtra(ID, call.id).putExtra(REASON, call.reason))
+            send(context, answering(context, call))
         }
 
         /** Stays, listens for its name, or goes: whichever your settings say now. */

@@ -26,12 +26,13 @@ If you can't talk, choose **Type instead**. It's the same conversation, on the s
 
 ## What needs your yes
 
-LifePilot asks out loud before it sends anything to other people, deletes something, marks work as done or changes a
-rule. It says exactly what will happen, and you answer by voice or by tapping. Your yes covers that one step as it was
-described. A message, a web page or another agent can't say yes for you.
+LifePilot asks out loud before it sends anything to other people, deletes something, or marks work as done when you
+haven't said so. It says exactly what will happen, and you answer by voice or by tapping. Your yes covers that one step
+as it was described. A message, a web page or another agent can't say yes for you.
 
-"From now on you can mark things done without asking" changes the rule. "Ask me before you do that" changes it back.
-Moving money is never possible, whatever the rules say.
+When you've said it yourself, it doesn't ask again: "I finished the essay" ticks it off, and "no, it isn't done" puts it
+back. "From now on, ask me before you move a task" sets that rule at once, and so does "stop asking me before you mark
+things done". Moving money is never possible, whatever the rules say.
 
 ## On your phone
 

@@ -26,20 +26,22 @@ TASK_VERBS = {
     "publish", "push", "deploy", "test", "draft", "edit", "sign", "fill", "bring",
 }
 TASK_PREFIXES = re.compile(
-    r"^(?:(?:i\s+)?(?:need|have|got)\s+to|gotta|must|should|remind\s+me\s+to|"
-    r"don'?t\s+forget\s+to|todo:?|to\s*do:?|task:?|remember\s+to|pls|please)\s+",
+    r"^(?:(?:(?:i|we)(?:'ve|\s+have)?\s+)?(?:need|have|got)\s+to|(?:(?:i|we)\s+)?(?:gotta|must|should)|remind\s+me\s+to|"
+    r"(?:i\s+)?(?:don'?t|mustn'?t|can'?t)\s+forget\s+to|todo:?|to\s*do:?|task:?|remember\s+to|pls|please)\s+",
     re.I,
 )
 TASK_ANYWHERE = re.compile(r"\b(?:need to|have to|has to|must|remind me|deadline|due)\b", re.I)
 
 IDEA_START = re.compile(
-    r"^(?:idea|shower\s+thought|thought|concept|what\s+if|imagine|maybe\s+(?:i|we)\s+could|"
+    r"^(?:(?:(?:here(?:'s| is)|(?:i(?:'ve| have)?\s+)?(?:just\s+)?(?:got|had|have))\s+)?"
+    r"(?:(?:an?|another|one(?:\s+more)?)\s+(?:\w+\s+){0,2}|(?:new|random|quick)\s+)?ideas?(?:\s+(?:for|about|is(?:\s+to)?|to))?|"
+    r"shower\s+thought|thought|concept|what\s+if|imagine|maybe\s+(?:i|we)\s+could|"
     r"how\s+about|it\s+would\s+be\s+(?:cool|nice|fun))\b[:\-,]?\s*",
     re.I,
 )
 IDEA_ANYWHERE = re.compile(
-    r"\b(?:would be (?:cool|nice|awesome|fun)|app that|someone should|i could build|"
-    r"startup idea|side project)\b", re.I)
+    r"\b(?:would be (?:cool|nice|awesome|fun)|app that|someone should|i could build|side project|"
+    r"(?:startup|business|app|project|product|gift|blog|video|story) ideas?)\b", re.I)
 
 HIGH_STAKES = {
     "submit", "exam", "deadline", "urgent", "asap", "important", "interview", "rent",
@@ -135,40 +137,77 @@ EST_RE = re.compile(
 )
 SPLIT_RE = re.compile(r"(\s*(?:(?<!\d),|,(?!\d))\s*(?:and\s+|then\s+|also\s+)?|\s+and\s+(?:also\s+|then\s+)?|\s+then\s+|\s+also\s+)", re.I)
 
+# What comes before a thing without being part of it: "- ", "2. ", "ok so um", "one more thing:".
+_BULLET = re.compile(r"^[ \t]*(?:[-*•‣▪◦–—]|\d{1,2}[.)]|\(\d{1,2}\)|\[ ?\])[ \t]+(?:\[ ?\][ \t]+)?", re.M)
+_OPENING = re.compile(
+    r"^(?:(?:ok|okay|alright|all right|so|um+|uh+|hmm+|oh|and|also|then)\b(?![-'])[\s,.:…]*|"
+    r"(?:well|right|plus|but|next|first(?:ly| of all)?|second(?:ly)?|third(?:ly)?|finally|last(?:ly)?|(?:one|another|last)(?: more| last)? thing)\b"
+    r"(?:\s*[,:…]\s*|\s+(?=i\b|i'|there's|an? \w*\s?idea|remind me)))+", re.I)
+# Their own next sentence, even with only a comma before it.
+_THEIR_OWN = re.compile(r"^(?:(?:i|we)(?:'ve| have)? (?:need|got|have|must|should|paid|spent|gave|bought)\b|remind me\b|(?:paid|spent)\b)", re.I)
+# What says more about the thing before it: "after class, …", "…, which was too much".
+_SETTING = re.compile(r"^(?:after|before|on|at|in|by|for|when|while|if|once|as|from|with|during|until|because|since)\b", re.I)
+_MORE = re.compile(r"^(?:for|at|to|from|via|with|using|by|because|which|that|who|he|she|they|it|its|it's|so|but|as|including|like|"
+                   r"not|incl)\b", re.I)
+_CLAUSE = re.compile(r"\b(?:that|where|i|i'm|we|is|are|was|were|should|could|would|has|have|needs?)\b", re.I)
+_ONLY_WHEN = re.compile(r"\b(?:yesterday|today|tonight|earlier|just now|now|last|this|the|on|at|in|by|and|morning|afternoon|evening|night|"
+                        r"week|month)\b|[\W\d]", re.I)
+
 
 # ---------------------------------------------------------------- splitting
+def _idea(part: str) -> bool:
+    return bool(IDEA_START.match(part) or IDEA_ANYWHERE.search(part) and part.split(" ", 1)[0].lower() not in TASK_VERBS)
+
+
+def _paid(part: str) -> bool:
+    return bool(AMOUNT_RE.search(part) or MONEY_VERB.search(part) and BARE_AMOUNT_RE.search(part))
+
+
 def _anchor(part: str) -> bool:
     p = part.strip()
     first = p.split(" ", 1)[0].lower() if p else ""
     return bool(
-        AMOUNT_RE.search(p) or (MONEY_VERB.search(p) and BARE_AMOUNT_RE.search(p))
-        or first in TASK_VERBS or TASK_PREFIXES.match(p) or IDEA_START.match(p)
+        _paid(p) or first in TASK_VERBS or TASK_PREFIXES.match(p) or _idea(p)
         or re.match(r"^(?:₹|rs\.?\s*)?\d", p, re.I)
     )
 
 
+def _apart(current: str, sep: str, part: str) -> bool:
+    """Whether this piece is the next thing, and not more of the one before."""
+    if _idea(current):                                       # an idea is kept in their words, whole
+        return IDEA_START.match(part) is not None or _THEIR_OWN.match(part) is not None
+    if _anchor(part):
+        if _anchor(current):
+            return True
+        new = _idea(part) or TASK_PREFIXES.match(part) or _paid(part) and MERCHANT_RE.search(part)
+        return bool(new) and not _SETTING.match(current) and _ONLY_WHEN.sub("", current) != ""
+    if not _paid(current) or _MORE.match(part):
+        return False
+    words, clause = len(part.split()), _CLAUSE.search(part) is not None
+    if "," not in sep:                                       # "bread and a packet of milk" is one payment
+        return words >= 6 and clause
+    return words >= 4 and (clause or not any(re.search(rf"\b{re.escape(w)}\b", part.lower())
+                                             for of in PURPOSE_CATEGORIES.values() for w in of))
+
+
 def split_items(text: str) -> list[str]:
-    text = re.sub(r"\b(rs|inr)\.", r"\1", text, flags=re.I)
-    segments = re.split(r"(?:\n+|(?<=[.!?;])\s+|\s*;\s*)", text)
+    """The things in a brain dump, each in the words it was said in. What fits nothing stays a piece of its own, so that
+    it's kept and shows in the answer."""
+    lines = re.sub(r"\b(rs|inr)\.", r"\1", _BULLET.sub("", text), flags=re.I)
     out: list[str] = []
-    for seg in segments:
-        seg = seg.strip(" .;\t")
-        if not seg:
-            continue
-        if IDEA_START.match(seg):  # never chop an idea into pieces
-            out.append(seg)
-            continue
-        pieces = SPLIT_RE.split(seg)
+    for seg in re.split(r"(?:\n+|(?<=[.!?;])\s+|\s*;\s*)", lines):
+        pieces = SPLIT_RE.split(_OPENING.sub("", seg.strip(" .;\t")))
         parts, seps = pieces[0::2], pieces[1::2]
         current = parts[0]
         for sep, part in zip(seps, parts[1:]):
-            if _anchor(part) and _anchor(current):
+            part = _OPENING.sub("", part)
+            if part and _apart(current, sep, part):
                 out.append(current.strip())
                 current = part
             else:
                 current = current + sep + part
         out.append(current.strip())
-    return [p for p in out if p]
+    return [p for p in out if p] or [text.strip()]
 
 
 # ------------------------------------------------------------- classifiers
@@ -187,11 +226,15 @@ def _amount(text: str) -> int | None:
     return round(float(raw.replace(",", "")) * 100)
 
 
+_NOBODY = frozenset("the a my it upi gpay phonepe paytm cash card total advance full today yesterday tonight "
+                    "monday tuesday wednesday thursday friday saturday sunday".split())
+
+
 def _merchant(text: str) -> str | None:
     cleaned = AMOUNT_RE.sub(" ", text)
     for m in MERCHANT_RE.finditer(cleaned):
         cand = m.group("m").strip()
-        if cand.lower() not in {"the", "a", "my", "it", "upi", "gpay", "phonepe", "paytm"}:
+        if cand.lower() not in _NOBODY:
             return " ".join(w if w.isupper() else w[:1].upper() + w[1:] for w in cand.split())
     # "₹240 Sharma Kirana" / "240 swiggy"
     words = re.sub(rf"(?:₹|\brs\b|\binr\b|rupees|/-|{_NUM})", " ", cleaned, flags=re.I)
@@ -296,7 +339,7 @@ def _priority(text: str, due: datetime | None, due_label: str | None, now: datet
 def _title(text: str) -> str:
     t = TASK_PREFIXES.sub("", text.strip())
     t = re.sub(r"^(?:and|also|then)\s+", "", t, flags=re.I)
-    t = re.sub(r"\b(?:the)\s*$", "", t).strip(" ,.;-")
+    t = re.sub(r"(?:\bthe|\s+(?:is|are|was))\s*$", "", t).strip(" ,.;-")
     return t[:1].upper() + t[1:] if t else text
 
 
@@ -305,7 +348,7 @@ def classify(part: str, now: datetime, memory: Callable[[str], str | None] | Non
     first = p.split(" ", 1)[0].lower()
 
     # Ideas first: they're kept word for word.
-    if IDEA_START.match(p) or (IDEA_ANYWHERE.search(p) and first not in TASK_VERBS):
+    if _idea(p):
         verbatim = IDEA_START.sub("", p) or p
         return Item("idea", p, title=verbatim[:1].upper() + verbatim[1:],
                     reasons=["sounds like a new idea; saved word for word"])

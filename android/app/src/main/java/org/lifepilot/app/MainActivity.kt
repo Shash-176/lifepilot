@@ -171,8 +171,8 @@ class MainActivity : TalkActivity() {
             else -> {
                 val said = home
                 val notes = said?.glance.orEmpty() + if (left > 0) listOf("Set up this phone: $left left" to SETTINGS) else emptyList()
-                val why = trouble.takeIf { !view.open }
-                TalkScreen(view.copy(trouble = view.trouble.ifEmpty { why?.let { Api.words(it, this) }.orEmpty() }), this,
+                val why = trouble.takeIf { !view.open }                // first of all it has to reach the laptop
+                TalkScreen(view.copy(trouble = why?.let { Api.words(it, this) } ?: view.trouble), this,
                     hello(said?.name.orEmpty()), notes, said?.say.orEmpty(), fix = why?.let { fix(it) })
             }
         }

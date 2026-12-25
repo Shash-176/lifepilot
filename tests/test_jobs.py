@@ -136,11 +136,11 @@ def test_fetching_follows_only_public_redirects(monkeypatch):
         if req.url.path == "/go":
             return httpx.Response(302, headers={"location": "http://evil.local/x"})
         return httpx.Response(200, headers={"content-type": "text/html"},
-                              html="<title>Gyms</title><nav>menu</nav><h1>Best gyms</h1><p>Open &amp; cheap</p>"
+                              html="<!DOCTYPE html PUBLIC '-//W3C//DTD XHTML 1.0//EN'><title>Gyms</title><nav>menu</nav><h1>Best gyms</h1><p>Open &amp; cheap</p>"
                                    "<script>x()</script><ul><li>One</li><li>Two</li></ul>")
     client = httpx.Client(transport=httpx.MockTransport(handler))
     page = fetch_text("https://site.example/page", client=client)
-    assert page["title"] == "Gyms" and page["text"] == "Best gyms\nOpen & cheap\n- One\n- Two"
+    assert page["title"] == "Gyms" and page["text"] == "Best gyms\nOpen & cheap\n- One\n- Two" and page["thin"]
     with pytest.raises(WebError, match="own network"):
         fetch_text("https://site.example/go", client=client)
 

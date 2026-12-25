@@ -3,6 +3,7 @@ package org.lifepilot.app
 import android.Manifest
 import android.app.Activity
 import android.app.Application
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
@@ -384,6 +385,61 @@ class TalkServiceTest {
         TalkService.refresh(app); deliver()
         assertTrue(ears.single().listening)
         assertEquals(listOf("Say “Hey Jarvis”"), notes())
+    }
+
+    /** Android 15 refuses the microphone to a service that began with the phone, even long after. */
+    private fun began() = shadowOf(service.get()).setThrowInStartForeground(
+        ForegroundServiceStartNotAllowedException("FGS type microphone not allowed to start from BOOT_COMPLETED!"))
+
+    /** What Android does when a service stops itself and asks for a new one. */
+    private fun anotherService() {
+        assertTrue("it made way", shadowOf(service.get()).isStoppedBySelf)
+        val intent = shadowOf(app).nextStartedService
+        service.destroy()
+        service = Robolectric.buildService(TalkService::class.java).create()
+        service.get().onStartCommand(intent, 0, 2)
+    }
+
+    @Test fun aServiceThatBeganWithThePhoneMakesWayForOneThatMayListen() {
+        began()
+        TalkService.talk(app, "What's next?"); service.get().onStartCommand(shadowOf(app).nextStartedService, 0, 1)
+        assertEquals(Phase.Connecting to true, view.phase to view.open)
+        anotherService()
+        until("the laptop's answer") { wire.answered.isCompleted }
+        assertEquals("What's next?", wire.sent.single().getString("text"))
+        assertEquals("", view.trouble)
+        assertEquals("one line", 1, wires.size)
+    }
+
+    @Test fun soDoCallsAndItsName() {
+        laptop.on("POST /v1/calls/c7/webrtc") { """{"sdp":"its answer","type":"answer"}""" }
+        began()
+        TalkService.answer(app, IncomingCall("c7", "Gym time")); service.get().onStartCommand(shadowOf(app).nextStartedService, 0, 1)
+        anotherService()
+        until("the laptop's answer") { wire.answered.isCompleted }
+        assertEquals("/v1/calls/c7/webrtc", laptop.asked.single().path)
+        assertEquals("Gym time", view.call?.reason)
+        TalkService.end()
+
+        Settings(app).wakeWord = true
+        began()
+        TalkService.refresh(app); service.get().onStartCommand(shadowOf(app).nextStartedService, 0, 3)
+        assertTrue(ears.isEmpty())
+        anotherService()
+        assertTrue(ears.single().listening)
+    }
+
+    @Test fun ifTheNewOneIsRefusedTooItSaysSo() {
+        began()
+        TalkService.talk(app); service.get().onStartCommand(shadowOf(app).nextStartedService, 0, 1)
+        val intent = shadowOf(app).nextStartedService
+        service.destroy()
+        service = Robolectric.buildService(TalkService::class.java).create()
+        began()
+        service.get().onStartCommand(intent, 0, 2)
+        assertNull("it doesn't try for ever", shadowOf(app).nextStartedService)
+        assertEquals("Android didn't let LifePilot use the microphone. Open LifePilot and tap the ring.", view.trouble)
+        assertEquals(Phase.Idle to false, view.phase to view.open)
     }
 
     @Test fun anUnansweredTalkCanBeStopped() {

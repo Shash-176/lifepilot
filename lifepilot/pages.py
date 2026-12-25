@@ -40,7 +40,7 @@ def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
 
 
 def message(title: str, text: str, *, status: int = 200, back: str = "/talk") -> HTMLResponse:
-    where = {"/apps": "Open Apps"}.get(back, "Back to LifePilot")
+    where = "Open Apps" if back.startswith("/apps") else "Back to LifePilot"
     return _page(title, f'<p>{escape(text)}</p><a class="back" href="{escape(back, quote=True)}">{where}</a>', status)
 
 

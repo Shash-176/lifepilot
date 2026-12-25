@@ -17,7 +17,9 @@ private fun talk(context: Context, code: Int): PendingIntent = PendingIntent.get
 class TalkTile : TileService() {
     override fun onStartListening() {
         val tile = qsTile ?: return
-        tile.state = if (Line.view.value.open) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        val open = Line.view.value.open
+        tile.state = if (open) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.subtitle = if (open) "Tap to end" else "Tap to talk"
         tile.updateTile()
     }
 

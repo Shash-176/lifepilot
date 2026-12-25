@@ -25,7 +25,8 @@ you when it's done. Open outputs from `/chat` → Outputs (with Copy), or ask "s
 * Google Search is there too, for a key with billing turned on: `LIFEPILOT_SEARCH=google`. Google doesn't include it with a
   free key. Its search suggestions are shown under the answer, as its terms ask.
 * `LIFEPILOT_SEARCH=off` turns searching off.
-* `read_webpage` fetches a public page as plain text. Pages that need JavaScript come back thin.
+* `read_webpage` fetches a public page as plain text. When a site only answers a browser, or a page is empty until its
+  scripts have run, LifePilot's own browser (below) reads it instead.
 * Both it and the browser below reach the web only through [the gate](how-it-works.md#other-peoples-words), which
   refuses everything on your own network: this computer, your router, other Tailscale devices.
 

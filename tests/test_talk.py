@@ -57,7 +57,7 @@ def talk(lp):
 
 
 def after(talk, seconds):
-    talk._now.t += seconds
+    talk._clock.t += seconds
 
 
 def use(talk, name, /, **args):
@@ -133,7 +133,7 @@ def test_a_short_answer_stays_when_your_words_arrive_after_it(talk):
 
 def test_quiet_time_leaves_out_work_and_speech(talk):
     after(talk, 20)
-    assert talk.quiet_for() == 20
+    assert talk.quiet_for() == pytest.approx(20)
     talk.speaking(True)
     after(talk, 20)
     assert talk.quiet_for() == 0
@@ -141,7 +141,7 @@ def test_quiet_time_leaves_out_work_and_speech(talk):
     after(talk, 3)
     talk.sound()
     after(talk, 4)
-    assert talk.quiet_for() == 4
+    assert talk.quiet_for() == pytest.approx(4)
 
 
 def test_thinking_gives_way_to_listening(talk):
@@ -225,6 +225,30 @@ def talk_mod_result(message):
 
 
 # ------------------------------------------------------------- a yes is yours
+def test_saying_that_its_done_is_the_yes_also_when_the_text_comes_late(talk, lp, monkeypatch):
+    monkeypatch.setattr(talk, "_clock", time.monotonic)
+    monkeypatch.setattr(talk_mod, "HEAR_WAIT_S", 0.6)
+    essay, form = add(lp, "Finish the essay"), add(lp, "Send the form")
+    open_ = lambda: {t["title"] for t in lp.focus.open_tasks()}  # noqa: E731
+
+    async def go():
+        talk.sound()
+        step = asyncio.ensure_future(talk.use("complete_task", {"task_id": essay}))
+        await asyncio.sleep(0.25)
+        assert not step.done()                             # it was picked before there was any text
+        talk.heard("I finished")
+        talk.heard("the essay.")
+        assert (await step)["ok"] and open_() == {"Send the form"}
+        talk.saying("Well done.")
+        talk.said()
+        # the next thing said has no text at all, and what they said before that isn't about it
+        await asyncio.sleep(0.05)
+        talk.sound()
+        r = await talk.use("complete_task", {"task_id": form})
+        assert r["needs_confirmation"] and open_() == {"Send the form"}
+    asyncio.run(go())
+
+
 def test_a_yes_has_to_come_after_the_question(talk, lp):
     tid = add(lp, "Buy milk")
     talk.heard("Yes, drop the milk one.")
@@ -516,3 +540,13 @@ def test_what_you_hung_up_on_arrives_as_a_message(talk, lp, name, result, model,
         asked, tools = seen[0]
         assert "message me. Bye." in asked and "world cup winner" in asked and result["message"] in asked and tools == []
     assert talk.told == []
+
+
+def test_a_yes_right_after_the_question_counts_on_a_clock_that_barely_moves(lp, talk):
+    """Windows' clock stands still for 16 ms at a time, so the question and the yes can carry the same time."""
+    tid = lp.commands.run("add_task", {"title": "Essay"}, now=NOW).data["task_id"]
+    assert use(talk, "drop_task", task_id=tid)["needs_confirmation"]
+    talk.saying("Drop the essay for good?")
+    talk.said()
+    talk.heard("yes")
+    assert use(talk, "drop_task", task_id=tid, confirm=True)["ok"]

@@ -261,7 +261,7 @@ def test_connecting_google_from_the_apps_page(token_server, tmp_path, monkeypatc
         r = client.get(done)
         assert r.status_code == 200 and "Signed in as asha@example.com" in r.text and state() == "ready"
         assert token_server.got[-1]["code"] == "abc" and token_server.got[-1]["code_verifier"]
-        assert lp.google.token_file.stat().st_mode & 0o077 == 0
+        assert os.name == "nt" or lp.google.token_file.stat().st_mode & 0o077 == 0
         assert Google(lp.s).connected and "GOCSPX" not in client.get("/v1/connections", headers=auth).text
         assert client.get(done).status_code == 400                                          # used up
         assert "connected already" in lp.commands.run("connect_app", {"name": "gmail"}).message

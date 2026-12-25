@@ -11,13 +11,14 @@ import pytest
 
 pytest.importorskip("playwright")
 
-from lifepilot import browser as browser_mod, gate as gates  # noqa: E402
+from lifepilot import browser as browser_mod, gate as gates, web  # noqa: E402
 from lifepilot.browser import Browser, BrowserError, NeedsYes, words  # noqa: E402
 from lifepilot.commands import CommandError  # noqa: E402
 from lifepilot.config import Settings  # noqa: E402
 from lifepilot.core import LifePilot  # noqa: E402
 from lifepilot.gate import Gate, WebError  # noqa: E402
 from lifepilot.ledger import Ledger  # noqa: E402
+from lifepilot.web import check_public as web_check  # noqa: E402
 
 NOW = datetime(2026, 12, 21, 15, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
 PAGES = {
@@ -33,6 +34,10 @@ PAGES = {
     "/shop": "<title>Plans</title><button onclick=\"document.title='bought'\">Pay ₹999</button><a href='#' "
              "onclick=\"document.title='bought'\">Place your order</a><a href='/about'>Buy a plan</a>"
              "<button onclick=\"document.title='menu'\">Payment options</button>",
+    "/guarded": "<!doctype html><title>Opening hours</title><nav>Menu</nav><p>Open from 6 to 22.</p>",
+    "/scripted": "<!doctype html><title>Prices</title><div id='a'></div><script>setTimeout(() => {"
+                 "document.getElementById('a').innerHTML = '<p>₹1,200 a month</p>'}, 1200)</script>",
+    "/moved": "<title>One moment</title><script>setTimeout(() => location.replace('/about'), 500)</script>",
     "/stuck": "<title>Stuck</title><button onclick='setTimeout(() => { while (true); }, 50)'>Open the map</button>",
 }
 
@@ -40,12 +45,16 @@ PAGES = {
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         u = urlparse(self.path)
+        if u.path == "/favicon.ico":               # some browsers want one
+            return self.send_error(404)
         self.server.asked.append(self.path)
         if u.path == "/go":
             self.send_response(302)
             self.send_header("Location", u.query)
             self.end_headers()
             return
+        if u.path == "/shut" or u.path == "/guarded" and "LifePilot" in self.headers["User-Agent"]:
+            return self.send_error(403)
         if u.path == "/search":
             area = parse_qs(u.query).get("q", [""])[0]
             body = f"<title>Results</title><h1>Gyms in {area}</h1><ul><li>Iron House, ₹1,200/month</li></ul>"
@@ -257,6 +266,33 @@ def test_a_page_that_isnt_there_is_said(browser, gate):
     assert snap["text"] == "couldn't reach gym.example (ConnectionRefusedError)"
     with pytest.raises(BrowserError, match="couldn't reach gym.example"):
         browser.open(f"https://gym.example:{port}/")
+
+
+def test_it_reads_the_pages_that_only_answer_a_browser(lp, browser, server, site, gate, monkeypatch):
+    monkeypatch.setattr(web, "check_public", lambda url: web_check(url, gate.look_up))
+    read = lambda url: lp.commands.run("read_webpage", {"url": url}, actor="assistant", source="chat:web", now=NOW)  # noqa: E731
+    browser.open(site + "/about", "web")
+    assert read(site + "/about").message == "About\nWe list gyms in Delhi.\nHome"
+    assert server.asked == ["/about"] * 2                                   # an ordinary page doesn't take the browser
+    r = read(site + "/guarded")
+    assert r.message == "Opening hours\nOpen from 6 to 22." and r.links == [site + "/guarded"]
+    assert read(site + "/scripted").message == "Prices\n₹1,200 a month"
+    assert read(site + "/moved").message.startswith("About\nWe list gyms")
+    with pytest.raises(CommandError, match="answered 403"):
+        read(site + "/shut")
+    server.asked.clear()
+    with pytest.raises(CommandError, match="own network"):
+        read(site + "/go?http://router.example/")
+    assert server.asked == ["/go?http://router.example/"]                   # and no second try with the browser
+    # what the conversation has open stayed as it was
+    assert browser.where("web") == site + "/about" and list(browser._tabs) == ["web"]
+
+
+def test_it_closes_when_nobody_needs_it(browser, site, monkeypatch):
+    assert browser.read(site + "/about")["text"].startswith("We list gyms") and not browser._tabs
+    assert not browser.close_if_idle() and browser._browser is not None
+    monkeypatch.setattr(browser_mod, "IDLE_CLOSE_S", -1)
+    assert browser.close_if_idle() and browser._browser is None and not browser.close_if_idle()
 
 
 def test_the_commands_drive_it(lp, server, site):

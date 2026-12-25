@@ -9,6 +9,9 @@ in order:
 3. **Defaults** below: you can do anything yourself (dropping a task still asks you to confirm);
    the assistant does everyday things, and asks before marking work done or dropping it.
 
+Your own words can be the yes already. After "I finished the essay" or "from now on, ask me before you move a task" it
+doesn't ask whether you mean it (`said_so`).
+
 "Ask" means different things depending on whether you are there. In a live conversation
 (a call, the app, Telegram, the command line) the assistant asks you there and then, and runs the
 command once you say yes. When nobody is talking to it (a background sweep or routine), it leaves
@@ -17,6 +20,7 @@ an approval card with a recommendation instead, and nothing happens until you an
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +40,26 @@ ASSISTANT_ASKS = frozenset({"complete_task", "drop_task", "set_rule"})
 LIVE_SOURCES = frozenset({"app", "telegram", "cli", "api", "web", "voice"})
 
 APPROVAL_TTL = timedelta(hours=24)
+
+# Words that say it plainly enough to be the yes: that something is done, and what's to change from now on.
+_DONE = re.compile(
+    r"\b(?:finished|completed|done|did (?:it|that|this|the|my|all)|submitted|handed (?:it |that )?in|"
+    r"(?:mark|tick|check|cross)(?:ed)?\b.*\b(?:done|off|out|complete|completed|finished)|"
+    r"ho ga(?:ya|yi|ye|yee)|kar (?:diya|di|liya|li)|khatam)\b|हो ग|कर दि|कर लि", re.I)
+_NOT_YET = re.compile(
+    r"\?|n't\b|\bfor (?:today|now|tonight|the day)\b|\b(?:not|never|almost|nearly|half|except|when|once|if|until|till|before|after|"
+    r"unless|will|would|should|could|can|going to|want to|have to|need to|let me|think|guess|maybe|perhaps|probably|might|"
+    r"nahi|nahin|nai|shayad)\b|नहीं|नही|शायद", re.I)
+# "I finished the essay, what's next?" says one thing and asks another.
+_SENTENCE = re.compile(r"(?:(?!,\s*(?:so |and |now |then )*(?:what|which|how|where|who|can|could|should|let's|next)\b)[^.!?;\n])+[.!?;]*", re.I)
+_FROM_NOW_ON = {
+    "do": re.compile(r"\b(?:without|stop|quit|no need for) (?:asking|checking|confirming)\b|"
+                     r"\b(?:don'?t|do not|needn'?t|no need to|don'?t (?:have|need) to|never) (?:ask|check|confirm)\b|"
+                     r"\bfrom now on,? (?:you can|you may|just)\b", re.I),
+    "ask": re.compile(r"\b(?:ask|check with|confirm with|tell) me\b.*\b(?:before|first)\b|\bbefore\b.*\b(?:ask|check with) me\b|"
+                      r"\b(?:always|from now on)\b.*\b(?:ask|check|confirm)\b", re.I),
+    "never": re.compile(r"\b(?:never|don'?t ever|do not ever|not .* any ?more|from now on,? (?:don'?t|do not))\b", re.I),
+}
 
 
 def actor_class(actor: str) -> str:
@@ -75,6 +99,19 @@ class Policy:
         if spec.destructive and decided == "do":
             return "ask"
         return decided
+
+    def may_say_so(self, spec: "Spec", actor: str = "assistant") -> bool:
+        """Whether a step needs a yes that their own words can be."""
+        return spec.name in ("complete_task", "set_rule") and self.decide(spec, actor) == "ask"
+
+    @staticmethod
+    def said_so(spec: "Spec", args: dict[str, Any], utterance: str | None) -> bool:
+        """Whether what they just said is the yes. Never for anything destructive, nor for a rule about everything."""
+        said = (utterance or "").replace("’", "'")
+        if spec.name == "complete_task":
+            return any(_DONE.search(s) and not _NOT_YET.search(s) for s in _SENTENCE.findall(said))
+        how = _FROM_NOW_ON.get(args.get("decision", "")) if spec.name == "set_rule" and args.get("command") != "*" else None
+        return how is not None and bool(how.search(said))
 
     def table(self) -> list[dict[str, Any]]:
         """Every command with what happens for you and for the assistant, and whether a rule set it."""

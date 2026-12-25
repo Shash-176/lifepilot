@@ -92,6 +92,72 @@ def test_spoken_rules(lp):
     assert table["move_task"]["you"] == "do" and not table["move_task"]["you_rule"]
 
 
+@pytest.mark.parametrize("words,plain", [
+    ("I finished the essay!", True), ("The essay is done", True), ("done", True), ("mark the essay as done", True),
+    ("Tick it off", True), ("I've submitted the essay", True), ("I did it", True), ("essay ho gaya", True), ("हो गया", True),
+    ("I finished the essay, what's next?", True), ("Done with the essay! Can you add milk to my list?", True),
+    ("Should I start the lab report? The essay is done.", True), ("Is it late? I'm not done", False),
+    ("the essay is finished except the ending", False), ("have I finished everything, or what's left?", False),
+    ("I'm almost done with the essay", False), ("the essay isn't done", False), ("is the essay done?", False), ("I'm done for today", False),
+    ("I'll be done when it's five", False), ("I think it's finished", False), ("nahi hua", False), ("what's next", False), (None, False)])
+def test_saying_its_done_is_the_yes(lp, words, plain):
+    tid = task(lp)
+    r = lp.commands.run("complete_task", {"task_id": tid}, actor="assistant", source="chat:web", utterance=words, now=NOW)
+    assert r.ok is plain and r.needs_confirmation is not plain and status(lp, tid) == ("done" if plain else "open")
+
+
+def test_what_they_said_counts_only_while_they_are_there(lp):
+    tid = task(lp)
+    r = lp.commands.run("complete_task", {"task_id": tid}, actor="assistant", source="job:1", utterance="It's done", now=NOW)
+    assert r.data["approval_id"] and status(lp, tid) == "open"
+    # and never for what can't be taken back so easily
+    r = lp.commands.run("drop_task", {"task_id": tid}, actor="assistant", source="chat:web", utterance="It's done, drop it", now=NOW)
+    assert r.needs_confirmation and status(lp, tid) == "open"
+
+
+@pytest.mark.parametrize("words,rule,at_once", [
+    ("From now on you can mark things done without asking me.", ("complete_task", "do"), True),
+    ("Stop asking me before you add things", ("add_task", "do"), True),
+    ("From now on, always ask me before you move a task.", ("move_task", "ask"), True),
+    ("check with me before changing a deadline", ("move_task", "ask"), True),
+    ("never start a task by yourself", ("start_task", "never"), True),
+    ("Stop asking me about everything", ("*", "do"), False),              # too broad to take at a word
+    ("mark the essay done", ("complete_task", "do"), False),              # that's about the essay
+    ("what's my plan", ("move_task", "never"), False)])
+def test_a_rule_in_their_own_words_needs_no_second_yes(lp, words, rule, at_once):
+    command, decision = rule
+    r = lp.commands.run("set_rule", {"command": command, "decision": decision}, actor="assistant", source="chat:web",
+                        utterance=words, now=NOW)
+    assert r.ok is at_once and r.needs_confirmation is not at_once
+    assert lp.commands.policy.rule(command, "assistant") == (decision if at_once else None)
+
+
+def test_a_rule_cant_promise_what_wont_happen(lp):
+    from lifepilot.commands import CommandError
+    with pytest.raises(CommandError, match="whatever the rule"):
+        lp.commands.run("set_rule", {"command": "drop_task", "decision": "do"}, actor="assistant", source="chat:web",
+                        utterance="from now on delete tasks without asking", now=NOW)
+
+
+def test_a_task_marked_done_by_mistake_comes_back(lp):
+    from lifepilot.commands import CommandError
+    run = lambda name, **args: lp.commands.run(name, args, actor="assistant", source="chat:web", now=NOW)  # noqa: E731
+    with pytest.raises(CommandError, match="no task was marked"):
+        run("reopen_task")
+    a, b = task(lp), run("add_task", title="Call the bank", due="tomorrow 11:00").data["task_id"]
+    with pytest.raises(CommandError, match="still open"):
+        run("reopen_task", task_id=a)
+    run("start_task", task_id=a)
+    for tid, name in ((a, "complete_task"), (b, "drop_task")):
+        assert run(name, task_id=tid, confirm=True).ok
+    assert "“Call the bank” is back on your list, due tomorrow 11:00 am" in run("reopen_task").message
+    assert (status(lp, a), status(lp, b)) == ("done", "open")
+    assert run("reopen_task", task_id=a).ok and status(lp, a) == "open"
+    assert lp.ledger.one("SELECT finished, actual_min, started FROM tasks WHERE id=?", a)[:] == (None, None, None)
+    lp.ledger.rebuild()
+    assert (status(lp, a), status(lp, b)) == ("open", "open")
+
+
 def test_never_moving_money(lp):
     pay = Spec("pay", "Pay someone", {"amount": {"type": "number"}}, ["amount"],
                lambda a, **k: None, moves_money=True)

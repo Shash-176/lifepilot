@@ -67,6 +67,7 @@ def one(lp, text, source="chat:web"):
     ("how much money do I have left for food", "money_insights", {}),
     ("what's the weather in Goa tomorrow?", "weather", {"day": "2026-12-26", "place": "Goa"}),
     ("I live in Pune", "live_in", {"place": "Pune"}),
+    ("Remember that I live in Navi Mumbai.", "live_in", {"place": "Navi Mumbai"}),
     ("remember that I like filter coffee", "remember", {"text": "I like filter coffee"}),
     ("search swiggy", "search_history", {"query": "swiggy"}),
     ("what did I say about the trip?", "search_history", {"query": "the trip"}),
@@ -99,6 +100,23 @@ def test_it_finds_the_task_you_mean(lp):
     assert one(lp, "done") == "done"
     lp.commands.run("start_task", {"task_id": essay}, now=NOW)
     assert one(lp, "done") == Step("complete_task")
+
+
+def test_what_was_ticked_off_by_mistake_comes_back(lp):
+    essay, milk = (t["id"] for t in sorted(lp.focus.open_tasks(), key=lambda t: t["id"])[:2])
+    run = lambda name, **args: lp.commands.run(name, args, source="chat:web", now=NOW)  # noqa: E731
+    assert one(lp, "undo that") == Unsaid("undo that")                     # the last thing was adding a task
+    assert one(lp, "the history essay isn't done yet") == Answer("“Finish the history essay” is still on your list.")
+    run("complete_task", task_id=essay)
+    run("complete_task", task_id=milk)
+    for words in ("undo that", "Undo", "no, it isn't done", "oops, that's not finished yet"):
+        assert one(lp, words) == Step("reopen_task"), words
+    for words in ("the history essay isn't done", "Actually, I haven't finished the history essay yet", "put the history essay back on my list",
+                  "reopen the history essay"):
+        assert one(lp, words) == Step("reopen_task", {"task_id": essay}), words
+    run("log_payment", amount_rupees=240, merchant="Swiggy")
+    assert one(lp, "undo that") == Unsaid("undo that")                     # it can't take back a payment, and says so
+    assert said(lp, "the rent isn't done") == ["the rent isn't done"]
 
 
 def test_reminders_can_be_called_off(lp):

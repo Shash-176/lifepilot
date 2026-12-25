@@ -20,6 +20,15 @@ class App:
     key_help: str = ""              # where to get the key
     key_url: str = ""
     note: str = ""                  # anything to know first, such as a cost
+    register: tuple[str, ...] = ()  # how you register LifePilot there, for an app that only lets in what's registered.
+    register_url: str = ""          # {back} in a step is the address the app sends you back to
+    scopes: tuple[str, ...] = ()    # what to ask for, if the app itself doesn't say
+
+
+# The same for an app that isn't in the list.
+REGISTER = ("In its developer settings, register a new app or OAuth client. If it asks for a type, choose Web application.",
+            "Add this as its redirect address: {back}",
+            "Copy the client ID, and the secret if it gives one, into here.")
 
 
 @dataclass(frozen=True)
@@ -43,7 +52,18 @@ APPS: tuple[App, ...] = (
         "https://ai.todoist.net/mcp"),
     App("canva", "Canva", "designs, posters and presentations",
         ("Make a birthday poster in Canva", "Find my resume design in Canva"),
-        "https://mcp.canva.com/mcp"),
+        "https://api.canva.com/connect/v1/mcp",
+        note="Needs setting up once. It's free and takes about ten minutes.",
+        register=("Your Canva account needs two-step sign-in: Settings, Account and security, Authenticator app.",
+                  "In Canva's Developer Portal, choose Create an app. Call it LifePilot, and pick Anyone on Canva. It can "
+                  "stay a draft, which only you use.",
+                  "Open Outside Canva, choose Start integrating, and turn on Canva MCP.",
+                  "Under Redirect URLs, add this address: {back}",
+                  "Under Credentials, copy the client ID, choose Generate secret, and copy both into here. Canva shows the "
+                  "secret only once."),
+        register_url="https://www.canva.com/developers/apps",
+        scopes=("design:meta:read", "design:content:read", "design:content:write", "folder:read", "folder:write",
+                "asset:read", "asset:write", "comment:write")),
     App("linear", "Linear", "issues and projects for software teams",
         ("What's assigned to me in Linear?",), "https://mcp.linear.app/mcp"),
     App("github", "GitHub", "code, issues and pull requests",

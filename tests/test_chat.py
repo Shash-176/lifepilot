@@ -124,6 +124,22 @@ def test_a_plain_yes_does_exactly_what_was_asked(lp):
     assert (status(a), status(b)) == ("open", "dropped")
 
 
+def test_what_a_yes_already_did_isnt_done_or_asked_again(lp):
+    """Some models repeat the step after its yes was carried out, in slightly other words."""
+    rule = {"command": "*", "decision": "ask", "said": "ask me about everything"}
+    waiting = lambda: [w["name"] for w in lp.conversation.thread()[-1]["meta"].get("waiting", [])]  # noqa: E731
+    talk(lp, FakeModel(Turn("", [ToolCall("set_rule", rule)]), Turn("From now on, everything?")), "ask me about everything")
+    assert waiting() == ["set_rule"]
+    model = FakeModel(Turn("", [ToolCall("set_rule", {**rule, "said": "Yes"}), ToolCall("add_task", {"title": "Buy milk"})]),
+                      Turn("From now on I ask first."))
+    talk(lp, model, "Yes.")
+    first, second = (r for _, r in model.seen[1]["messages"][-1]["results"])
+    assert first["ok"] and "done already" in first["message"]
+    assert second["needs_confirmation"]                                    # everything else goes by the new rule
+    assert waiting() == ["add_task"]
+    assert lp.ledger.one("SELECT COUNT(*) AS n FROM events WHERE type='rule.set'")["n"] == 1
+
+
 def test_a_yes_with_a_change_is_the_models_to_work_out(lp):
     tid = task(lp, "Submit form")
     rule = {"command": "complete_task", "decision": "do"}

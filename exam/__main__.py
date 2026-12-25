@@ -56,17 +56,19 @@ class Paced:
 
     def respond(self, system, messages, tools) -> Turn:
         for again in range(4):
-            pause = max(0.0, self.last + self.every_s - time.monotonic())
-            time.sleep(pause)
-            self.held += pause
+            self._hold(self.last + self.every_s - time.monotonic())
             self.last, self.asked = time.monotonic(), self.asked + 1
             try:
                 return self.inner.respond(system, messages, tools)
             except ModelError as exc:
                 if again == 3 or exc.kind in ("refused", "retired") or "for today" in str(exc):
                     raise
-                time.sleep(20 * (again + 1) if exc.kind == "limit" else 3)
+                self._hold(20 * (again + 1) if exc.kind == "limit" else 3)
         raise AssertionError
+
+    def _hold(self, seconds: float) -> None:
+        self.held += max(0.0, seconds)
+        time.sleep(max(0.0, seconds))
 
 
 async def typed(case: Case, real: Settings, model) -> Result:

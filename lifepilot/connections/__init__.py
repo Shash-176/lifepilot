@@ -38,8 +38,10 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 TICKET_S = 600                 # a sign-in link works this long
+CALLBACK = "/oauth/{issuer_hash}/callback"      # where an app sends your browser back to: another place for each sign-in
 CHECK_AGENTS_S = 60            # how often to look whether an agent's program is installed
 ME = "me"                      # one person per LifePilot
+YOUR_TURN = ("client", "key", "sign_in")       # states in which an app waits for you
 _TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
 
 __all__ = ["AppError", "Connections", "SignInNeeded"]
@@ -56,6 +58,7 @@ class Connections:
         self._trouble: dict[str, str] = {}            # why the last try failed
         self._challenges: dict[str, Any] = {}         # what an app asked for when it wanted a sign-in
         self._signed_in: dict[str, bool] = {}
+        self._registered_only: set[str] = set()       # apps that turned out to want LifePilot registered by hand
         self._tickets: dict[str, tuple[str, float]] = {}
         self._programs: dict[str, tuple[float, bool]] = {}
         self._keys_lock = threading.Lock()
@@ -79,7 +82,7 @@ class Connections:
         return _known_agent(known) if known else None
 
     def apps(self) -> list[dict[str, Any]]:
-        """Connected apps, each with its state: ready | sign_in | key | trouble | off."""
+        """Connected apps, each with its state: ready | client | sign_in | key | trouble | off."""
         return [r | self.state(r) for r in self._rows("app")]
 
     def agents(self) -> list[dict[str, Any]]:
@@ -105,6 +108,8 @@ class Connections:
         if conn["sign_in"] == "key" and not self.key(conn["id"]):
             return {"state": "key", "detail": "Needs a key"}
         if conn["id"] in self._challenges or (conn["sign_in"] == "oauth" and not self._has_sign_in(conn)):
+            if self._wants_client(conn):
+                return {"state": "client", "detail": "Needs setting up first"}
             return {"state": "sign_in", "detail": "Needs you to sign in"}
         if conn["id"] in self._trouble:
             return {"state": "trouble", "detail": self._trouble[conn["id"]]}
@@ -201,6 +206,8 @@ class Connections:
         self.helper.forget(conn_id)
         self._forget_sign_in(conn)
         self.set_key(conn_id, None)
+        self._write("clients.json", conn_id, None)
+        self._registered_only.discard(conn_id)
         for book in (self._trouble, self._challenges, self._signed_in):
             book.pop(conn_id, None)
         if catalogue.agent(conn_id):
@@ -342,41 +349,88 @@ class Connections:
         return conn["url"], self._auth(conn)
 
     # --------------------------------------------------------------- keys
-    def _keys(self) -> dict[str, str]:
+    def _read(self, name: str) -> dict[str, Any]:
+        """One of the files that hold something secret for each app: keys.json, clients.json."""
         try:
-            data = json.loads((self.folder / "keys.json").read_text(encoding="utf-8"))
+            data = json.loads((self.folder / name).read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             return {}
 
+    def _write(self, name: str, conn_id: str, value: Any) -> None:
+        with self._keys_lock:
+            held = self._read(name)
+            if not value and conn_id not in held:
+                return
+            held.pop(conn_id, None)
+            if value:
+                held[conn_id] = value
+            private.keep(self.folder / name, json.dumps(held))
+        self._trouble.pop(conn_id, None)
+        self.runtime.close(conn_id)
+
     def key(self, conn_id: str) -> str:
-        return self._keys().get(conn_id, "")
+        return self._read("keys.json").get(conn_id, "")
 
     def set_key(self, conn_id: str, key: str | None) -> None:
         """Save an app's key on this computer (or forget it, with None)."""
-        with self._keys_lock:
-            keys = self._keys()
-            if key is None and conn_id not in keys:
-                return
-            keys.pop(conn_id, None)
-            if key:
-                keys[conn_id] = re.sub(r"(?i)^bearer\s+", "", key.strip())
-            private.keep(self.folder / "keys.json", json.dumps(keys))
-        self._trouble.pop(conn_id, None)
-        self.runtime.close(conn_id)
+        self._write("keys.json", conn_id, re.sub(r"(?i)^bearer\s+", "", (key or "").strip()))
+
+    # --------------------------------------------------------------- registered by hand
+    # Most apps register LifePilot by themselves the first time. Some only let in what was registered with them: then you
+    # do that once, and give LifePilot the client ID and secret it got.
+    def _wants_client(self, conn: Mapping[str, Any]) -> bool:
+        known = catalogue.app(conn["id"])
+        return bool(conn["id"] in self._registered_only or known and known.register) and not self._read("clients.json").get(conn["id"])
+
+    def register(self, conn: Mapping[str, Any], *, base: str) -> dict[str, Any]:
+        """How to register LifePilot with an app: the steps, and who the ID and secret go to. `base` is how your browser
+        reached LifePilot, because that's where the app has to send it back."""
+        from mcp.client.oauth import issuer_hash
+        known = catalogue.app(conn["id"])
+        issuer = self._sign_in_server(conn).authorization_server.issuer
+        back = base.rstrip("/") + CALLBACK.replace("{issuer_hash}", issuer_hash(issuer))
+        return {"steps": list(known.register if known and known.register else catalogue.REGISTER), "back": back,
+                "url": known.register_url if known else "", "host": urlsplit(issuer).hostname}
+
+    def set_client(self, conn: Mapping[str, Any], client_id: str, client_secret: str) -> None:
+        """Save what an app gave you for LifePilot. It stays on this computer, and goes to that app's sign-in only."""
+        known, found = catalogue.app(conn["id"]), self._sign_in_server(conn)
+        client = {"issuer": found.authorization_server.issuer, "client_id": client_id, "client_secret": client_secret}
+        if known and known.scopes and not found.scopes:
+            client["scopes"] = list(known.scopes)
+        self._write("clients.json", conn["id"], client)
+        self._signed_in.pop(conn["id"], None)
+        if conn["sign_in"] != "oauth":
+            self.change(conn["id"], sign_in="oauth", actor="system")
+
+    def _sign_in_server(self, conn: Mapping[str, Any]) -> Any:
+        """Where an app signs people in, as the app itself says."""
+        from mcp.client.oauth import OAuthError
+        try:
+            return self.runtime.run(self._auth(conn).discover(), 40)
+        except OAuthError as exc:
+            log.warning("%s: couldn't find its sign-in: %s", conn["id"], exc)
+            raise AppError(f"{conn['name']} doesn't say where to sign in right now ({exc.reason.replace('_', ' ')})") from exc
 
     # --------------------------------------------------------------- signing in
     def _app(self):
         """The part of the MCP SDK that signs in to apps. It keeps the sign-ins in data/connections/oauth."""
         if self._oauth is None:
             try:
-                from mcp.client.oauth import FileOAuthStore, OAuthApp, ServerSettings
+                from mcp.client.oauth import FileOAuthStore, OAuthApp, RegisteredClient, ServerSettings
             except ImportError as exc:
                 raise AppError('connected apps need one more install on the LifePilot computer: '
                                'pip install -e ".[apps]"') from exc
 
-            async def settings(ctx):       # an app on your own network may not have https
-                return ServerSettings(allow_insecure_http=True) if ctx.server_url.startswith("http://") else None
+            async def settings(ctx):
+                own = self._read("clients.json").get(ctx.account)
+                plain = ctx.server_url.startswith("http://")           # an app on your own network may not have https
+                if not own:
+                    return ServerSettings(allow_insecure_http=True) if plain else None
+                client = RegisteredClient(issuer=own["issuer"], client_id=own["client_id"],
+                                          client_secret=own["client_secret"] or None)
+                return ServerSettings(client=client, scopes=own.get("scopes"), allow_insecure_http=plain)
             self._oauth = OAuthApp("LifePilot", store=FileOAuthStore(self.folder / "oauth", encryption_key=None),
                                    server_settings=settings)
         return self._oauth
@@ -417,14 +471,17 @@ class Connections:
     def begin_sign_in(self, conn: Mapping[str, Any], *, session: str, base: str) -> str:
         """The app's own sign-in address. `base` is how the browser reached LifePilot, and where it comes back to."""
         from mcp.client.oauth import OAuthError, PreRegistrationRequiredError
-        back = base.rstrip("/") + "/oauth/{issuer_hash}/callback"
+        if self._wants_client(conn):
+            raise AppError(f"{conn['name']} needs setting up first. The Apps page shows how")
+        back = base.rstrip("/") + CALLBACK
         try:
             req = self.runtime.run(self._auth(conn).start_authorization(
                 self._challenges.get(conn["id"]), session_id=session, data={"connection": conn["id"]},
                 redirect_uri=back), 40)
         except PreRegistrationRequiredError as exc:
-            raise AppError(f"{conn['name']} only lets assistants connect that it has approved beforehand, and "
-                           "LifePilot isn't one of them") from exc
+            self._registered_only.add(conn["id"])
+            raise AppError(f"{conn['name']} only lets in assistants that are registered with it. The Apps page shows how "
+                           "you do that, if it lets you") from exc
         except OAuthError as exc:
             log.warning("%s: sign-in couldn't start: %s", conn["id"], exc)
             raise AppError(f"{conn['name']}'s sign-in page isn't available ({exc.reason.replace('_', ' ')})") from exc
@@ -456,7 +513,8 @@ class Connections:
 
 
 def _row(r: Mapping[str, Any]) -> dict[str, Any]:
-    return dict(r) | {"args": json.loads(r["args"] or "[]"), "enabled": bool(r["enabled"])}
+    known = catalogue.app(r["id"]) if r["source"] == "catalogue" else None          # its address may have moved since
+    return dict(r) | {"args": json.loads(r["args"] or "[]"), "enabled": bool(r["enabled"]), "url": known.url if known else r["url"]}
 
 
 def _known_agent(a: catalogue.KnownAgent) -> dict[str, Any]:

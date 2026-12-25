@@ -84,7 +84,7 @@ object SetUp {
     fun addTile(from: Activity) {
         if (Build.VERSION.SDK_INT < 33) return
         from.getSystemService(StatusBarManager::class.java).requestAddTileService(ComponentName(from, TalkTile::class.java),
-            from.getString(R.string.talk), Icon.createWithResource(from, R.drawable.ic_ring), from.mainExecutor) { }
+            from.getString(R.string.app_name), Icon.createWithResource(from, R.drawable.ic_ring), from.mainExecutor) { }
     }
 
     /** Asks your home screen to add the Talk button. False when it can't. */

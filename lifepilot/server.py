@@ -176,6 +176,12 @@ class KeyIn(BaseModel):
     key: str = Field(min_length=1, max_length=4000)
 
 
+class ClientIn(BaseModel):
+    """What an app gave you when you registered LifePilot with it."""
+    client_id: str = Field(max_length=500, pattern=r"^\s*\S+\s*$")
+    client_secret: str = Field(default="", max_length=2000, pattern=r"^\s*\S*\s*$")
+
+
 class GoogleIn(BaseModel):
     """Your own Google project's client, the first time; nothing after that."""
     client_id: str = Field(default="", max_length=200)
@@ -752,6 +758,12 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         text = str(exc)
         return HTTPException(status_code=status, detail=text[:1].upper() + text[1:])
 
+    def app_or_404(conn_id: str) -> dict:
+        conn = lp.connections.get(conn_id)
+        if conn is None or conn["kind"] != "app":
+            raise HTTPException(status_code=404, detail="That isn't connected")
+        return conn
+
     @app.get("/v1/connections", dependencies=[Depends(auth)])
     async def connections() -> dict:
         """What's connected, and what could be."""
@@ -830,6 +842,25 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             return lp.connections.check(conn_id)
         return await asyncio.to_thread(go)
 
+    @app.get("/v1/connections/{conn_id}/client", dependencies=[Depends(auth)])
+    async def how_to_register(conn_id: str, request: Request) -> dict:
+        """How to register LifePilot with an app that only lets in what's registered there."""
+        conn = app_or_404(conn_id)
+        try:
+            return await asyncio.to_thread(lp.connections.register, conn, base=str(request.base_url))
+        except AppError as exc:
+            raise conn_error(exc, 502) from exc
+
+    @app.put("/v1/connections/{conn_id}/client", dependencies=[Depends(auth)])
+    async def registered(conn_id: str, body: ClientIn) -> dict:
+        """Save what the app gave you, and go on to its sign-in. It stays on this computer, and no request ever returns it."""
+        conn = app_or_404(conn_id)
+        try:
+            await asyncio.to_thread(lp.connections.set_client, conn, body.client_id.strip(), body.client_secret.strip())
+        except AppError as exc:
+            raise conn_error(exc, 502) from exc
+        return {"path": f"/connect/{lp.connections.ticket(conn_id)}"}
+
     @app.delete("/v1/connections/{conn_id}", dependencies=[Depends(auth)])
     async def disconnect(conn_id: str) -> dict:
         try:
@@ -841,9 +872,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     @app.post("/v1/connections/{conn_id}/signin", dependencies=[Depends(auth)])
     async def sign_in_link(conn_id: str) -> dict:
         """A link to sign in to an app. It works for ten minutes, in any browser that can reach this server."""
-        conn = lp.connections.get(conn_id)
-        if conn is None or conn["kind"] != "app":
-            raise HTTPException(status_code=404, detail="That isn't connected")
+        app_or_404(conn_id)
         return {"path": f"/connect/{lp.connections.ticket(conn_id)}"}
 
     @app.get("/connect/{ticket}", response_class=HTMLResponse, include_in_schema=False)
@@ -862,7 +891,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
                                           lp.google.begin_sign_in, session=session, base=base)
         except (AppError, GoogleError) as exc:
             return pages.message(f"{name} can't be connected yet", f"{str(exc)[:1].upper()}{str(exc)[1:]}.",
-                                 status=502, back="/apps")
+                                 status=502, back=f"/apps#{conn_id}")
         page = pages.sign_in(name, url)
         page.set_cookie(SIGN_IN_COOKIE, session, max_age=1800, httponly=True, samesite="lax",
                         secure=base.startswith("https://"))

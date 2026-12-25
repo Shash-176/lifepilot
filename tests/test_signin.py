@@ -2,8 +2,10 @@
 import re
 import secrets
 import socket
+import sys
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime
 from html import unescape
 from zoneinfo import ZoneInfo
@@ -83,6 +85,16 @@ class Accounts:
 @pytest.fixture
 def vault():
     """An app at http://127.0.0.1:<port>/mcp that needs a sign-in."""
+    yield from open_vault(registers=True)
+
+
+@pytest.fixture
+def closed_vault():
+    """One that doesn't register assistants that ask for it."""
+    yield from open_vault(registers=False)
+
+
+def open_vault(registers):
     import uvicorn
     from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
     from mcp.server.mcpserver import MCPServer
@@ -93,7 +105,7 @@ def vault():
     site = f"http://127.0.0.1:{port}"
     app = MCPServer("Vault", auth_server_provider=accounts, log_level="ERROR", auth=AuthSettings(
         issuer_url=site, resource_server_url=f"{site}/mcp", validate_token_resource=False,
-        client_registration_options=ClientRegistrationOptions(enabled=True),
+        client_registration_options=ClientRegistrationOptions(enabled=registers),
         revocation_options=RevocationOptions(enabled=True)))
 
     @app.tool()
@@ -113,7 +125,7 @@ def vault():
 
 
 @pytest.fixture
-def web(vault):
+def web():
     lp = LifePilot(Settings(use_activitywatch=False, shadow_mode=False), Ledger(":memory:"))
     lp.address = "https://pc.example.ts.net"
     with TestClient(build_api(lp, token="t", heartbeat_s=None), base_url="http://127.0.0.1:8080") as c:
@@ -223,3 +235,83 @@ def test_the_api_adds_changes_and_lists_apps(web):
     bad = web.post("/v1/connections", json={"name": "x", "url": "http://8.8.8.8/mcp"}, headers=HEAD)
     assert bad.status_code == 422 and "isn't secure" in bad.json()["detail"]
     assert web.post("/v1/commands/app_action", json={"args": {}}, headers=HEAD).status_code == 404
+
+
+# ------------------------------------------------- apps that only let in what was registered with them by hand
+def by_hand(vault, back, scope=""):
+    """What you do in the app's developer settings: register LifePilot there, and copy what it gives you."""
+    from mcp.shared.auth import OAuthClientInformationFull
+    vault.clients["lp-1"] = OAuthClientInformationFull(
+        client_id="lp-1", client_secret="s3cret-s3cret", redirect_uris=[back], grant_types=["authorization_code", "refresh_token"],
+        response_types=["code"], token_endpoint_auth_method="client_secret_post", scope=scope or None)
+    return {"client_id": " lp-1 ", "client_secret": "s3cret-s3cret"}
+
+
+def test_an_app_that_wants_to_be_asked_first_says_how(web, closed_vault):
+    vault = closed_vault
+    assert web.post("/v1/connections", json={"name": "Vault", "url": vault.url}, headers=HEAD).json()["state"] == "sign_in"
+    page = web.get(web.post("/v1/connections/vault/signin", headers=HEAD).json()["path"])
+    assert page.status_code == 502 and "only lets in assistants that are registered with it" in page.text
+    assert 'href="/apps#vault"' in page.text                       # which opens the steps by itself
+    assert web.get("/v1/connections", headers=HEAD).json()["apps"][0]["state"] == "client"
+    how = web.get("/v1/connections/vault/client", headers=HEAD).json()
+    assert how["host"] == "127.0.0.1" and sum("{back}" in s for s in how["steps"]) == 1
+    assert re.fullmatch(r"http://127\.0\.0\.1:8080/oauth/[0-9a-f]{32}/callback", how["back"])
+    given = by_hand(vault, how["back"])
+    assert web.put("/v1/connections/vault/client", json={"client_id": "two words"}, headers=HEAD).status_code == 422
+    assert web.put("/v1/connections/vault/client", json=given).status_code == 401
+    path = web.put("/v1/connections/vault/client", json=given, headers=HEAD).json()["path"]
+    address = unescape(re.search(r'class="go"[^>]*href="([^"]+)"', web.get(path).text).group(1))
+    assert "client_id=lp-1" in address and "s3cret" not in address
+    done = web.get(come_back(address))
+    assert done.status_code == 200 and "Vault is connected" in done.text
+    listed = web.get("/v1/connections", headers=HEAD)
+    assert listed.json()["apps"][0]["state"] == "ready" and "s3cret" not in listed.text
+    assert web.post("/v1/connections/vault/check", headers=HEAD).json()["tools"][0]["name"] == "get_secret"
+    assert "s3cret" not in str([e.payload for e in web.lp.ledger.events()])
+    # it's forgotten with the app
+    kept = web.lp.connections.folder / "clients.json"
+    assert "s3cret" in kept.read_text() and (sys.platform == "win32" or kept.stat().st_mode & 0o077 == 0)
+    web.delete("/v1/connections/vault", headers=HEAD)
+    assert "s3cret" not in kept.read_text() and not vault.tokens
+
+
+def test_canva_is_set_up_once_and_then_works_like_any_other(web, closed_vault, monkeypatch):
+    from lifepilot.connections import catalogue
+    canva = replace(catalogue.app("canva"), url=closed_vault.url)
+    monkeypatch.setattr(catalogue, "APPS", (canva,))
+
+    class Model:
+        provider, model = "fake", "fake"
+
+        def __init__(self, *turns):
+            self.turns = list(turns)
+
+        def respond(self, *_):
+            return self.turns.pop(0)
+
+    def say(text, *turns):
+        web.lp.conversation = Conversation(web.lp, Model(*turns))
+        return web.post("/v1/chat", headers=HEAD, json={"text": text}).json()["messages"][-1]["meta"]
+    meta = say("connect Canva", Turn("", [ToolCall("connect_app", {"name": "canva"}, "1")]), Turn("The steps are on your screen."))
+    assert (meta["links"][0]["label"], meta["links"][0]["path"]) == ("Set up Canva", "/apps#canva")
+    assert meta["tools"][0]["message"].startswith("Canva only lets in assistants that are registered with it")
+    how = web.get("/v1/connections/canva/client", headers=HEAD).json()
+    assert how["url"] == canva.register_url and how["steps"] == list(canva.register) and "Canva MCP" in " ".join(how["steps"])
+    given = by_hand(closed_vault, how["back"], " ".join(canva.scopes))
+    page = web.get(web.put("/v1/connections/canva/client", json=given, headers=HEAD).json()["path"])
+    address = unescape(re.search(r'class="go"[^>]*href="([^"]+)"', page.text).group(1))
+    assert "design%3Acontent%3Aread" in address                                # the vault doesn't say what to ask for
+    assert "Canva is connected" in web.get(come_back(address)).text
+    assert set(next(iter(closed_vault.tokens.values())).scopes) == set(canva.scopes)
+    meta = say("what's the word?", Turn("", [ToolCall("use_app", {"app": "Canva", "request": "the word?"}, "1")]),
+               Turn("", [ToolCall("get_secret", {}, "2")]), Turn("mango"), Turn("It's mango."))
+    assert meta["tools"][0] == {"name": "use_app", "ok": True, "message": "mango"}
+
+
+def test_an_app_that_has_moved_is_found_at_its_new_address(web, closed_vault, monkeypatch):
+    from lifepilot.connections import catalogue
+    old = catalogue.app("linear")
+    web.lp.connections.add(known="linear")
+    monkeypatch.setattr(catalogue, "APPS", (replace(old, url=closed_vault.url),))
+    assert web.lp.connections.get("linear")["url"] == closed_vault.url

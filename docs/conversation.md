@@ -20,7 +20,8 @@ rebuilds like everything else and needs no separate storage.
    tasks, today's plan, spending, waiting approvals), the last 24 thread entries, and every command as
    a tool, including `search_history`.
 3. It may call tools for up to six rounds. Each call goes through `Commands.run`, so the rules and
-   approvals apply: it can't move money, and marking work done or dropping it needs your yes.
+   approvals apply: it can't move money, dropping work needs your yes, and so does marking it done unless you
+   just said that it is.
 4. A yes counts only right after LifePilot asked for it, and only for the command it asked about. The
    model can't confirm on your behalf.
 5. The answer is recorded with which tools ran.

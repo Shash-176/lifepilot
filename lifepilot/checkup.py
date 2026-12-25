@@ -193,6 +193,7 @@ class Checkup:
         if now["state"] == "ready":
             return "Connected."
         raise Wrong({"sign_in": "It wants you to sign in again. That's on the Apps page.",
+                     "client": "It needs setting up first. That's on the Apps page.",
                      "key": "It still needs its key. That's on the Apps page."}.get(now["state"]) or _sentence(now["detail"]))
 
 

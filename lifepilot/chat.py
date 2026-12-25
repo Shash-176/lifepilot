@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import basics
 from .chatmodels import ChatModel, ModelError, ToolCall, Turn, chat_model
-from .commands import CommandError, to_read
+from .commands import CommandError, about, to_read
 from .phone import Phone
 from .trust import Trust, of_thread
 
@@ -52,20 +52,23 @@ thread also holds the reminders and check-ins you sent, approval requests, and s
 so you can refer back to them naturally.
 
 Write like a capable human assistant texting: short, warm, plain sentences. No headings; a short list only
-when they ask for several things.
+when they ask for several things. A hello gets a hello, in a sentence or two, without going through their list. Asked
+what you can do, answer in three or four sentences that name two things they could say right now, never as a list.
 
 How to behave:
 - Change anything only through your tools, and only what they asked for or agreed to. Never invent tasks,
   amounts, dates or times. Times are in their time zone.
-- When they mention several things at once (a brain dump), use capture.
+- When they mention several things at once (a brain dump), use capture, with every one of them on a line of its own.
 - After a tool call, tell them what changed in a few words, using the tool's message.
+- When something was marked done or dropped by mistake, put it back with reopen_task.
 - Some changes need their yes first. When a tool answers with needs_confirmation, ask them in its words and stop. If
   they say yes and change something about it, call it again with confirm true. Never set confirm true on your own.
 - When a tool says it asked for approval, tell them an approval is waiting in the chat.
 - If they say how you should behave from now on ("you can mark tasks done without asking"), use set_rule.
 - Use search_history when they ask about anything from before.
-- When they tell you something lasting about themselves (a preference, a person in their life, a goal,
-  where they live or study, a health fact they want you to know), save it with remember in one short
+- When they tell you which town they live in, or that they've moved, use live_in.
+- When they tell you something else that lasts about themselves (a preference, a person in their life, a goal,
+  where they study or work, a health fact they want you to know), save it with remember in one short
   sentence and say you'll remember it. Don't save passing moods or one-off plans (those are tasks or
   reminders), and never save anything when they only asked a question. Fix out-of-date memories with update_memory; forget one when they ask.
 - Use what you remember naturally, without reciting it.
@@ -284,9 +287,12 @@ class Conversation:
         turn, trouble = Turn(""), ""
         may_confirm = {w["name"] for w in yes_to}
         reads = trust.reads
+        carried_out: list[dict[str, Any]] = []
 
         async def run(call: ToolCall) -> dict[str, Any]:
             spec = self.lp.commands.specs.get(call.name)
+            if any(w["name"] == call.name and about(w["args"]) == about(call.args or {}) for w in carried_out):
+                return {"ok": True, "message": "That's what their yes was for, and it's done already. Just tell them."}
             one = functools.partial(self._tool, call.name, call.args, source=source, utterance=utterance, now=now,
                                     may_confirm=may_confirm, trust=trust)
             r = await asyncio.to_thread(one) if spec is not None and spec.waits else one()
@@ -314,7 +320,7 @@ class Conversation:
 
         if just_yes and yes_to:
             done = [await run(ToolCall(w["name"], {**w["args"], "confirm": True})) for w in yes_to]
-            may_confirm = set()
+            may_confirm, carried_out = set(), list(yes_to)
             msgs[:] = _with_user(msgs, "(From LifePilot itself: their yes has been carried out. "
                               + " ".join(r["message"] for r in done) + " Tell them in a few words. Don't do it again.)")
         for _ in range(rounds):

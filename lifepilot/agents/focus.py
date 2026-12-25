@@ -169,6 +169,23 @@ class FocusPilot:
     def drop(self, task_id: int, now: datetime, *, actor: str = "user", cause: int | None = None) -> int:
         return self.ledger.record("task.dropped", actor, {"task": task_id}, ts=now, cause=cause)
 
+    def closed(self, task_id: int | None = None) -> dict | None:
+        """The task that was marked done or dropped: this one, or the last."""
+        if task_id is None:
+            row = self.ledger.one("SELECT json_extract(payload, '$.task') AS id FROM events "
+                                  "WHERE type IN ('task.completed','task.dropped') ORDER BY id DESC LIMIT 1")
+            task_id = row["id"] if row else 0
+        row = self.ledger.one("SELECT * FROM tasks WHERE id=?", task_id)
+        return dict(row) if row else None
+
+    def closed_since(self, since: datetime) -> list[dict]:
+        return [dict(r) for r in self.ledger.query(
+            "SELECT * FROM tasks WHERE status IN ('done','dropped') AND finished>=? ORDER BY finished DESC",
+            since.isoformat(timespec="seconds"))]
+
+    def reopen(self, task_id: int, now: datetime, *, actor: str = "user", cause: int | None = None) -> int:
+        return self.ledger.record("task.reopened", actor, {"task": task_id}, ts=now, cause=cause)
+
     def breadcrumb(self, task_id: int, text: str, now: datetime, *,
                    actor: str = "user", cause: int | None = None) -> int:
         return self.ledger.record("task.breadcrumb", actor, {"task": task_id, "text": text},

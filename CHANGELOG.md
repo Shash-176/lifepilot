@@ -14,6 +14,9 @@ with other AI agents.
   tells you when a job finishes, in the middle of a talk too.
 * A step that needs your yes runs only after LifePilot asked for it out loud (or on a card) and you answered, and what
   runs is what the question described.
+* What you've just said yourself needs no second yes: "I finished the essay" ticks it off, "ask me before you move a task"
+  sets that rule. "No, it isn't done" puts a task back on the list.
+* A brain dump keeps every piece, however you string them together. An idea or a remark after a payment used to get lost.
 * The voice model gets the tools a talk needs most. `anything_else` passes the rest to the chat model.
 * The weather, now or for a day in the next two weeks, from Open-Meteo.com (free, no key). It asks once where you live.
 * Web search works with a free Gemini key: it goes through search services that need none. Google leaves its own search out
@@ -40,6 +43,8 @@ with other AI agents.
 **Other apps and agents** ([docs/connections.md](docs/connections.md))
 * Connect Notion, Todoist, Canva, Linear, GitHub, Zapier, Hugging Face, DeepWiki, or any app with an MCP server, by
   saying so or on the new Apps page. You sign in on the app's own page. `use_app` then does what you ask there.
+* An app that only lets in assistants registered with it, such as Canva, shows how you do that, and takes the client ID and
+  secret it gives you.
 * Looking things up and changing your own things runs. Sending, sharing and deleting asks first. Moving money never
   runs. Each app can be set to ask before any change, or only to look.
 * Give a task to Claude, ChatGPT Codex, Antigravity, or any agent that speaks A2A, with `ask_agent`. A quick answer
@@ -54,6 +59,8 @@ with other AI agents.
 * "Hey Jarvis", heard by a small model on the phone itself. Also: the assistant button, a quick settings tile and a
   home screen widget.
 * Settings with one button per permission. Bank alerts moved there. A notice of the open-source work inside.
+* A talk starts after the phone restarted, too. Android 15 and newer refuse the microphone to what began with the phone, so
+  LifePilot makes way for a fresh start of itself.
 * Talks you start are no longer phone calls to Android: they quiet your music and give it back.
 * When it can't find a name ("Maria"), it suggests the contacts that sound like it ("Riya").
 * A third of the size, and much faster: it's now a release build.
@@ -84,6 +91,7 @@ with other AI agents.
   order buttons to you.
 * Its browser follows links that open a new page, picks from dropdowns, keeps a page for each conversation, and gives up on
   a page that hangs.
+* A page that only answers a browser, or is empty without its scripts, is now read by LifePilot's own browser.
 * A link in a saved result shows which site it leads to, whatever its text says.
 * A bank alert counts only from a name or a short number, as banks send them. "Money credited" from an ordinary phone number
   is a well-known trick.
@@ -102,7 +110,7 @@ with other AI agents.
 * "Is everything working?" LifePilot tries its voice, the AI model, the web search, the weather, the line to your phone and
   each connected app, and says what needs a look and what helps. `python -m lifepilot checkup` does the same, and an update
   on the laptop ends with it.
-* `python -m exam`: 48 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and
+* `python -m exam`: 50 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and
   phone, and is marked on what it changed, not only on what it said. `--rehearse` runs it without a model.
 
 **Your data**

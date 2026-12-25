@@ -47,7 +47,7 @@ Everything here is free. You need a Windows laptop (or any Linux machine) that s
 * It asks first before anything reaches other people, is deleted, or is hard to undo. Your yes covers exactly what it
   described, and nothing else can say it for you: not an email, a web page, or another agent.
 * It never moves money and never types passwords, card numbers or one-time codes.
-* To change this, just say so: "from now on you can mark things done without asking".
+* To change this, just say so: "from now on, ask me before you move a task".
 
 Everything it does is written to a log on your computer, with what you said that led to it.
 
@@ -91,5 +91,5 @@ pytest
 cd android && ./gradlew testDebugUnitTest
 ```
 
-`python -m exam` puts 48 everyday requests to your real models, each with a made-up person, day and phone, and marks what
+`python -m exam` puts 50 everyday requests to your real models, each with a made-up person, day and phone, and marks what
 came of them. `--aloud` speaks them. `--rehearse` runs it without a model.

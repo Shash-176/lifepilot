@@ -110,6 +110,8 @@ for you and for the assistant, it is **do**, **ask** or **never**:
 * The assistant does everyday things (add, start, move, log) and asks before marking work done,
   dropping it or changing a rule. On a call it asks you there and then; in the background it
   leaves an approval card (`GET /v1/approvals`) with a recommendation: allow once, always, or deny.
+* Your own words can be the yes: "I finished the essay" or "ask me before you move a task" needs no second one
+  (`Policy.said_so`). That goes for a few plain wordings of those two only, never for dropping or deleting.
 * Never: moving money. No rule or approval can lift it.
 * Standing rules: say "from now on you can mark things done without asking" on a call, or use
   `PUT /v1/rules`. `GET /v1/rules` shows the whole table.

@@ -7,9 +7,9 @@ import asyncio
 
 import pytest
 
-from exam.__main__ import Perfect, typed
+from exam.__main__ import Perfect, Result, typed
 from exam.cases import CASES
-from exam.world import scratch
+from exam.world import Said, scratch
 from lifepilot.config import Settings
 
 OFFLINE = [c for c in CASES if not c.online]
@@ -26,7 +26,7 @@ def test_the_checks_notice_when_nothing_happens():
     talk_only = {c.name for c in OFFLINE if all(isinstance(s, str) for s in c.ideal)}
     passed = {c.name for c in OFFLINE if not asyncio.run(typed(c, Settings(), lambda w: Perfect(w, ("Sure, done!",) * 3))).wrong}
     # these are about not doing something, so doing nothing is right
-    assert passed <= talk_only | {"does it fit", "change your mind", "nobody by that name"}, passed
+    assert passed <= talk_only | {"does it fit", "change your mind", "nobody by that name", "not done after all"}, passed
 
 
 def test_nothing_of_yours_is_in_the_made_up_world(tmp_path):
@@ -50,6 +50,26 @@ def test_every_spoken_line_has_a_recording():
         s = aloud.sound(words)
         assert 0.4 < len(s) / aloud.RATE < 6 and 6000 < abs(s).max() < 32700, words
     assert {aloud.clip(w).name for w in lines} == {p.name for p in aloud.VOICES.glob("*.ogg")}
+
+
+def test_the_spoken_exam_starts(monkeypatch, tmp_path):
+    """From the command line to its first case, and in words when something's missing."""
+    pytest.importorskip("av")
+    pytest.importorskip("pipecat")
+    from exam import __main__ as exam, aloud
+    env, asked = tmp_path / "exam.env", []
+
+    async def one(case, real, model=None):
+        asked.append((case.name, real.google_api_key))
+        return Result(case, [], [Said("Done.", [], False, 0.5, 0)])
+    monkeypatch.setattr(aloud, "one", one)
+    monkeypatch.setattr("sys.argv", ["exam", "--aloud", "--env", str(env), "--only", "log a payment"])
+    monkeypatch.setenv("GOOGLE_API_KEY", "k")
+    env.write_text("")
+    assert asyncio.run(exam.main()) == 0 and asked == [("log a payment", "k")]
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
+    with pytest.raises(SystemExit, match="GOOGLE_API_KEY"):
+        asyncio.run(exam.main())
 
 
 @pytest.mark.parametrize("name", ["text someone", "log a payment", "cutting in", "saying goodbye", "a break in the line"])

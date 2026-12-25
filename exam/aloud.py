@@ -334,8 +334,8 @@ async def extra(e: Extra, real: Settings, hook: Hook | None = None):
 
 
 async def exam(cases: list[Case], real: Settings, only: str = "") -> AsyncIterator[Any]:
-    from lifepilot.server import voice_trouble
-    if why := voice_trouble(real):
+    from lifepilot.voice import missing
+    if why := missing(real):
         raise SystemExit(why)
     for c in cases:
         yield await one(c, real)

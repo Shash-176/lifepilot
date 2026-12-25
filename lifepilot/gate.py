@@ -14,6 +14,7 @@ import contextlib
 import http.client
 import ipaddress
 import logging
+import re
 import socket
 import socketserver
 import threading
@@ -30,6 +31,7 @@ IDLE_S = 120
 MAX_SENT = 5_000_000          # the most a page may send in one plain http request
 OWN_NETWORK = "that's an address on your own network, which I don't read"
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_NUMBERS = re.compile(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+)){0,3}")
 _OWN_NAMES = (".localhost", ".local", ".internal", ".ts.net", ".lan", ".home", ".home.arpa")
 # These belong to one connection, not to the message that travels over it.
 _ONE_HOP = frozenset({"connection", "proxy-connection", "keep-alive", "proxy-authorization", "proxy-authenticate", "te",
@@ -57,6 +59,8 @@ def look_up(host: str, port: int) -> list[str]:
     if name == "localhost" or name.endswith(_OWN_NAMES):
         raise WebError(OWN_NETWORK)
     try:
+        if _NUMBERS.fullmatch(name):                 # 127.1 and 2130706433 are addresses too, but not to Windows
+            name = socket.inet_ntoa(socket.inet_aton(name))
         found = socket.getaddrinfo(name, port, proto=socket.IPPROTO_TCP)
     except (OSError, UnicodeError) as exc:
         raise WebError(f"couldn't find {host}") from exc

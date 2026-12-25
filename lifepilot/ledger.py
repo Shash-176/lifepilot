@@ -399,6 +399,8 @@ class Ledger:
         elif t == "task.dropped":
             x("UPDATE tasks SET status='dropped', finished=?, started=NULL, timebox_min=NULL WHERE id=?",
               (ev.ts, p["task"]))
+        elif t == "task.reopened":
+            x("UPDATE tasks SET status='open', finished=NULL, actual_min=NULL, touched=? WHERE id=?", (ev.ts, p["task"]))
         elif t == "task.snoozed":
             until = datetime.fromisoformat(ev.ts) + timedelta(minutes=p.get("minutes", 0))
             x("UPDATE tasks SET snoozes=snoozes+1, snoozed_until=? WHERE id=?",

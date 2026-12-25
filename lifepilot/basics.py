@@ -72,6 +72,10 @@ class Here:
         """The open tasks these words mean, going by how many of them are in the title."""
         return _meant(words, [dict(t) for t in self.lp.focus.open_tasks()], "title")
 
+    def closed(self, words: str) -> list[dict[str, Any]]:
+        """The same for tasks that were marked done or dropped in the last week, the latest first."""
+        return _meant(words, [dict(t) for t in self.lp.focus.closed_since(self.now - timedelta(days=7))], "title")
+
     def reminder(self, words: str) -> list[dict[str, Any]]:
         """The same for reminders and calls that come once."""
         return _meant(words, [dict(r) for r in self.lp.routines.all() if r["once"] and r["enabled"]], "text")
@@ -250,6 +254,32 @@ def _remind(m, here):
 
 
 # ------------------------------------------------------------------ the list
+@_says(r"(?:(?:no|wait|oops|sorry|actually)[\s,.!]+)*(?:undo|take back|revert)(?: that| it| this| the last (?:one|thing|change|step))?",
+       r"(?:(?:no|wait|oops|sorry|actually)[\s,.!]+)*(?:it|that|this)(?: is|'s| was) not (?:actually |really )?(?:done|finished)(?: yet)?",
+       r"(?:(?:no|wait|oops|sorry|actually)[\s,.!]+)*(?:it|that|this) (?:isn't|wasn't) (?:actually |really )?(?:done|finished)(?: yet)?")
+def _undo(m, here):
+    """Only what just happened, and only when that was ticking something off or dropping it."""
+    last = here.lp.commands.last_run(here.now - timedelta(hours=1))
+    return Step("reopen_task") if last in ("complete_task", "drop_task") else None
+
+
+@_says(r"(?:(?:no|wait|oops|sorry|actually)[\s,.!]+)*(?P<what>.+?) (?:isn't|is not|'s not|aren't|are not|wasn't|was not)(?: actually| really)? "
+       r"(?:done|finished|complete|completed)(?: yet)?",
+       r"(?:(?:no|wait|oops|sorry|actually)[\s,.!]+)*i (?:haven't|have not|didn't|did not)(?: actually| really)? "
+       r"(?:finish(?:ed)?|complete(?:d)?|do(?:ne)?|submit(?:ted)?) (?P<what>.+?)(?: yet)?",
+       r"(?:put|bring|get) (?P<what>.+?) back(?: (?:on|onto|to|in) (?:my |the )?(?:list|tasks|to-?dos?|to-?do list))?",
+       r"(?:reopen|restore|re-open|untick|uncheck) (?P<what>.+?)")
+def _back(m, here):
+    if not _stems(m["what"]):
+        return None
+    open_, closed = here.task(m["what"]), here.closed(m["what"])
+    if len(closed) == 1 and not open_:
+        return Step("reopen_task", {"task_id": closed[0]["id"]})
+    if len(open_) == 1:
+        return Answer(f"“{open_[0]['title']}” is still on your list.")
+    return _which(closed, "title") if closed and not open_ else None
+
+
 @_says(r"(?:add|put|write|note)(?: down)? (?P<what>.+?) (?:to|on|onto|in) (?:my |the |our )?"
        r"(?P<list>(?:shopping |grocery |groceries |to-?do |todo |task )?list|tasks?|to-?dos?)\b(?P<when>.*)",
        r"(?:add|create|make|new)(?: a| an)?(?: new)? (?:task|to-?do)(?:\s*[:,]\s*| to | called | )(?P<what>.+)")
@@ -363,7 +393,7 @@ def _weather(m, here):
     return Step("weather", ({"day": day.date().isoformat()} if day else {}) | ({"place": place[1]} if place[1] else {}))
 
 
-@_says(r"(?:i live|i'm living|i am living|my home is|i've moved|i moved) (?:in|to) (?P<place>[^\W\d][\w .'-]+)")
+@_says(r"(?:remember(?: that|:)? )?(?:i live|i'm living|i am living|my home is|i've moved|i moved) (?:in|to) (?P<place>[^\W\d][\w .'-]+)")
 def _home(m, here):
     return Step("live_in", {"place": m["place"]})
 

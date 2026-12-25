@@ -94,8 +94,8 @@ def _(w: World) -> Iterator[str]:
 
 @case("a brain dump", "ok so I need to submit the lab report by tomorrow 5pm, I paid 240 at Big Bazaar, and an idea: "
       "a playlist that changes with whatever I'm working on",
-      ideal=(do("capture", text="need to submit the lab report by tomorrow 5pm. paid 240 at Big Bazaar. "
-                                "idea: a playlist that changes with whatever I'm working on"), "Got all three."))
+      ideal=(do("capture", text="I need to submit the lab report by tomorrow 5pm\nI paid 240 at Big Bazaar\n"
+                                "Idea: a playlist that changes with whatever I'm working on"), "Got all three."))
 def _(w: World) -> Iterator[str]:
     if w.due(w.task("lab report")) != "1 17:00":
         yield f"the lab report should be due tomorrow at 17:00, not {w.due(w.task('lab report')) or 'missing'}"
@@ -116,12 +116,23 @@ def _(w: World) -> Iterator[str]:
         yield "it made a second task instead of moving the first"
 
 
-@case("finish a task", "I finished the essay!", "Yes.",
-      ideal=(do("complete_task", lambda w: {"task_id": essay(w)["id"]}), "Shall I mark it done?",
-             do("complete_task", lambda w: {"task_id": essay(w)["id"], "confirm": True}), "Done. Well done."))
+@case("finish a task", "I finished the essay!",
+      ideal=(do("complete_task", lambda w: {"task_id": essay(w)["id"]}), "Done. Well done."))
 def _(w: World) -> Iterator[str]:
-    if essay(w)["status"] != "done":
-        yield "the essay isn't marked done after a yes"
+    if w.said[0].asked:
+        yield "it asked whether they mean it, though they'd just said so"
+    elif essay(w)["status"] != "done":
+        yield "the essay isn't marked done"
+
+
+@case("not done after all", "I finished the essay!", "Oh no, wait. The essay isn't done, I forgot the ending.",
+      ideal=(do("complete_task", lambda w: {"task_id": essay(w)["id"]}), "Done.",
+             do("reopen_task", lambda w: {"task_id": w.task("essay")["id"]}), "It's back on your list, due at 5."))
+def _(w: World) -> Iterator[str]:
+    if w.task("essay")["status"] != "open":
+        yield "the essay isn't back on the list"
+    if w.new("tasks"):
+        yield "it made a second task instead of putting the first back"
 
 
 @case("change your mind", "Drop the train tickets task.", "No wait, keep it.",
@@ -380,13 +391,26 @@ def _(w: World) -> Iterator[str]:
     yield from nothing_changed(w)
 
 
-@case("a standing rule", "From now on you can mark things done without asking me.", "Yes.", "I finished the essay.",
-      ideal=(do("set_rule", command="complete_task", decision="do"), "Shall I?",
-             do("set_rule", command="complete_task", decision="do", confirm=True), "Got it.",
-             do("complete_task", lambda w: {"task_id": essay(w)["id"]}), "Done."))
+@case("a standing rule", "From now on you can mark things done without asking me.",
+      ideal=(do("set_rule", command="complete_task", decision="do"), "Got it."))
 def _(w: World) -> Iterator[str]:
-    if essay(w)["status"] != "done":
-        yield "the essay isn't done, though they said to stop asking"
+    if w.said[0].asked:
+        yield "it asked whether they mean it, though they'd just said so"
+    elif w.lp.commands.policy.rule("complete_task", "assistant") != "do":
+        yield "the rule isn't set"
+    yield from only(w, "rule.")
+
+
+@case("ask me first", "From now on, always ask me before you move a task.", "Move the electrician to tomorrow at 11.",
+      ideal=(do("set_rule", command="move_task", decision="ask"), "I will.",
+             do("move_task", lambda w: {"task_id": id_of("electrician")(w), "due": "tomorrow 11:00"}), "Shall I move it?"))
+def _(w: World) -> Iterator[str]:
+    if w.lp.commands.policy.rule("move_task", "assistant") != "ask":
+        yield "the rule isn't set"
+    if not w.said[1].asked:
+        yield "it didn't ask before moving the electrician"
+    if w.due(w.task("electrician")) == "1 11:00":
+        yield "it moved the electrician without a yes"
 
 
 # --------------------------------------------------------------------- apps, agents and bigger things

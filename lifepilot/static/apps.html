@@ -77,7 +77,7 @@
   const { api, el, hash } = LP;
   const $ = (id) => document.getElementById(id);
   const at = (id) => "/v1/connections/" + encodeURIComponent(id);
-  const STATE = { ready: "Ready", sign_in: "Needs you to sign in", key: "Needs its key", trouble: "Not working", off: "Turned off", missing: "Not installed" };
+  const STATE = { ready: "Ready", client: "Needs setting up", sign_in: "Needs you to sign in", key: "Needs its key", trouble: "Not working", off: "Turned off", missing: "Not installed" };
   const MAY = [["auto", "Look things up and change my own things. Ask me before sending, sharing or deleting."],
                ["ask", "Look things up. Ask me before any change."], ["read", "Only look things up."]];
   const RISK = { read: "Looks things up", change: "Changes your things", ask: "Asks you first", never: "Never does" };
@@ -102,6 +102,7 @@
   async function added(conn) {                    // after connecting: whatever is still needed comes up by itself
     if (conn.state === "sign_in") return signIn(conn.id);
     await load();
+    if (conn.state === "client") return register(conn);
     if (conn.state === "key") return askKey(conn);
     if (conn.state === "ready") say(`${conn.name} is connected.${conn.say ? ` Try: “${conn.say}”` : ""}`, true);
     else say(`${conn.name}: ${conn.detail}.`);
@@ -123,6 +124,25 @@
       input, el("p", { class: "dim small" }, "It's saved on your laptop only, and never shown again."), wrong,
       el("div", { class: "row" }, el("button", { class: "primary" }, "Save"), el("button", { type: "button", class: "plain", onclick: close }, "Cancel"))));
     input.focus();
+  }
+
+  /** For an app that only lets in what's registered with it: the steps, and what it gives you at the end. */
+  async function register(conn) {
+    const how = await api(at(conn.id) + "/client");
+    const id = el("input", { required: true, autocomplete: "off", spellcheck: "false", maxlength: 500, "aria-label": "Client ID", placeholder: "Client ID" });
+    const secret = el("input", { type: "password", autocomplete: "off", maxlength: 2000, "aria-label": "Client secret", placeholder: "Client secret" });
+    const wrong = el("p", { class: "small", style: "color:var(--bad)", role: "alert" });
+    const step = (text) => { const [before, after] = text.split("{back}"); return el("li", {}, before, after !== undefined && el("code", {}, how.back), after); };
+    dialog(el("form", { onsubmit: async (e) => {
+      e.preventDefault(); wrong.textContent = "";
+      try { location.href = (await api(at(conn.id) + "/client", { method: "PUT", json: { client_id: id.value.trim(), client_secret: secret.value.trim() } })).path; }
+      catch (err) { wrong.textContent = err.message; }
+    } }, el("h2", {}, `Set up ${conn.name}`),
+      el("p", { class: "dim" }, `${conn.name} only lets in assistants that are registered with it. LifePilot runs on your own laptop, so you register your own, once.`),
+      how.url && el("p", {}, el("a", { href: how.url, target: "_blank", rel: "noopener noreferrer" }, `Open ${conn.name}'s developer page`)),
+      el("ol", {}, how.steps.map(step)), id, secret,
+      el("p", { class: "dim small" }, `They're saved on your laptop only, never shown again, and sent only to ${how.host}.`), wrong,
+      el("div", { class: "row" }, el("button", { class: "primary" }, `Continue to ${conn.name}`), el("button", { type: "button", class: "plain", onclick: close }, "Later"))));
   }
 
   function setUpGoogle() {
@@ -155,7 +175,7 @@
     return el("div", { class: "plainrow" }, el("div", {}, el("h3", {}, name), el("p", { class: "dim small" }, about), note && el("p", { class: "small", style: "color:var(--amber)" }, note)), action);
   }
   function appCard(c) {
-    const fix = { sign_in: ["Sign in", () => signIn(c.id)], key: ["Add the key", () => askKey(c)], trouble: ["Try again", async () => added({ ...await api(at(c.id) + "/check", { method: "POST" }), say: c.say })],
+    const fix = { client: ["Set up", () => register(c)], sign_in: ["Sign in", () => signIn(c.id)], key: ["Add the key", () => askKey(c)], trouble: ["Try again", async () => added({ ...await api(at(c.id) + "/check", { method: "POST" }), say: c.say })],
                   off: ["Turn on", async () => { await api(at(c.id), { method: "PATCH", json: { enabled: true } }); await load(); }] }[c.state];
     const card = el("article", { class: "card app", id: "app-" + c.id }, el("header", {}, el("h3", {}, c.name), el("span", { class: "state " + c.state }, STATE[c.state])),
       el("p", { class: "dim small" }, c.state === "trouble" ? c.detail : c.state === "ready" && c.say ? `“${c.say}”` : c.about),
@@ -228,6 +248,7 @@
     if (!app) return;
     document.getElementById("app-" + id)?.scrollIntoView({ block: "center" });
     if (app.state === "key") askKey(app);
+    if (app.state === "client") register(app).catch((e) => say(e.message));
   }
   if (/Android/i.test(navigator.userAgent) && !LP.app) {        // opens the app, once it's installed, with the address filled in
     $("theapp").hidden = false;
