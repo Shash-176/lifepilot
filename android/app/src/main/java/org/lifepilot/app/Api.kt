@@ -150,10 +150,16 @@ class Api(private val settings: Settings) {
             if (e.code in listOf(401, 403, 404, 405)) null else throw e
         }
 
+        /** Whether the server lets this token in. */
+        fun accepts(server: String, token: String): Boolean = try {
+            read(Request.Builder().url("$server/v1/home").header("Authorization", "Bearer $token").build())
+            true
+        } catch (e: ApiException) { if (e.code == 401) false else throw e }
+
         /** What went wrong, for a person. */
         fun words(e: Throwable): String = when {
             e is ApiException && e.code == 404 -> "LifePilot on the laptop is an older version. Update it, then try again."
-            e is ApiException && e.code == 401 -> "LifePilot no longer accepts this phone's token. Connect it again in Settings."
+            e is ApiException && e.code == 401 -> "LifePilot doesn't accept this phone any more. Connect it again."
             e is ApiException -> e.message ?: "That didn't work."
             e is IOException -> "LifePilot isn't reachable. Is the laptop on, and Tailscale?"
             else -> e.message ?: "Something went wrong."

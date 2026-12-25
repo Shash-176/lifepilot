@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.MediaStore
+import android.provider.Settings as AndroidSettings
 import android.telecom.TelecomManager
 import android.telephony.PhoneNumberUtils
 import android.telephony.TelephonyManager
@@ -53,7 +54,7 @@ class PhoneActions(private val context: Context, private val show: (Card) -> Uni
     private val audio: AudioManager = context.getSystemService(AudioManager::class.java)
 
     fun can(): List<String> = buildList {
-        addAll(listOf("open_app", "open_link", "text_someone", "directions", "play", "media", "phone_status",
+        addAll(listOf("open_app", "open_link", "open_setting", "text_someone", "directions", "play", "media", "phone_status",
             "read_notifications", "answer_notification"))
         if (pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) add("phone_call")
         if (Intent(AlarmClock.ACTION_SET_ALARM).resolveActivity(pm) != null) add("set_alarm")
@@ -64,6 +65,7 @@ class PhoneActions(private val context: Context, private val show: (Card) -> Uni
         when (action) {
             "open_app" -> openApp(args.getString("name"))
             "open_link" -> openLink(args.getString("url"), args.optString("title"))
+            "open_setting" -> openSetting(args.getString("which"))
             "phone_call" -> phoneCall(args.getString("who"))
             "text_someone" -> textSomeone(args.getString("who"), args.getString("text"), args.optString("app") == "sms")
             "set_alarm" -> setAlarm(args)
@@ -119,6 +121,13 @@ class PhoneActions(private val context: Context, private val show: (Card) -> Uni
         if (!Regex("https?://.+", RegexOption.IGNORE_CASE).matches(url)) return Answer(false, "That isn't a web address.")
         val to = Uri.parse(url)
         return open(Intent(Intent.ACTION_VIEW, to), "Open " + title.ifBlank { to.host.orEmpty() }, "It's open on their phone.")
+    }
+
+    private fun openSetting(which: String): Answer {
+        val name = if (which == "all") "Settings" else SETTING_NAMES[which] ?: which.replaceFirstChar { it.uppercase() }
+        val done = "$name is open on their phone. They switch it there."
+        SETTINGS[which]?.let { return open(Intent(it), name, done) }
+        return open(Intent(AndroidSettings.ACTION_SETTINGS), "Settings", "The phone's settings are open.")
     }
 
     private fun directions(place: String, by: String): Answer {
@@ -287,6 +296,8 @@ class PhoneActions(private val context: Context, private val show: (Card) -> Uni
                 val most = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                 audio.setStreamVolume(AudioManager.STREAM_MUSIC, (level / 100f * most).roundToInt(), AudioManager.FLAG_SHOW_UI)
             }
+            "vibrate" -> audio.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+            "ring" -> audio.ringerMode = AudioManager.RINGER_MODE_NORMAL
             else -> return Answer(false, "This phone can't do that.")
         }
         return Answer(true, "Done.")
@@ -359,6 +370,15 @@ class PhoneActions(private val context: Context, private val show: (Card) -> Uni
         private val WHATSAPP = listOf("com.whatsapp", "com.whatsapp.w4b")
         private val PLAYERS = listOf("com.spotify.music", "com.google.android.apps.youtube.music", "com.jio.media.jiobeats",
             "com.gaana", "com.apple.android.music", "com.amazon.mp3", YOUTUBE)
+        private val SETTING_NAMES = mapOf("wifi" to "Wi-Fi")
+        private val SETTINGS = mapOf(
+            "wifi" to AndroidSettings.Panel.ACTION_WIFI, "mobile data" to AndroidSettings.Panel.ACTION_INTERNET_CONNECTIVITY,
+            "bluetooth" to AndroidSettings.ACTION_BLUETOOTH_SETTINGS, "hotspot" to "android.settings.TETHER_SETTINGS",
+            "airplane mode" to AndroidSettings.ACTION_AIRPLANE_MODE_SETTINGS,
+            "do not disturb" to AndroidSettings.ACTION_ZEN_MODE_PRIORITY_SETTINGS, "battery" to Intent.ACTION_POWER_USAGE_SUMMARY,
+            "display" to AndroidSettings.ACTION_DISPLAY_SETTINGS, "sound" to AndroidSettings.ACTION_SOUND_SETTINGS,
+            "location" to AndroidSettings.ACTION_LOCATION_SOURCE_SETTINGS, "apps" to AndroidSettings.ACTION_APPLICATION_SETTINGS,
+            "storage" to AndroidSettings.ACTION_INTERNAL_STORAGE_SETTINGS)
         private val EMERGENCY = setOf("100", "101", "102", "108", "112", "181", "911", "999", "1091", "1098")
     }
 }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.time.LocalTime
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
@@ -27,7 +28,7 @@ import kotlin.coroutines.suspendCoroutine
 class MainActivity : TalkActivity() {
     private lateinit var settings: Settings
     private var home by mutableStateOf<Home?>(null)
-    private var reach by mutableStateOf("")                  // why the laptop can't be reached, if it can't
+    private var trouble by mutableStateOf<Exception?>(null)  // why the laptop didn't answer, if it didn't
     private var left by mutableStateOf(0)                    // things not yet allowed on this phone
     private var connecting by mutableStateOf<String?>(null)  // the address being connected to, or null when it's done
     private var unlocking by mutableStateOf(false)
@@ -103,8 +104,8 @@ class MainActivity : TalkActivity() {
         if (!settings.configured) return
         try {
             home = withContext(Dispatchers.IO) { Api(settings).home() }
-            reach = ""
-        } catch (e: Exception) { reach = Api.words(e) }
+            trouble = null
+        } catch (e: Exception) { trouble = e }
     }
 
     /** Lets the server know this phone, and brings bank alerts and backup alarms up to date. */
@@ -148,10 +149,18 @@ class MainActivity : TalkActivity() {
             else -> {
                 val said = home
                 val notes = said?.glance.orEmpty() + if (left > 0) listOf("Set up this phone: $left left" to SETTINGS) else emptyList()
-                TalkScreen(view.copy(trouble = view.trouble.ifEmpty { if (view.open) "" else reach }), this, hello(said?.name.orEmpty()),
-                    notes, said?.say.orEmpty(), fix = if (reach.isEmpty() || view.open) null else SetUp.tailscale(this))
+                val why = trouble.takeIf { !view.open }
+                TalkScreen(view.copy(trouble = view.trouble.ifEmpty { why?.let { Api.words(it) }.orEmpty() }), this,
+                    hello(said?.name.orEmpty()), notes, said?.say.orEmpty(), fix = why?.let { fix(it) })
             }
         }
+    }
+
+    /** The button that goes with a trouble: connect again when the phone isn't let in, Tailscale when nothing answers. */
+    private fun fix(why: Exception): Pair<String, () -> Unit>? = when {
+        why is ApiException && why.code == 401 -> "Connect again" to { connecting = settings.serverUrl }
+        why is IOException && why !is ApiException -> SetUp.tailscale(this)
+        else -> null
     }
 
     override fun ring() {

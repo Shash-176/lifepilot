@@ -20,9 +20,15 @@ android {
         targetSdk = 37
         versionCode = 3
         versionName = "0.7.0"
-        // arm64 covers nearly every phone in use; x86_64 is for the emulator.
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         buildConfigField("boolean", "HAS_FIREBASE", hasFirebase.toString())
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // One app file for phones, and one for the emulator, so neither carries the other's voice library.
+    splits.abi {
+        isEnable = true
+        reset()
+        include("arm64-v8a", "x86_64")
     }
 
     buildFeatures {
@@ -59,6 +65,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("com.google.firebase:firebase-messaging:26.0.3")
+    implementation("com.google.ai.edge.litert:litert:1.4.2")            // runs the small "Hey Jarvis" model on the phone
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20261213")
@@ -66,4 +73,7 @@ dependencies {
     testImplementation(composeBom)
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

@@ -154,8 +154,7 @@ class Talk:
         now = self._moved = self._now()
         self._words.append((now, text))
         i = len(self.turns)                        # past an answer, or a change, that only just began
-        while not typed and i and self.turns[i - 1].who != "you" and now - self.turns[i - 1].began < LATE_S and (
-                self.turns[i - 1].who == "did" or self.turns[i - 1].over is None):
+        while not typed and i and self._came_first(self.turns[i - 1], now):
             i -= 1
         late = i < len(self.turns)
         before = self.turns[i - 1] if i else None
@@ -169,6 +168,11 @@ class Talk:
             self._waiting = not self._speaking
         self._caption(turn)
         self._show()
+
+    def _came_first(self, turn: Turn, now: float) -> bool:
+        """Whether words that arrive now were said before this turn, going by when a voice was last heard."""
+        return turn.who != "you" and now - turn.began < LATE_S and (
+            turn.who == "did" or turn.over is None or self._sound < turn.began)
 
     def sound(self) -> None:
         """Someone is speaking into the microphone, whether or not it becomes text."""

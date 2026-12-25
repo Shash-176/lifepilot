@@ -195,8 +195,8 @@ private fun Steps(view: SettingsView, acts: SettingsActs) = Section("What it may
 
 @Composable
 private fun Starting(view: SettingsView, acts: SettingsActs) = Section("Quick ways to start") {
-    Choice("Listen for “Hey Jarvis”", "Say it from across the room. The phone itself listens for those words and nothing is sent anywhere until " +
-        "it hears them. Android shows the microphone as in use, and it uses some battery.", view.wakeWord) { acts.wakeWord(it) }
+    Choice("Listen for “Hey Jarvis”", "Say it from across the room, and talk after the chime. The phone itself listens for those words, and nothing " +
+        "is sent anywhere until it hears them. Android shows the microphone as in use, and it uses some battery.", view.wakeWord) { acts.wakeWord(it) }
     Choice("Talk while the phone is locked", "Handy, but anyone near your phone could ask about your day, messages and money too.",
         view.whenLocked) { acts.whenLocked(it) }
     Buttons {

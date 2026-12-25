@@ -113,6 +113,23 @@ def test_words_that_arrive_after_the_answer_began_go_before_it(talk):
     assert [t["role"] for t in talk.transcript()] == ["user", "assistant", "user"]
 
 
+def test_a_short_answer_stays_when_your_words_arrive_after_it(talk):
+    talk.sound()                                       # you spoke
+    after(talk, 0.4)
+    talk.saying("Done.")
+    talk.said()
+    after(talk, 0.3)
+    talk.heard("Add milk.")
+    assert [t["text"] for t in talk.transcript()] == ["Add milk.", "Done."]
+    assert talk.screen.of("caption")[-1]["done"]       # not a new exchange, so the screen keeps the answer
+    after(talk, 0.5)
+    talk.sound()                                       # and now you spoke again
+    after(talk, 0.3)
+    talk.heard("And bread.")
+    assert [t["text"] for t in talk.transcript()] == ["Add milk.", "Done.", "And bread."]
+    assert not talk.screen.of("caption")[-1]["done"]
+
+
 def test_quiet_time_leaves_out_work_and_speech(talk):
     after(talk, 20)
     assert talk.quiet_for() == 20

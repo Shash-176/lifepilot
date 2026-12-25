@@ -20,6 +20,7 @@ import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.MediaStore
+import android.provider.Settings as AndroidSettings
 import android.telephony.TelephonyManager
 import org.json.JSONObject
 import org.junit.After
@@ -232,6 +233,21 @@ class PhoneActionsTest {
         assertFalse(act("media", "do" to "volume").ok)
         assertFalse(act("media", "do" to "explode").ok)
         assertNotNull(act("media", "do" to "resume").after)
+        assertTrue(act("media", "do" to "vibrate").ok)
+        assertEquals(AudioManager.RINGER_MODE_VIBRATE, audio.ringerMode)
+        assertTrue(act("media", "do" to "ring").ok)
+        assertEquals(AudioManager.RINGER_MODE_NORMAL, audio.ringerMode)
+    }
+
+    @Test fun theSettingYouAskFor() {
+        install("com.android.settings", "Settings", filter(AndroidSettings.ACTION_SETTINGS), filter(AndroidSettings.Panel.ACTION_WIFI),
+            filter(AndroidSettings.ACTION_BLUETOOTH_SETTINGS))
+        assertEquals("Wi-Fi is open on their phone. They switch it there.", act("open_setting", "which" to "wifi").message)
+        assertEquals(AndroidSettings.Panel.ACTION_WIFI, opened()?.action)
+        assertTrue(act("open_setting", "which" to "bluetooth").ok)
+        assertEquals(AndroidSettings.ACTION_BLUETOOTH_SETTINGS, opened()?.action)
+        assertTrue(act("open_setting", "which" to "all").ok)
+        assertEquals(AndroidSettings.ACTION_SETTINGS, opened()?.action)
     }
 
     @Test fun notificationsNeedYourPermissionFirst() {

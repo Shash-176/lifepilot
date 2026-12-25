@@ -2,6 +2,7 @@ package org.lifepilot.app
 
 import android.app.Activity
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
@@ -12,7 +13,6 @@ import android.provider.Settings as AndroidSettings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 
 /**
  * Your notifications, for when you ask "any messages?" or "tell Riya I'm on my way".
@@ -61,7 +61,8 @@ class Notices : NotificationListenerService() {
         private const val MOST_CHARS = 700
         @Volatile private var connected: Notices? = null
 
-        fun on(context: Context): Boolean = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+        fun on(context: Context): Boolean = context.getSystemService(NotificationManager::class.java)
+            .isNotificationListenerAccessGranted(ComponentName(context, Notices::class.java))
 
         /** What's waiting, newest first, or null while Android hasn't connected this app to them yet. */
         fun waiting(context: Context): List<Notice>? {

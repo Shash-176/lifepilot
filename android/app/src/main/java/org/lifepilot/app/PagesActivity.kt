@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -68,6 +69,12 @@ class PagesActivity : ComponentActivity() {
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (!request.isForMainFrame) return
                 view.loadDataWithBaseURL(null, UNREACHABLE, "text/html", "utf-8", null)
+            }
+
+            /** Android may stop the page to free memory. Unless that's handled here, it stops the whole app, talk and all. */
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (detail.didCrash()) finish() else recreate()
+                return true
             }
         }
         web.webChromeClient = object : WebChromeClient() {

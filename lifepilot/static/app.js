@@ -2,12 +2,26 @@
 "use strict";
 const LP = (() => {
   const KEY = "lifepilot-token";
-  const hash = new URLSearchParams(location.hash.slice(1));
-  if (hash.get("token")) {                                  // from the pairing QR code
-    localStorage.setItem(KEY, hash.get("token"));
-    hash.delete("token");
-    history.replaceState(null, "", location.pathname + location.search + (String(hash) ? "#" + hash : ""));
+  /**
+   * What the address brings along is taken out of it at once: the token, and, inside the LifePilot app, what the app
+   * can do. The app then does what's to be done on the phone, and this page only says so to the server.
+   */
+  function takeIn() {
+    const given = {};
+    const rest = location.hash.slice(1).split("&").filter((part) => {
+      const [name, value] = [...new URLSearchParams(part)][0] ?? [];
+      if (!["token", "device", "can"].includes(name)) return true;
+      given[name] = value;
+    }).join("&");
+    if (given.token) localStorage.setItem(KEY, given.token);
+    if (given.device) sessionStorage.setItem("lifepilot-app", JSON.stringify({ device: given.device, can: (given.can || "").split(",") }));
+    if (Object.keys(given).length) history.replaceState(null, "", location.pathname + location.search + (rest && "#" + rest));
+    return new URLSearchParams(rest);
   }
+  const hash = takeIn();
+  addEventListener("hashchange", takeIn);
+  const app = JSON.parse(sessionStorage.getItem("lifepilot-app"));
+
   const token = () => localStorage.getItem(KEY) || "";
 
   /** Your own devices get in by themselves: the computer LifePilot runs on, and any signed in to your Tailscale. */
@@ -84,7 +98,7 @@ const LP = (() => {
 
   // -------------------------------------------------- what this page can do for you (phone.py). The app can do more.
   const onPhone = /Android|iPhone|iPad/i.test(navigator.userAgent);
-  const can = ["open_link", "directions", "text_someone", "play", ...(onPhone ? ["phone_call"] : [])];
+  const can = app ? app.can : ["open_link", "directions", "text_someone", "play", ...(onPhone ? ["phone_call"] : [])];
   const isNumber = (who) => /^[+\d][\d\s()-]{4,}$/.test(who.trim());
   const button = (label, href) => el("a", { class: "button primary", href, target: "_blank", rel: "noopener noreferrer" }, label);
 
@@ -122,15 +136,15 @@ const LP = (() => {
     return { ok: true, message: "It's on their screen; they tap to open it.", data: { shown: true } };
   }
 
-  const device = localStorage.getItem("lifepilot-device") || Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
-  localStorage.setItem("lifepilot-device", device);
+  let device = app ? app.device : localStorage.getItem("lifepilot-device");
+  if (!device) localStorage.setItem("lifepilot-device", device = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join(""));
   let writing = 0, helping = false;
 
   /** Say something in writing. Returns the new entries of the conversation; steps for this page are done meanwhile. */
   async function say(text, show) {
     writing++;
-    if (!helping) help(show);
-    try { return (await api("/v1/chat", { json: { text, door: "web", device, can } })).messages; }
+    if (!helping && !app) help(show);
+    try { return (await api("/v1/chat", { json: { text, door: app ? "app" : "web", device, can } })).messages; }
     finally { writing--; }
   }
   async function help(show) {
@@ -141,5 +155,5 @@ const LP = (() => {
     } catch { /* the answer itself says what went wrong */ } finally { helping = false; }
   }
 
-  return { api, el, pair, safe, host, hash, token, can, act, say, Locked };
+  return { api, el, pair, safe, host, hash, token, can, act, say, app, Locked };
 })();

@@ -43,8 +43,9 @@ import org.webrtc.PeerConnection.PeerConnectionState
 class TalkService : Service() {
 
     /** One talk, from the tap to the last word. */
-    private class Talk(val call: IncomingCall?) {
+    private class Talk(val call: IncomingCall?, val byName: Boolean) {
         var heard = false                          // LifePilot is there and listening
+        var spoken = false                         // you said something
         var after: PhoneActions.After? = null      // what starts when it's over
         var spokeSince = false                     // it said something after that was agreed
         var leave: Job? = null
@@ -58,7 +59,7 @@ class TalkService : Service() {
     private lateinit var phone: PhoneActions
     private lateinit var sound: Sound
     private var talk: Talk? = null
-    private var line: WebRtcCall? = null
+    private var line: Wire? = null
     private var wake: WakeWord? = null
 
     override fun onCreate() {
@@ -93,10 +94,10 @@ class TalkService : Service() {
     }
 
     // ------------------------------------------------------------ a talk
-    private fun begin(call: IncomingCall?, say: String?) {
+    private fun begin(call: IncomingCall?, say: String?, byName: Boolean = false) {
         if (talk != null) { say?.let { send(JSONObject().put("type", "text").put("text", it)) }; return }
         wake?.stop(); wake = null                  // one microphone, and it's yours now
-        val t = Talk(call)
+        val t = Talk(call, byName)
         talk = t
         Line.mine.clear(); Line.theirs.clear()
         Line.change { TalkView(phase = Phase.Connecting, open = true, call = call) }
@@ -115,8 +116,8 @@ class TalkService : Service() {
         if (t.call != null) tellAndroid(t)
         sound.start(alone = t.call == null)
         val api = Api(settings)
-        val c = WebRtcCall(this, settings.home?.ice.orEmpty(), Line.mine, Line.theirs,
-            onState = { s -> scope.launch { changed(t, s) } }, onMessage = { m -> scope.launch { take(t, m) } })
+        val c = dial(this, settings.home?.ice.orEmpty(), Line.mine, Line.theirs,
+            { s -> scope.launch { changed(t, s) } }, { m -> scope.launch { take(t, m) } })
         line = c
         say?.let { c.send(JSONObject().put("type", "text").put("text", it)) }
         c.connect(muted = Line.view.value.muted) { offer ->
@@ -145,7 +146,11 @@ class TalkService : Service() {
             "do" -> scope.launch { carryOut(t, m) }
             "signalling" -> if (m.optJSONObject("message")?.optString("type") == "peerLeft") end()
             "state" -> {
-                if (!t.heard) { t.heard = true; Sound.chime(listening = true) }
+                if (!t.heard) {
+                    t.heard = true
+                    Sound.chime(listening = true)
+                    if (t.byName) scope.launch { delay(NOBODY_MS); if (talk === t && !t.spoken) end() }
+                }
                 Line.change { it.after(m) }
                 if (t.after != null) when (Line.view.value.phase) {
                     Phase.Speaking -> { t.spokeSince = true; leaveIn(t, LAST_WORDS_MS) }
@@ -153,7 +158,10 @@ class TalkService : Service() {
                     else -> {}
                 }
             }
-            else -> Line.change { it.after(m) }
+            else -> {
+                if (m.optString("type") == "caption" && m.optString("who") == "you") t.spoken = true
+                Line.change { it.after(m) }
+            }
         }
     }
 
@@ -226,7 +234,7 @@ class TalkService : Service() {
     private fun rest() {
         val mayListen = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (settings.wakeWord && settings.configured && mayListen && foreground(CallNotifications.waiting(this), call = false)) {
-            if (wake == null) wake = WakeWord(this) { scope.launch { called() } }.also { it.start() }
+            if (wake == null) wake = listen(this) { scope.launch { called() } }.also { it.start() }
             return
         }
         wake?.stop(); wake = null
@@ -239,7 +247,7 @@ class TalkService : Service() {
         if (talk != null || wake == null) return
         val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
         if (locked && !settings.talkWhenLocked) { CallNotifications.unlockToTalk(this); return }
-        begin(null, null)
+        begin(null, null, byName = true)
         if (InFront.mayOpen(this)) startActivity(MainActivity.show(this))
     }
 
@@ -264,8 +272,13 @@ class TalkService : Service() {
         private const val LAST_WORDS_MS = 8_000L
         private const val BREATH_MS = 900L          // it pauses between sentences
         private const val HANDOVER_MS = 300L
+        private const val NOBODY_MS = 8_000L        // its name was only mentioned, or said on TV
 
         private var now: TalkService? = null
+
+        /** How a line is opened and how it listens for its name. Tests put stand-ins here, for they have no microphone. */
+        internal var dial: (Context, List<String>, Voice, Voice, (PeerConnectionState) -> Unit, (JSONObject) -> Unit) -> Wire = ::WebRtcCall
+        internal var listen: (Context, () -> Unit) -> WakeWord = ::WakeWord
 
         private fun send(context: Context, intent: Intent) {
             try { context.startService(intent) } catch (_: IllegalStateException) {

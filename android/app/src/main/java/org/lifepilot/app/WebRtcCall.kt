@@ -23,9 +23,20 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
 
+/** One line to the LifePilot server: your voice there, its voice back, and small messages both ways for the screen. */
+interface Wire {
+    /** `sendOffer` takes this phone's offer to the server and brings back the answer: its text and its type. */
+    suspend fun connect(muted: Boolean, sendOffer: suspend (String) -> Pair<String, String>)
+
+    /** Sends a message, or keeps it until the line is open. */
+    fun send(message: JSONObject)
+    fun setMuted(muted: Boolean)
+    fun close()
+}
+
 /**
- * One line to the LifePilot server: your voice there, its voice back, and small messages both ways for the screen.
- * It connects the same way the talk page does: an offer with its addresses in it, the answer back, then just talk.
+ * The line over WebRTC. It connects the same way the talk page does: an offer with its addresses in it, the answer
+ * back, then just talk.
  *
  * Use it from the main thread. `onState` and `onMessage` arrive on WebRTC's own thread.
  */
@@ -36,7 +47,7 @@ class WebRtcCall(
     private val theirs: Voice,
     private val onState: (PeerConnection.PeerConnectionState) -> Unit,
     private val onMessage: (JSONObject) -> Unit,
-) {
+) : Wire {
     private val app = context.applicationContext
     private var factory: PeerConnectionFactory? = null
     private var adm: JavaAudioDeviceModule? = null
@@ -47,7 +58,7 @@ class WebRtcCall(
     private val waiting = ArrayDeque<JSONObject>()        // said before the line was open
     private val gathered = CompletableDeferred<Unit>()
 
-    suspend fun connect(muted: Boolean, sendOffer: suspend (String) -> Pair<String, String>) {
+    override suspend fun connect(muted: Boolean, sendOffer: suspend (String) -> Pair<String, String>) {
         warmUp(app)
         adm = JavaAudioDeviceModule.builder(app)
             .setUseHardwareAcousticEchoCanceler(true)
@@ -82,11 +93,10 @@ class WebRtcCall(
         unit { conn.setRemoteDescription(it, SessionDescription(SessionDescription.Type.fromCanonicalForm(type), answer)) }
     }
 
-    fun setMuted(muted: Boolean) { mic?.setEnabled(!muted) }
+    override fun setMuted(muted: Boolean) { mic?.setEnabled(!muted) }
 
-    /** Sends a message, or keeps it until the line is open. */
     @Synchronized
-    fun send(message: JSONObject) {
+    override fun send(message: JSONObject) {
         val c = channel
         if (c != null && c.state() == DataChannel.State.OPEN) {
             c.send(DataChannel.Buffer(ByteBuffer.wrap(message.toString().toByteArray()), false))
@@ -98,7 +108,7 @@ class WebRtcCall(
         while (waiting.isNotEmpty()) send(waiting.removeFirst())
     }
 
-    fun close() {
+    override fun close() {
         val c = synchronized(this) { channel.also { channel = null } }
         c?.unregisterObserver(); c?.dispose()
         pc?.let { pc = null; it.close(); it.dispose() }

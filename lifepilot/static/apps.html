@@ -65,7 +65,8 @@
   <section><h2>Other AI agents</h2>
     <p class="dim">Say “ask Claude to…” and LifePilot hands over the whole task, then tells you when it's done.</p><div id="agents"></div></section>
   <section><h2>On your phone</h2>
-    <p class="dim">WhatsApp, Spotify, YouTube, calls, alarms, maps and your notifications need no connecting. In the LifePilot app, just ask: “message Riya that I'm late”, “play some jazz”, “wake me at 6”.</p></section>
+    <p class="dim">WhatsApp, Spotify, YouTube, calls, alarms, maps and your notifications need no connecting. In the LifePilot app, just ask: “message Riya that I'm late”, “play some jazz”, “wake me at 6”.</p>
+    <p id="theapp" hidden><a class="button">Connect the LifePilot app to this laptop</a></p></section>
 </main>
 <dialog id="box"></dialog>
 
@@ -227,6 +228,10 @@
     if (!app) return;
     document.getElementById(id)?.scrollIntoView({ block: "center" });
     if (app.state === "key") askKey(app);
+  }
+  if (/Android/i.test(navigator.userAgent) && !LP.app) {        // opens the app, once it's installed, with the address filled in
+    $("theapp").hidden = false;
+    $("theapp").firstChild.href = "lifepilot://open?server=" + encodeURIComponent(location.origin);
   }
   load().then(jump).catch((e) => say(e.message));
   window.addEventListener("hashchange", jump);

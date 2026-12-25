@@ -62,12 +62,16 @@ fun ConnectScreen(asked: String, cancel: (() -> Unit)?, connected: (String, Stri
         val server = Logic.checkServerUrl(address).getOrElse { trouble = it.message.orEmpty(); return }
         address = server
         trouble = ""
-        if (needsToken && token.isNotBlank()) return connected(server, token.trim())
+        val typed = if (needsToken) token.filterNot { it.isWhitespace() }.removePrefix("LIFEPILOT_API_TOKEN=") else ""
         busy = true
         scope.launch {
             try {
-                val given = withContext(Dispatchers.IO) { Api.pair(server) }
-                if (given != null) connected(server, given) else needsToken = true
+                val given = withContext(Dispatchers.IO) { if (typed.isEmpty()) Api.pair(server) else typed.takeIf { Api.accepts(server, it) } }
+                when {
+                    given != null -> connected(server, given)
+                    typed.isEmpty() -> needsToken = true
+                    else -> trouble = "That isn't the right token. Copy everything after the = sign on that line."
+                }
             } catch (e: Exception) { trouble = Api.words(e) }
             busy = false
         }

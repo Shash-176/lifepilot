@@ -37,12 +37,15 @@ class Voice {
     }
 
     @Synchronized
-    fun clear() { recent.fill(0f); power.fill(0f) }
+    fun clear() { recent.fill(0f) }
+
+    @Synchronized
+    private fun latest(into: FloatArray) { for (i in 0 until SIZE) into[i] = recent[(at + i) % SIZE] }
 
     /** Moves `level` (low notes first, 0 to 1) towards what's heard now: quick to rise, slow to fall. */
-    @Synchronized
     fun into(level: FloatArray) {
-        for (i in 0 until SIZE) { re[i] = recent[(at + i) % SIZE] * WINDOW[i]; im[i] = 0f }
+        latest(re)                                  // the sums come after, so the sound never waits for the screen
+        for (i in 0 until SIZE) { re[i] *= WINDOW[i]; im[i] = 0f }
         fft(re, im)
         for (k in power.indices) power[k] = power[k] * 0.6f + sqrt(re[k] * re[k] + im[k] * im[k]) / SIZE * 0.4f
         val hz = rate.toFloat() / SIZE
