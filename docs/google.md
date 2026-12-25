@@ -21,18 +21,19 @@ your computer, not on a service.
 4. Under **Audience**, press **Publish app**. While an app is in "Testing", Google makes you sign in
    again every 7 days. Published but unverified is fine for your own use: at sign-in Google warns
    "Google hasn't verified this app". Choose **Advanced → Go to LifePilot**, since it's your own app.
-5. Under **Clients**, create a client of type **Desktop app** and download its JSON. Save it as
-   `data\google-client.json` in the LifePilot folder (for example `F:\lifepilot\data\google-client.json`),
-   or point `GOOGLE_CLIENT_FILE` at it.
-6. On the LifePilot computer:
+5. Under **Clients**, create a client of type **Web application**. Under *Authorised redirect URIs* add your LifePilot
+   address followed by `/oauth/google/callback`, for example
+   `https://my-pc.<tailnet>.ts.net/oauth/google/callback`. The Apps page shows the exact one to copy.
+6. Open **Apps** in LifePilot, choose **Set up** next to Google Calendar and Gmail, and paste the client ID and secret.
+   Then sign in and allow Calendar and Gmail. You can do this on your phone or on the laptop.
 
-       .venv\Scripts\python -m lifepilot google-connect
+The client and the sign-in are saved in `data/` on the LifePilot computer. Nothing needs restarting.
 
-   A browser opens. Sign in and allow Calendar and Gmail. The token is saved to
-   `data\google-token.json` on that computer.
-7. Restart the server: `scripts\windows\restart-server.ps1`.
+**From a terminal instead:** create a client of type **Desktop app**, save its JSON as `data/google-client.json` (or point
+`GOOGLE_CLIENT_FILE` at it), run `python -m lifepilot google-connect` on the LifePilot computer, sign in, and restart the
+server.
 
-To disconnect: `python -m lifepilot google-disconnect`, and remove LifePilot at
+To disconnect: **Disconnect** on the Apps page (or `python -m lifepilot google-disconnect`), and remove LifePilot at
 https://myaccount.google.com/permissions.
 
 ## What it asks Google for

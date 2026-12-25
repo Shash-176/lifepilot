@@ -4,11 +4,11 @@ LifePilot keeps one running thread with you, whichever door you use:
 
 | What | How it gets into the thread |
 | --- | --- |
-| What you type on `/chat`, in Telegram, or `python -m lifepilot chat "…"` | `message.posted` (role you) |
+| What you type on `/chat`, in a talk, in Telegram, or with `python -m lifepilot chat "…"` | `message.posted` (role you) |
 | LifePilot's answers | `message.posted` (role assistant), with the tools it used |
 | Nudges, follow-ups, the debrief | every `notice.sent` |
 | "I need your OK first" cards | every `approval.requested`; the chat page and Telegram show the buttons |
-| Phone and browser calls | every answered `call.ended`, with the transcript |
+| Talks and calls | every answered `call.ended`, with the transcript |
 
 The thread is a view built from the ledger (table `messages`, search index `messages_fts`), so it
 rebuilds like everything else and needs no separate storage.
@@ -44,11 +44,13 @@ Without a model, a message is routed by the rules router like a capture, and "wh
 "plan", "money" and "search …" get direct answers. If the model fails (no network, free limit used up),
 LifePilot says so and handles the message the same way.
 
-## Pairing a phone
+## Pairing a browser
+
+Devices on your own Tailscale account need no pairing ([who gets in](laptop-server.md#who-gets-in)). For any other browser,
 
     python -m lifepilot pair          # or scripts\windows\pair-phone.ps1
 
-opens a page with a QR code for `<your server>/chat#token=<token>`. Scan it with the phone camera while
+opens a page with a QR code for `<your server>/talk#token=<token>`. Scan it with the phone camera while
 Tailscale is on. The part after `#` never leaves the phone: the page saves the token and clears it
 from the address bar. The page is deleted when you press Enter. `--ascii` prints the code in the
 terminal instead.

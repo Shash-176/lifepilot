@@ -1,8 +1,8 @@
 """Apps and agents LifePilot knows how to connect, so connecting one is a tap and a sign-in.
 
-Every app here runs its own official MCP server (the open standard for giving assistants tools). Anything
-that isn't listed can still be added: search the public MCP registry on the Apps page, or paste an address.
-Checked in December 2026; a server that moves shows up as "couldn't connect", with the reason.
+Every app here is reached at the address its maker gives for MCP, the open standard for giving assistants tools.
+Anything that isn't listed can still be added: search the public MCP registry on the Apps page, or paste an address.
+The addresses were looked up in December 2026. One that has moved shows up as "couldn't connect", with the reason.
 """
 from __future__ import annotations
 

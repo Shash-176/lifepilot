@@ -3,8 +3,48 @@
 LifePilot is built phase by phase. Each phase is a minor version, tagged in git (`v0.1.0`, `v0.2.0`, …),
 and each ships something usable on its own. Version 1.0 is the first one you'd use every day for all four problems.
 
-## Unreleased (v0.6) — One conversation
+## v0.7.0 — Just talk
+Talking is now the main way to use LifePilot, on the phone and in the browser, and it can work in your other apps and
+with other AI agents.
 
+**Talking**
+* One screen with one button. Captions of both sides, what it's doing while it works, and cards for lists, links and
+  questions. Type instead if you can't talk. See [docs/talking.md](docs/talking.md).
+* You can speak the moment you tap: what you say while it connects is kept. It keeps talking while a slow step runs and
+  tells you when a job finishes, in the middle of a talk too.
+* A step that needs your yes runs only after LifePilot asked for it out loud (or on a card) and you answered, and what
+  runs is what the question described.
+* The voice model gets the tools a talk needs most. `anything_else` passes the rest to the chat model.
+* The weather, now or for a day in the next two weeks, from Open-Meteo.com (free, no key). It asks once where you live.
+
+**Other apps and agents** ([docs/connections.md](docs/connections.md))
+* Connect Notion, Todoist, Canva, Linear, GitHub, Zapier, Hugging Face, DeepWiki, or any app with an MCP server, by
+  saying so or on the new Apps page. You sign in on the app's own page. `use_app` then does what you ask there.
+* Looking things up and changing your own things runs. Sending, sharing and deleting asks first. Moving money never
+  runs. Each app can be set to ask before any change, or only to look.
+* Give a task to Claude, ChatGPT Codex, Antigravity, or any agent that speaks A2A, with `ask_agent`. A quick answer
+  comes back at once; a longer one is told when it's in.
+* Google Calendar and Gmail can be connected from the Apps page, also on the phone, with no restart.
+
+**The phone app, 0.7.0** ([docs/android.md](docs/android.md))
+* Opens on the ring, with a few things that matter now and things to say.
+* Does things on the phone: open apps and links, call, write WhatsApp messages and texts (you tap send), alarms and
+  timers, music, volume, vibrate, torch, directions, settings pages, reading out notifications and answering them.
+* "Hey Jarvis", heard by a small model on the phone itself. Also: the assistant button, a quick settings tile and a
+  home screen widget.
+* Settings with one button per permission. Bank alerts moved there. A notice of the open-source work inside.
+* Talks you start are no longer phone calls to Android: they quiet your music and give it back.
+
+**Getting in**
+* Devices signed in to your own Tailscale account, and a browser on the laptop itself, get in without the token.
+  `LIFEPILOT_TRUST_MY_DEVICES=false` turns that off.
+* The QR code now opens the talk page.
+
+**Fixes**
+* Background jobs, and answers from other agents, also run and arrive when only the Telegram bot is running.
+* A wrong token is noticed when you type it, not later.
+
+### Also new since 0.4: one conversation, routines, memory, money and jobs
 * One thread for everything: chat messages, notices, approval cards and call summaries (`messages`
   view with full-text search, projection version 6).
 * `/chat` page, `POST /v1/chat`, `GET /v1/thread`, `GET /v1/search`; Telegram free text joins the
@@ -93,6 +133,6 @@ The first step of the voice-first roadmap: everything the phone app and the voic
 - Night debrief, money minute, shadow mode with grading and trust scores.
 
 ## Planned
-- v0.5.0 — Personal alpha: proactive calls, morning and night calls, SMS money feed, capture widget.
-- v0.6.0 — Beta: one-command self-host, own model key, Hindi, idea resurfacing, consent screens.
-- v1.0.0 — Public release on Play.
+- A listing on Google Play, so the app updates by itself and Android doesn't restrict its settings.
+- Real phone calls as a fallback for what can't wait, when the phone has no internet.
+- v1.0.0 — the first version you'd use every day for tasks, money, ideas and focus alike.

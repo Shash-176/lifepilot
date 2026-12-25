@@ -144,6 +144,34 @@ def test_fetching_follows_only_public_redirects(monkeypatch):
         fetch_text("https://site.example/go", client=client)
 
 
+def test_telegram_on_its_own_runs_jobs_and_brings_back_agents_answers(lp):
+    from types import SimpleNamespace
+
+    from lifepilot.bot import _start_jobs, _stop_jobs
+    lp.s.telegram_user_id = 7
+    lp.conversation = Conversation(lp, Model(Turn("Three gyms, compared.")))
+    start(lp, title="Gyms near me")
+    lp.jobs.tell("Codex says: the export button was never wired up.", "you asked Codex")
+    sent = []
+
+    class Bot:
+        async def send_message(self, chat, text, **_):
+            sent.append((chat, text))
+
+    async def run():
+        app = SimpleNamespace(bot=Bot(), bot_data={"lp": lp})
+        await _start_jobs(app)
+        for _ in range(200):
+            if len(sent) == 2:
+                break
+            await asyncio.sleep(0.01)
+        await _stop_jobs(app)
+        assert "jobs" not in app.bot_data
+    asyncio.run(run())
+    assert sent == [(7, "Codex says: the export button was never wired up."),
+                    (7, "✅ Done: Gyms near me.\nThree gyms, compared.")]
+
+
 def test_html_to_text_drops_scripts_and_styles():
     assert html_to_text("<style>a{}</style><p>Hi</p><script>bad()</script>") == ("", "Hi")
 

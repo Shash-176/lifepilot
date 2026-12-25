@@ -1,7 +1,6 @@
 # Run LifePilot on an always-on server
 
-From v0.3, LifePilot runs as one small server that keeps working when your laptop is off.
-Your phone (and Telegram, and later the Android app) talk to it over HTTPS.
+On a server, LifePilot keeps working when your laptop is off. Your phone, browser and Telegram talk to it over HTTPS.
 
 What you need:
 
@@ -71,14 +70,14 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
 
 Interactive API docs are at `/docs` on the server.
 
-## 5. Voice calls
+## 5. Talking
 
 1. Get a Gemini API key at <https://aistudio.google.com/apikey> and set `GOOGLE_API_KEY` in `.env`.
    The free tier is enough to try it; paid use is about ₹6 for a three-minute call.
    Set `LIFEPILOT_USER_NAME` to what you'd like to be called.
 2. Restart: `docker compose up -d --build`.
-3. Test from any browser on your tailnet: open `https://<server>.<tailnet>.ts.net/call`, paste
-   your token, press **Talk to LifePilot** and speak.
+3. Open `https://<server>.<tailnet>.ts.net` in any browser on your tailnet, give it your token once, tap the ring and
+   speak.
 4. Install the Android app and, for real rings, set up Firebase: see [android.md](android.md).
    Mount the service-account JSON into the container (the commented line in
    `docker-compose.yml`) and set `FCM_SERVICE_ACCOUNT=/secrets/firebase.json`.
@@ -111,6 +110,6 @@ the ledger is ever rewritten.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[server,voice-agent,push]"
+pip install -e ".[server,chat,google,browser,claude,apps,voice-agent,push]"
 python -m lifepilot serve        # listens on 127.0.0.1:8080 by default
 ```

@@ -44,7 +44,7 @@ if (-not (Test-Path $venvPy)) {
     Invoke-Expression "$Python -m venv .venv"
 }
 & $venvPy -m pip install --upgrade pip --quiet
-& $venvPy -m pip install -e ".[server,chat,google,browser,claude,voice-agent,push]" --quiet
+& $venvPy -m pip install -e ".[server,chat,google,browser,claude,apps,voice-agent,push]" --quiet
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 
 if (-not (Test-Path ".env")) { Copy-Item ".env.example" ".env"; Write-Host "Created .env from .env.example" }

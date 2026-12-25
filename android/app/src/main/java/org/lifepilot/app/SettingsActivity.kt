@@ -1,12 +1,14 @@
 package org.lifepilot.app
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +26,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -55,6 +60,7 @@ import kotlinx.coroutines.withContext
 class SettingsActivity : ComponentActivity() {
     private lateinit var prefs: Settings
     private var state by mutableStateOf(SettingsView())
+    private var licences by mutableStateOf<List<String>?>(null)
 
     private val sms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (BankMessages.permitted(this)) { prefs.bankMessages = true; catchUp() }
@@ -68,7 +74,12 @@ class SettingsActivity : ComponentActivity() {
         enableEdgeToEdge(dark, dark)
         prefs = Settings(this)
         if (BankMessages.on(this)) state = state.copy(bankNote = "Sent so far: ${BankMessages.sentCount(this)}.")
-        setContent { LifePilotTheme { SettingsScreen(state, acts) } }
+        setContent {
+            LifePilotTheme {
+                BackHandler(licences != null) { licences = null }
+                licences?.let { LicencesScreen(it) { licences = null } } ?: SettingsScreen(state, acts)
+            }
+        }
     }
 
     /** Android's questions and its own settings come on top of this screen, so look again when it's back. */
@@ -115,6 +126,7 @@ class SettingsActivity : ComponentActivity() {
             .setAction(Intent.ACTION_VIEW).setData(Uri.parse("lifepilot://open").buildUpon().appendQueryParameter("server", prefs.serverUrl).build())
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         override fun later() { prefs.setUpLater = true; finish() }
+        override fun licences() { licences = licences(this@SettingsActivity) }
     }
 }
 
@@ -134,16 +146,14 @@ interface SettingsActs {
     fun bankCatchUp() {}
     fun connect() {}
     fun later() {}
+    fun licences() {}
 }
 
 @Composable
 fun SettingsScreen(view: SettingsView, acts: SettingsActs) = Surface(Modifier.fillMaxSize(), color = Look.bg, contentColor = Look.ink) {
     Box(Modifier.safeDrawingPadding(), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(acts::back) { Icon(painterResource(R.drawable.ic_back), "Back", tint = Look.dim) }
-                Text("Settings", Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            }
+            Top("Settings", acts::back)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 32.dp)) {
                 Steps(view, acts)
                 Starting(view, acts)
@@ -152,7 +162,33 @@ fun SettingsScreen(view: SettingsView, acts: SettingsActs) = Surface(Modifier.fi
                     Words(view.server.removePrefix("https://"), Look.ink)
                     Buttons { PlainButton("Connect to another address") { acts.connect() } }
                     Words("LifePilot for Android ${BuildConfig.VERSION_NAME}", Look.faint)
+                    Buttons { QuietButton("What it's built from") { acts.licences() } }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Top(title: String, back: () -> Unit) = Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+    IconButton(back) { Icon(painterResource(R.drawable.ic_back), "Back", tint = Look.dim) }
+    Text(title, Modifier.semantics { heading() }, Look.ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+}
+
+/** A line for each paragraph of assets/licences.txt. Headings start with #. */
+fun licences(context: Context): List<String> =
+    context.assets.open("licences.txt").bufferedReader().useLines { lines -> lines.filter { it.isNotBlank() }.toList() }
+
+/** The open-source work inside the app, and its licences. */
+@Composable
+fun LicencesScreen(lines: List<String>, back: () -> Unit) = Surface(Modifier.fillMaxSize(), color = Look.bg, contentColor = Look.dim) {
+    Column(Modifier.safeDrawingPadding().fillMaxSize()) {
+        Top("What it's built from", back)
+        LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp)) {
+            items(lines) {
+                if (it.startsWith("#")) Text(it.trimStart('#', ' '), Modifier.padding(top = 20.dp, bottom = 8.dp).semantics { heading() }, Look.ink,
+                    fontSize = if (it.startsWith("##")) 15.sp else 18.sp, fontWeight = FontWeight.SemiBold)
+                else Text(it, Modifier.padding(bottom = 8.dp), fontSize = 13.sp, lineHeight = 18.sp)
             }
         }
     }

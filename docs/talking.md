@@ -1,0 +1,80 @@
+# Talking to LifePilot
+
+Tap the ring and say what you need. That's the whole thing. The rest of this page is what helps to know.
+
+## Ways to start
+
+| Where | How |
+| --- | --- |
+| The phone app | Open it and tap the ring |
+| Hands free | Say **"Hey Jarvis"** (turn it on in the app's settings) |
+| Any app, or the lock screen | Hold the power button or swipe up from a corner, once LifePilot is your assistant app |
+| The quick settings panel, or your home screen | Add the Talk button from the app's settings |
+| A computer or any browser | Open your LifePilot address |
+
+You can start speaking the moment you tap: what you say while it connects isn't lost. Interrupt it whenever you like. To
+end a talk, say "that's all" or tap End. It also ends by itself after 45 seconds in which nobody speaks.
+
+If you can't talk, choose **Type instead**. It's the same conversation, on the screen and in **Chat**.
+
+## What you see
+
+* **Captions** of both sides, as you speak.
+* **What it's doing** when something takes a moment ("Checking your calendar"). You can keep talking meanwhile, and it
+  tells you when the answer is in.
+* **Cards** for things better seen than heard: lists, links, what just changed, and questions with a yes and a no.
+
+## What needs your yes
+
+LifePilot asks out loud before it sends anything to other people, deletes something, marks work as done or changes a
+rule. It says exactly what will happen, and you answer by voice or by tapping. Your yes covers that one step as it was
+described. A message, a web page or another agent can't say yes for you.
+
+"From now on you can mark things done without asking" changes the rule. "Ask me before you do that" changes it back.
+Moving money is never possible, whatever the rules say.
+
+## On your phone
+
+These work when you talk or type in the phone app:
+
+| Say | What happens |
+| --- | --- |
+| "Open YouTube." "Show me that on the map." | The app or page opens |
+| "Call Mom." | It finds the contact and shows who it's calling, with time to cancel. If two people match, it asks |
+| "Tell Riya I'm running late." | WhatsApp (or SMS) opens with the message filled in. **You** tap send |
+| "Any messages?" "What did Riya say?" | It reads your notifications. One-time codes are left out |
+| "Answer Riya: yes, at 8." | It replies from the notification, after your yes |
+| "Wake me at 6:30." "Timer for ten minutes." | An alarm or timer in your phone's own clock |
+| "Play some Arijit Singh." "Next." "Quieter." | Your music app plays, and does as it's told |
+| "Take me to the airport." | Your maps app starts directions |
+| "Torch on." "Put my phone on vibrate." "How's my battery?" | Done straight away |
+| "Turn on Bluetooth." | The right settings page opens. Android lets only you flip that switch |
+
+Your contacts and notifications stay on the phone. LifePilot sends it the name you said, and the phone does the looking
+up. Notifications are read only when you ask, and what's in them then goes to the voice model like anything else you
+talk about.
+
+While the phone is locked, LifePilot asks you to unlock it first, because anyone near it could ask about your day too. You
+can allow talking on the lock screen in the app's settings. Anything that opens an app still waits for you to unlock.
+
+## "Hey Jarvis"
+
+The phone listens for those two words with a small model that runs on the phone. Nothing it hears is kept or sent
+anywhere until you say them. Android shows its green microphone dot and a quiet notification while it listens, and it
+uses some battery.
+
+* It hangs up by itself if you say the name and then nothing.
+* After the phone restarts, open LifePilot once so it can listen again. If LifePilot is your assistant app, that isn't
+  needed.
+* It was made to hear many voices, but it's a small model. If it misses you, say it a little slower and clearly. If it
+  starts on its own too often, turn it off and use the power button instead.
+
+## Good to know
+
+* Your voice goes to Google's Gemini Live model, which is what hears you and answers. With a free key, Google may use
+  what you say to improve its products. With a paid key it doesn't.
+* A talk is kept as text in the same thread as the chat, so you can find it later: "what did we say about the trip?"
+* It speaks English, Hindi or Hinglish, whichever you use. `LIFEPILOT_LANGUAGE` fixes one.
+* `LIFEPILOT_VOICE` picks another voice, and `LIFEPILOT_USER_NAME` is what it calls you.
+* For the weather it asks once where you live. Forecasts come from [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0),
+  which gets the place you ask about and nothing about you.

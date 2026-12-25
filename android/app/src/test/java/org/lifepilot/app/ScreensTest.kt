@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -160,5 +161,13 @@ class ScreensTest {
             object : SettingsActs { override fun wakeWord(on: Boolean) { name = on } }) }
         rule.onNodeWithText("Listen for “Hey Jarvis”").performClick()
         assertEquals(true, name)
+    }
+
+    @Test fun whatItsBuiltFrom() {
+        val lines = licences(RuntimeEnvironment.getApplication())
+        draw("licences") { LicencesScreen(lines) {} }
+        rule.onNodeWithText("Under the Apache License 2.0").assertIsDisplayed()
+        for (owed in listOf("Mark Borgerding", "Kevin Ahrendt", "The WebRTC project authors", "Open-Meteo.com", "END OF TERMS AND CONDITIONS"))
+            assertTrue(owed, lines.any { owed in it })
     }
 }

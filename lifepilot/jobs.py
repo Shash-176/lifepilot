@@ -17,10 +17,11 @@ made. A job still running when the server stopped is marked failed when it start
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import queue
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from .chatmodels import ModelError
 
@@ -135,7 +136,7 @@ class Jobs:
         return [notice]
 
     def tell(self, text: str, reason: str) -> None:
-        """Send a message from any thread. The server's job loop picks it up and delivers it."""
+        """Send a message from any thread. `keep_working` picks it up and delivers it."""
         from .scheduler import Notice
         self.outbox.put(self._notify(Notice("job", "chime", text, reason))[0])
 
@@ -147,6 +148,21 @@ class Jobs:
                 out.append(self.outbox.get_nowait())
             except queue.Empty:
                 return out
+
+    async def keep_working(self, deliver: Callable[["Notice"], Awaitable[None]], stop: asyncio.Event,
+                           every_s: float = 2.0) -> None:
+        """Runs jobs one at a time until `stop`, apart from the heartbeat so a long job doesn't hold up a nudge."""
+        while not stop.is_set():
+            notices = []
+            try:
+                notices = self.told() + await self.work()
+                for notice in notices:
+                    await deliver(notice)
+            except Exception:  # noqa: BLE001 - keep going whatever happens
+                log.exception("job runner failed")
+            if not notices and self.next_queued() is None:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(stop.wait(), timeout=every_s)
 
     async def work(self) -> list["Notice"]:
         """Run the next queued job, if any."""

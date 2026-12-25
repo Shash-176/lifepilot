@@ -17,13 +17,25 @@ covers the gap with backup alarms.
 
    The script installs LifePilot, keeps the laptop awake while plugged in (the lid can stay
    closed), starts the server at boot and publishes it on your tailnet. At the end it prints
-   the `https://…ts.net` address to enter in the phone app. The app also asks for the
-   API token, which is `LIFEPILOT_API_TOKEN` in `.env`.
+   the `https://…ts.net` address to enter in the phone app.
 3. In Tailscale's settings, turn on **Run unattended**, so the link works before you sign in to Windows.
 4. Turn on your laptop maker's battery charge limit (Lenovo Vantage *Conservation mode*,
    MyASUS *Battery health charging*, Dell Power Manager, HP *Adaptive battery optimizer*).
    Staying at 100% on the charger wears the battery fastest.
 5. Turn on BitLocker or Device Encryption (Settings → Privacy & security → Device encryption).
+
+## Who gets in
+
+Every request needs `LIFEPILOT_API_TOKEN`, a long random string in `.env`. You rarely have to type it, because LifePilot
+hands it to the devices that are plainly yours:
+
+* a browser on the laptop itself, opened at `http://localhost:8080`;
+* a device signed in to **your own Tailscale account**. Tailscale tells the server who is asking, and strips any claim a
+  visitor adds.
+
+Someone you share the laptop with on Tailscale has another account, and still needs the token. So does any device once
+you set `LIFEPILOT_TRUST_MY_DEVICES=false`. For those, `scripts\windows\pair-phone.ps1` shows a QR code that opens
+LifePilot with the token filled in. Show it only to your own phone.
 
 ## Check that it stays up
 
@@ -38,8 +50,9 @@ The phone app and `/v1/uptime` show the same numbers.
 ## Logs, restart, undo
 
 * Logs: `data\logs\server.log`.
-* After `git pull`, load the new code with `scripts\windows\restart-server.ps1` (no administrator
-  rights needed). `scripts\windows\stop-server.ps1` stops it until the next boot.
+* To update: `scripts\windows\update-server.ps1` gets the latest version, installs what's new and restarts the server
+  (no administrator rights needed). `restart-server.ps1` only restarts it, and `stop-server.ps1` stops it until the next
+  boot.
 * Undo: `scripts\windows\uninstall-server.ps1` (as administrator). It removes the task,
   stops serving on Tailscale and restores your previous power settings. Your data stays.
 

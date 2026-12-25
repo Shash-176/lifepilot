@@ -224,20 +224,6 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=heartbeat_s)
 
-    async def job_loop(stop: asyncio.Event) -> None:
-        """Background jobs, one at a time, outside the heartbeat so a long job doesn't delay nudges."""
-        while not stop.is_set():
-            try:
-                notices = lp.jobs.told() + await lp.jobs.work()
-                for notice in notices:
-                    await deliver(notice)
-            except Exception:  # noqa: BLE001
-                log.exception("job runner failed")
-                notices = []
-            if not notices and lp.jobs.next_queued() is None:
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(stop.wait(), timeout=jobs_poll_s)
-
     control = lp.s.db_path.parent / "control"
 
     async def watch_control(stop: asyncio.Event) -> None:
@@ -255,7 +241,8 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
         lp.jobs.recover()
         lp.connections.sync_local()
         task = asyncio.create_task(heartbeat(stop)) if heartbeat_s else None
-        jobs_task = asyncio.create_task(job_loop(stop)) if heartbeat_s and jobs_poll_s else None
+        jobs_task = (asyncio.create_task(lp.jobs.keep_working(deliver, stop, jobs_poll_s))
+                     if heartbeat_s and jobs_poll_s else None)
         watcher = asyncio.create_task(watch_control(stop)) if request_exit else None
         if extra_startup:
             await extra_startup()

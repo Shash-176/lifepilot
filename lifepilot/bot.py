@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -595,6 +596,28 @@ async def job_heartbeat(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await notifier.deliver(n)
 
 
+async def _start_jobs(app: Application) -> None:
+    """Background jobs, and answers from other agents, when no server is running them."""
+    lp: LifePilot = app.bot_data["lp"]
+    chat = lp.s.telegram_user_id
+    if chat is None:
+        return
+    lp.jobs.recover()
+    lp.connections.sync_local()
+    stop = asyncio.Event()
+    app.bot_data["jobs"] = stop, asyncio.create_task(lp.jobs.keep_working(TelegramNotifier(app, chat).deliver, stop))
+
+
+async def _stop_jobs(app: Application) -> None:
+    if "jobs" in app.bot_data:
+        stop, task = app.bot_data.pop("jobs")
+        stop.set()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    await asyncio.to_thread(app.bot_data["lp"].close)
+
+
 async def _send_debrief(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     lp = _lp(ctx)
     await ctx.bot.send_message(chat_id, lp.debrief())
@@ -607,7 +630,10 @@ def build_app(settings: Settings, *, lp: LifePilot | None = None, jobs: bool = T
     """`jobs=False` when the API server owns the heartbeat and only wants the Telegram door."""
     if not settings.telegram_token:
         raise SystemExit("Set TELEGRAM_BOT_TOKEN in .env (get one from @BotFather). See README.")
-    app = Application.builder().token(settings.telegram_token).build()
+    builder = Application.builder().token(settings.telegram_token)
+    if jobs:
+        builder = builder.post_init(_start_jobs).post_stop(_stop_jobs)
+    app = builder.build()
     app.bot_data["lp"] = lp or LifePilot(settings)
     app.bot_data["scheduler"] = Scheduler(app.bot_data["lp"])
     if jobs:

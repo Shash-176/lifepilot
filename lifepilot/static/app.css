@@ -1,7 +1,7 @@
 /* What LifePilot's pages share: colours, type, the bar on top, buttons, rows and cards. */
 :root {
   color-scheme: dark;
-  --bg: #0a0e14; --raise: #121a25; --line: #243245; --ink: #e8eef6; --dim: #9aa8ba; --faint: #66758a;
+  --bg: #0a0e14; --raise: #121a25; --line: #243245; --ink: #e8eef6; --dim: #9aa8ba; --faint: #7d8b9f;
   --ice: #bfe9f5; --accent: #58c4dc; --on-accent: #04212a; --amber: #ffb454; --good: #6fd39a; --bad: #ff8a80;
   --round: 14px;
 }
