@@ -349,6 +349,8 @@ class PhoneActions(private val context: Context, private val show: (Card) -> Uni
 
     // ------------------------------------------------------------ notifications
     private fun offerNotifications(): Answer {
+        if (!SetUp.FULL) return Answer(false, "This version of the app can't see notifications: Google blocks downloaded apps that can. They can hand " +
+            "over a message instead, with Share and then LifePilot. The app's settings say how to get the full version.")
         show(Card.Tap("Let LifePilot read your notifications and answer messages when you ask. If Android calls the " +
             "setting restricted, open App info, tap ⋮, then Allow restricted settings.", "Open the setting") { Notices.openSetting(it) })
         return Answer(false, "They haven't let LifePilot see notifications yet. The button for it is on their screen now.")

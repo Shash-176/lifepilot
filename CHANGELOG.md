@@ -59,6 +59,11 @@ with other AI agents.
 * "Hey Jarvis", heard by a small model on the phone itself. Also: the assistant button, a quick settings tile and a
   home screen widget.
 * Settings with one button per permission. Bank alerts moved there. A notice of the open-source work inside.
+* Two versions. In India and some other countries, Google blocks a downloaded app that can read texts or notifications. The
+  standard version can't, so it installs with a tap. The full one also reads notifications and bank texts, and is installed
+  from a computer ([how](docs/android.md#two-versions)).
+* Share a message, a page or a bank's text from any app to LifePilot, and say what to do with it. What it says is never taken
+  for something you said.
 * A talk starts after the phone restarted, too. Android 15 and newer refuse the microphone to what began with the phone, so
   LifePilot makes way for a fresh start of itself.
 * Talks you start are no longer phone calls to Android: they quiet your music and give it back.
@@ -110,7 +115,7 @@ with other AI agents.
 * "Is everything working?" LifePilot tries its voice, the AI model, the web search, the weather, the line to your phone and
   each connected app, and says what needs a look and what helps. `python -m lifepilot checkup` does the same, and an update
   on the laptop ends with it.
-* `python -m exam`: 50 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and
+* `python -m exam`: 52 everyday requests, typed and spoken, put to your real models. Each gets a made-up person, day and
   phone, and is marked on what it changed, not only on what it said. `--rehearse` runs it without a model.
 
 **Your data**

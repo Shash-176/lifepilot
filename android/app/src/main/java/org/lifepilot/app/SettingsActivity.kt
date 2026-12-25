@@ -86,8 +86,9 @@ class SettingsActivity : ComponentActivity() {
     override fun onResume() { super.onResume(); look(); Quiet.restore(this); TalkService.refresh(this) }
 
     private fun look() {
-        state = state.copy(steps = SetUp.steps(this), reach = prefs.reach, silences = Quiet.allowed(this), wakeWord = prefs.wakeWord,
-            whenLocked = prefs.talkWhenLocked, bank = BankMessages.on(this), server = prefs.serverUrl, tile = Build.VERSION.SDK_INT >= 33)
+        state = state.copy(steps = SetUp.steps(this), reach = prefs.reach, silences = Quiet.allowed(this), silencing = Quiet.permitted(this),
+            wakeWord = prefs.wakeWord, whenLocked = prefs.talkWhenLocked, full = SetUp.FULL, bank = BankMessages.on(this), server = prefs.serverUrl,
+            tile = Build.VERSION.SDK_INT >= 33)
     }
 
     private fun catchUp() {
@@ -111,7 +112,12 @@ class SettingsActivity : ComponentActivity() {
             if (!SetUp.addWidget(this@SettingsActivity)) state = state.copy(startNote = "Your home screen adds widgets by hand: hold an empty spot, then Widgets, LifePilot.")
         }
         override fun reach(on: Boolean) { prefs.reach = on; TalkService.refresh(this@SettingsActivity); look() }
-        override fun silences() { startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
+        override fun silences(on: Boolean) {
+            prefs.silences = on
+            if (on && !Quiet.permitted(this@SettingsActivity)) startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+            Quiet.restore(this@SettingsActivity)
+            look()
+        }
         override fun wakeWord(on: Boolean) {
             prefs.wakeWord = on
             if (on && !SetUp.mayListen(this@SettingsActivity)) SetUp.ask(Manifest.permission.RECORD_AUDIO)(this@SettingsActivity)
@@ -131,8 +137,8 @@ class SettingsActivity : ComponentActivity() {
 }
 
 data class SettingsView(val steps: List<SetUp.Step> = emptyList(), val reach: Boolean = true, val silences: Boolean = false,
-                        val wakeWord: Boolean = false, val whenLocked: Boolean = false, val tile: Boolean = true, val startNote: String = "", val bank: Boolean = false, val bankNote: String = "",
-                        val server: String = "")
+                        val silencing: Boolean = false, val wakeWord: Boolean = false, val whenLocked: Boolean = false, val tile: Boolean = true, val startNote: String = "",
+                        val full: Boolean = true, val bank: Boolean = false, val bankNote: String = "", val server: String = "")
 
 interface SettingsActs {
     fun back() {}
@@ -141,7 +147,7 @@ interface SettingsActs {
     fun tile() {}
     fun widget() {}
     fun reach(on: Boolean) {}
-    fun silences() {}
+    fun silences(on: Boolean) {}
     fun wakeWord(on: Boolean) {}
     fun whenLocked(on: Boolean) {}
     fun bank(on: Boolean) {}
@@ -162,14 +168,14 @@ fun SettingsScreen(view: SettingsView, acts: SettingsActs) = Surface(Modifier.fi
                     Choice("Reach me while the app is closed", "Reminders and calls arrive the minute they're due. The phone stays in touch with your " +
                         "laptop, and knows the next two days by heart in case the laptop sleeps. Android shows a small notification for it.", view.reach) { acts.reach(it) }
                     Choice("Silence the whole phone when I ask for quiet", "“Don't disturb me until five” then turns on the phone's Do Not Disturb as well, " +
-                        "until that time. Android asks you to allow this on the next screen.", view.silences) { acts.silences() }
+                        "until that time.${if (view.silencing) "" else " Android asks you to allow this on the next screen."}", view.silences) { acts.silences(it) }
                 }
                 Starting(view, acts)
-                Bank(view, acts)
+                if (view.full) Bank(view, acts) else Handing()
                 Section("Your laptop") {
                     Words(view.server.removePrefix("https://"), Look.ink)
                     Buttons { PlainButton("Connect to another address") { acts.connect() } }
-                    Words("LifePilot for Android ${BuildConfig.VERSION_NAME}", Look.faint)
+                    Words("LifePilot for Android ${BuildConfig.VERSION_NAME}${if (view.full) ", the full version" else ""}", Look.faint)
                     Buttons { QuietButton("What it's built from") { acts.licences() } }
                 }
             }
@@ -256,6 +262,14 @@ private fun Bank(view: SettingsView, acts: SettingsActs) = Section("Money") {
         "texts and anything from an ordinary phone number never do. LifePilot can't move money.", view.bank) { acts.bank(it) }
     if (view.bankNote.isNotEmpty()) Words(view.bankNote, Look.ink)
     if (view.bank) Buttons { PlainButton("Look at the last 60 days again") { acts.bankCatchUp() } }
+}
+
+/** What the standard version can't do, and what to do instead. */
+@Composable
+private fun Handing() = Section("Messages and bank texts") {
+    Words("In any app, tap Share and choose LifePilot to hand it a message. From your bank's text, it counts the payment.")
+    Words("LifePilot's full version sees notifications and bank texts by itself. Google blocks downloaded apps that can, because thieves use " +
+        "such apps to get at one-time codes, so it's installed from your laptop. The guide there, docs/android.md, shows how.")
 }
 
 @Composable

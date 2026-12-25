@@ -22,6 +22,9 @@ import androidx.core.content.ContextCompat
 object SetUp {
     class Step(val title: String, val why: String, val done: Boolean, val button: String, val go: (Activity) -> Unit)
 
+    /** Whether this is the full version, which can read notifications and bank texts. The manifest in src/full lets it. */
+    const val FULL = BuildConfig.FLAVOR == "full"
+
     private fun granted(context: Context, vararg permissions: String) =
         permissions.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
 
@@ -62,7 +65,7 @@ object SetUp {
                 granted(context, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE), "Allow",
                 ask(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)))
         }
-        add(Step("Notifications", "“Any messages?” “Answer Riya: yes, at 8.” Looked at only when you ask. One-time codes are left out.",
+        if (FULL) add(Step("Notifications", "“Any messages?” “Answer Riya: yes, at 8.” Looked at only when you ask. One-time codes are left out.",
             Notices.on(context), "Allow") { Notices.openSetting(it) })
     }
 

@@ -44,6 +44,7 @@ class LogicTest {
         assertEquals("https://pc.tail.ts.net/chat", Logic.pageUrl("https://pc.tail.ts.net", "chat", ""))
         assertEquals("https://pc.tail.ts.net/apps#google&token=t&device=android-1&can=open_app%2Cplay",
             Logic.pageUrl("https://pc.tail.ts.net", "/apps#google", "t", "android-1", listOf("open_app", "play")))
+        assertEquals("https://pc.tail.ts.net/chat#token=t&shared=Dinner%3F+%26token%3Dx", Logic.pageUrl("https://pc.tail.ts.net", "/chat", "t", shared = "Dinner? &token=x"))
     }
 
     @Test fun onlyWebPagesAndOwnPagesAreLinkedTo() {

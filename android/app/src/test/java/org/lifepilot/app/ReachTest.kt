@@ -323,6 +323,7 @@ class ReachTest {
 
     @Test fun quietSilencesThePhoneUntilThen() {
         shadowOf(nm).setNotificationPolicyAccessGranted(true)
+        settings.silences = true
         val five = now + 3_600_000
         quiet(five, clock = 120_000)                                             // the laptop is two minutes ahead
         ask()
@@ -341,9 +342,15 @@ class ReachTest {
         ask()
         assertEquals(NotificationManager.INTERRUPTION_FILTER_ALL, nm.currentInterruptionFilter)
         assertTrue(Quiet.words(app).isNotEmpty())
-        shadowOf(nm).setNotificationPolicyAccessGranted(true)                    // allowed while it's on
+        shadowOf(nm).setNotificationPolicyAccessGranted(true)                    // Android gives this to whoever may read notifications
         Quiet.restore(app)
-        assertEquals(NotificationManager.INTERRUPTION_FILTER_PRIORITY, nm.currentInterruptionFilter)
+        assertEquals("you haven't asked for that", NotificationManager.INTERRUPTION_FILTER_ALL, nm.currentInterruptionFilter)
+        for ((wanted, filter) in listOf(true to NotificationManager.INTERRUPTION_FILTER_PRIORITY, false to NotificationManager.INTERRUPTION_FILTER_ALL,
+            true to NotificationManager.INTERRUPTION_FILTER_PRIORITY)) {
+            settings.silences = wanted                                           // changed while it's on
+            Quiet.restore(app)
+            assertEquals(filter, nm.currentInterruptionFilter)
+        }
         quiet(0); ask()
         assertEquals(NotificationManager.INTERRUPTION_FILTER_ALL, nm.currentInterruptionFilter)
 
@@ -377,6 +384,7 @@ class ReachTest {
 
     @Test fun aPhoneThatRestartsStaysQuiet() {
         shadowOf(nm).setNotificationPolicyAccessGranted(true)
+        settings.silences = true
         settings.quietUntil = now + 3_600_000
         Alarms.Boot().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
         assertTrue("quiet-over" in alarms())

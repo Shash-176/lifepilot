@@ -9,7 +9,7 @@ app or move money.
 | --- | --- |
 | You | Say or type it: "paid 240 at Sharma Kirana" in the chat, Telegram or on a call |
 | Bank statement | `/money` → Import statement, or `python -m lifepilot import FILE.csv "HDFC 1234"` |
-| Bank messages | The Android app: Settings → *Read bank payment texts* (see below), or `POST /v1/finance/sms` |
+| Bank messages | Share the text with LifePilot on the phone, or let the app's full version read them (see below), or `POST /v1/finance/sms` |
 
 Every UPI app pays from a bank account, so your bank's statement covers Google Pay, PhonePe, Paytm and the
 rest in one file. Download it as **CSV**. An Excel file works after *Save As → CSV*. PDFs don't.
@@ -55,7 +55,11 @@ These are patterns in your own numbers, not financial advice.
 
 ## Bank alerts from your phone
 
-In the app's **Settings**, turn on **Read bank payment texts** and allow SMS. The app sends the alerts from the last 60 days
+**One at a time**, in any version of the app: open the bank's text, tap Share (or select the text), choose LifePilot and tap
+Send. It counts the payment and says so. When a text says that money came in, LifePilot reminds you to look in your bank's app
+before you send anything back, because fake ones are common.
+
+**By themselves**, in the [full version](android.md#two-versions) of the app: in its **Settings**, turn on **Read bank payment texts** and allow SMS. The app sends the alerts from the last 60 days
 that are already in your inbox, and then each new one as it arrives. A message the server has seen before is ignored, so
 looking again counts nothing twice.
 
@@ -73,7 +77,8 @@ The same switch turns it off; remove the SMS permission in App info to be sure.
 
 Statements and messages are read on your own computer. The statement file and the text of bank messages
 aren't kept: only the date, amount, who was paid, the reference, the account name you gave and, for a
-statement, its description line. When you chat or call, the model sees your totals and budgets and
+statement, its description line. A bank's text that you share together with words of your own stays in the chat, like
+anything you write there. When you chat or call, the model sees your totals and budgets and
 whatever it looks up to answer you.
 
 ## API

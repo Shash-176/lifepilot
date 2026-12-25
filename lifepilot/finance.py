@@ -194,6 +194,32 @@ class Finance:
         key = "sms:" + hashlib.sha256(f"{minute}|{' '.join(text.split())}".encode()).hexdigest()[:24]
         return self.add(r, source="sms", now=now or self.lp.now(), key=key)
 
+    @staticmethod
+    def is_payment(text: str, now: datetime) -> bool:
+        """Whether this is a bank's message about a payment."""
+        return parse_sms(text, now) is not None
+
+    def handed(self, text: str, now: datetime, *, cause: int | None = None) -> str:
+        """Count the payment in a bank's message that you shared yourself, and say what became of it."""
+        r = parse_sms(text, now)
+        assert r is not None, "ask is_payment first"
+        amount = rupees(r.amount_paise)
+        how = self.add(r, source="sms", now=now, cause=cause)
+        if how == "own":
+            return f"That's {amount} between your own accounts, so it doesn't count as spending."
+        if r.direction == "credit":
+            what = f"{amount}{f' from {r.merchant}' if r.merchant else ''}"
+            return f"I have that one already: {what}." if how == "duplicate" else (
+                f"Noted: {what} came in, going by this text. If you weren't expecting it, look in your bank's app before you "
+                "send anything back. Fake ones are common.")
+        what = f"{amount}{f' to {r.merchant}' if r.merchant else ''}"
+        if how == "duplicate":
+            return f"I have that one already: {what}."
+        category = self.ledger.one("SELECT category FROM transactions ORDER BY id DESC LIMIT 1")["category"]
+        said = f"Counted: {what}{f', under {category}' if category else '. What was it for?'}"
+        said = said if said.endswith("?") else said + "."
+        return said + (" It may be the same as one I have already, so the Money page asks." if how == "maybe" else "")
+
     # ------------------------------------------------------------------ corrections
     def _txn(self, txn_id: int):
         t = self.ledger.one("SELECT * FROM transactions WHERE id=?", txn_id)

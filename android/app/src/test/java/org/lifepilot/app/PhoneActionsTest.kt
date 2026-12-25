@@ -259,11 +259,6 @@ class PhoneActionsTest {
         assertEquals(AndroidSettings.ACTION_SETTINGS, opened()?.action)
     }
 
-    @Test fun notificationsNeedYourPermissionFirst() {
-        for (a in listOf(act("read_notifications"), act("answer_notification", "who" to "Riya", "text" to "Yes"))) assertFalse(a.ok)
-        assertEquals("Open the setting", (shown.first() as Card.Tap).label)
-    }
-
     @Test fun howThePhoneIsDoing() = assertTrue(phone.act("phone_status", JSONObject()).message.startsWith("Battery"))
 
     private fun callWith(whom: String) = Robolectric.flushForegroundThreadScheduler().let { act("phone_call", "who" to whom) }

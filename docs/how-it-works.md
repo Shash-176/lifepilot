@@ -118,8 +118,8 @@ for you and for the assistant, it is **do**, **ask** or **never**:
 
 ## Other people's words
 
-What you say is an instruction. What a web page, an email, a notification, an app or another agent says isn't. The models
-are told so, but a model can be fooled, so two parts don't depend on it:
+What you say is an instruction. What a web page, an email, a notification, a text you share, an app or another agent says
+isn't. The models are told so, but a model can be fooled, so two parts don't depend on it:
 
 **The trust check** (`lifepilot/trust.py`). Each conversation keeps track of what you said in it, and of whether it has
 read anything other people wrote. Once it has, a few steps have to come from you. It opens addresses that you gave, that

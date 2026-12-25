@@ -57,15 +57,25 @@ object Logic {
     /**
      * One of the server's pages (chat, apps, money) for showing inside the app. What the page needs rides in the
      * #fragment, which it reads and clears: a fragment is never sent to the server or written to its logs. `device`
-     * and `can` tell the page that this app carries out what LifePilot does on the phone.
+     * and `can` tell the page that this app carries out what LifePilot does on the phone, and `shared` is a text from
+     * another app.
      */
-    fun pageUrl(server: String, page: String, token: String, device: String = "", can: List<String> = emptyList()): String {
+    fun pageUrl(server: String, page: String, token: String, device: String = "", can: List<String> = emptyList(), shared: String = ""): String {
         val path = "/" + page.trimStart('/').substringBefore('#')
-        val with = listOf("token" to token, "device" to device, "can" to can.joinToString(","))
+        val with = listOf("token" to token, "device" to device, "can" to can.joinToString(","), "shared" to shared)
             .filter { it.second.isNotBlank() }.joinToString("&") { (k, v) -> k + "=" + java.net.URLEncoder.encode(v, "UTF-8") }
         return listOf(server.trimEnd('/') + path, page.substringAfter('#', ""), with).filter { it.isNotEmpty() }
             .let { parts -> if (parts.size == 1) parts[0] else parts[0] + "#" + parts.drop(1).joinToString("&") }
     }
+
+    /** What another app shares: a page's title and its address, or only a text. */
+    fun shared(subject: String?, text: String?): String {
+        val body = text.orEmpty().trim()
+        val title = subject.orEmpty().trim().takeUnless { it.isEmpty() || it in body }
+        return listOfNotNull(title, body).filter { it.isNotEmpty() }.joinToString("\n").take(MOST_SHARED)
+    }
+
+    private const val MOST_SHARED = 10_000
 
     /** Only web pages and this server's own pages may be linked to. */
     fun canLinkTo(url: String): Boolean =

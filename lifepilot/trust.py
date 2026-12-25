@@ -133,7 +133,7 @@ class Trust:
             self._sites |= {host(a) for a in yours} - {""}
 
     def showed(self, text: str) -> None:
-        """LifePilot told you this earlier, so you could see any address in it."""
+        """LifePilot told you this earlier, or you shared it, so you could see any address in it."""
         with self._lock:
             self._given |= _both(addresses(text))
 
@@ -240,12 +240,13 @@ class Trust:
 
 def of_thread(lp: "LifePilot", *, channel: str = "main", limit: int) -> Trust:
     """What the last entries of the conversation bring along, for a model that is about to see them."""
-    rows = lp.ledger.query("SELECT role, text, meta FROM messages WHERE channel=? ORDER BY id DESC LIMIT ?", channel, limit)
-    trust = Trust(lp, [r["text"] for r in rows if r["role"] == "you"],
-                  others=any(json.loads(r["meta"] or "{}").get("others") for r in rows))
-    for r in rows:
-        if r["role"] != "you":
-            trust.showed(r["text"])
+    rows = [(r["role"] == "you", r["text"], json.loads(r["meta"] or "{}")) for r in lp.ledger.query(
+        "SELECT role, text, meta FROM messages WHERE channel=? ORDER BY id DESC LIMIT ?", channel, limit)]
+    # A text you shared from another app is in your message, but only what you said about it is yours.
+    trust = Trust(lp, [meta.get("said", text) for you, text, meta in rows if you], others=any(m.get("others") for *_, m in rows))
+    for you, text, meta in rows:
+        if not you or "said" in meta:
+            trust.showed(text)
     return trust
 
 

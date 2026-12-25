@@ -8,6 +8,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -167,6 +168,12 @@ class ScreensTest {
             object : SettingsActs { override fun wakeWord(on: Boolean) { name = on } }) }
         rule.onNodeWithText("Listen for “Hey Jarvis”").performClick()
         assertEquals(true, name)
+    }
+
+    @Test @Config(qualifiers = "w393dp-h1700dp-xhdpi") fun settingsOfTheStandardVersion() {
+        draw("settings-standard") { SettingsScreen(SettingsView(full = false, server = "https://laptop.tail1234.ts.net"), object : SettingsActs { }) }
+        rule.onNodeWithText("tap Share and choose LifePilot", substring = true).assertIsDisplayed()
+        assertTrue(rule.onAllNodesWithText("Read bank payment texts").fetchSemanticsNodes().isEmpty())
     }
 
     @Test fun whatItsBuiltFrom() {

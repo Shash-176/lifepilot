@@ -29,10 +29,6 @@
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
-    <!-- Only if you turn on bank alerts: payment messages are read, the rest are left alone. -->
-    <uses-permission android:name="android.permission.RECEIVE_SMS" />
-    <uses-permission android:name="android.permission.READ_SMS" />
-
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
@@ -143,20 +139,31 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/talk_widget" />
         </receiver>
 
-        <!-- Reading and answering notifications. Android keeps it off until you allow it. -->
-        <service
-            android:name=".Notices"
-            android:exported="false"
-            android:label="@string/notices"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+        <!-- “Share” in any other app, and LifePilot in the menu over selected text. -->
+        <activity
+            android:name=".ShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
-        </service>
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
 
         <!-- The conversation, your apps and your money: the server's own pages. -->
+        <!-- Turning the phone must not lose what you're writing, or a text you've just shared. -->
         <activity
             android:name=".PagesActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="false"
             android:launchMode="singleTop"
             android:parentActivityName=".MainActivity"
@@ -185,16 +192,6 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Stays in touch with the person's own LifePilot laptop, so that it can ring and remind them while the app is closed. There is no push service in between." />
         </service>
-
-        <!-- Bank payment alerts. Does nothing until you turn it on in the app. -->
-        <receiver
-            android:name=".BankMessages$Receiver"
-            android:exported="true"
-            android:permission="android.permission.BROADCAST_SMS">
-            <intent-filter>
-                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
-            </intent-filter>
-        </receiver>
 
         <service
             android:name=".PushService"

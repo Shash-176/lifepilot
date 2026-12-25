@@ -12,6 +12,20 @@ Licensed Apache-2.0 (see `android/LICENSE`).
 * The phone and the server on the same Tailscale network (or the same home Wi-Fi for testing).
 * Android 10 or newer.
 
+## Two versions
+
+| | Standard | Full |
+| --- | --- | --- |
+| How it gets on the phone | Open the file on the phone | From a computer, see [below](#the-full-version) |
+| Everything on this page and in [talking.md](talking.md), except the next two | ✓ | ✓ |
+| "Any messages?", "Answer Riya: yes, at 8" | Share a message with LifePilot instead | ✓ |
+| Bank payment texts count by themselves | Share the bank's text, and it counts | ✓ |
+
+The reason for two: in India and some other countries, Google Play Protect
+[blocks a downloaded app that can read texts or notifications](https://developers.google.com/android/play-protect/warning-dev-guidance),
+whatever the app does with them ("App blocked to protect your device"). Thieves use such apps to get at one-time codes. The
+standard version leaves both out, so it isn't one of them.
+
 ## Build and install
 
 With Android Studio: open the `android/` folder, wait for Gradle to sync, plug in your phone
@@ -21,14 +35,32 @@ From a terminal (JDK 17 or newer and the Android SDK installed):
 
 ```bash
 cd android
-./gradlew assembleRelease        # Windows: gradlew.bat assembleRelease
-adb install app/build/outputs/apk/release/app-arm64-v8a-release.apk
+./gradlew assembleStandardRelease        # Windows: gradlew.bat assembleStandardRelease
 ```
 
-`app-x86_64-release.apk` is the same app for an emulator on a PC, and `assembleDebug` builds one that's larger, slower and
-easier to look into. You don't need a cable to install it: send the APK file
-to the phone, open it there, and allow installing from that app when Android asks. A newer APK installs over the old one
-and keeps your settings, as long as both were built on the same computer.
+The app is `app/build/outputs/apk/standard/release/app-standard-arm64-v8a-release.apk`. Send the file to the phone, open it
+there, and allow installing from that app when Android asks. If Play Protect hasn't seen the app before, it may want to scan
+it first: tap **Scan app**. A newer APK installs over the old one and keeps your settings, as long as both were built on the
+same computer.
+
+`app-standard-x86_64-release.apk` is the same app for an emulator on a PC, and `assembleStandardDebug` builds one that's
+larger, slower and easier to look into.
+
+### The full version
+
+`./gradlew assembleFullRelease` builds `app/build/outputs/apk/full/release/app-full-arm64-v8a-release.apk`. It installs over
+the standard one, and nothing you set up is lost. It has to come from a computer, with Google's
+[platform tools](https://developer.android.com/tools/releases/platform-tools) (`adb`), by cable or over your Wi-Fi:
+
+1. On the phone, open **Settings → About phone** and tap **Build number** seven times. That turns on **Developer options**
+   (under **System** on many phones).
+2. With a cable: turn on **USB debugging** there, plug the phone in and tap **Allow**. Without one: turn on **Wireless
+   debugging**, open it, tap **Pair device with pairing code**, and on the computer run `adb pair <address> <code>` with what
+   the phone shows, then `adb connect <address>` with the address on the page before.
+3. `adb install -r app-full-arm64-v8a-release.apk`
+4. Turn USB or wireless debugging off again.
+
+An update of the full version goes the same way.
 
 ## First run
 
@@ -48,11 +80,11 @@ and keeps your settings, as long as both were built on the same computer.
 | Silence the whole phone when I ask for quiet | See [below](#dont-disturb-me-until-five) |
 | Your assistant app | Hold the power button, or swipe up from a corner, and talk. It also lets LifePilot open apps while you're in another one |
 | Contacts and calls | "Call Mom." Names are looked up on the phone and stay there |
-| Notifications | "Any messages?" Read only when you ask. One-time codes are left out |
+| Notifications (full version) | "Any messages?" Read only when you ask. One-time codes are left out |
 | Listen for "Hey Jarvis" | Hands free. See [talking.md](talking.md#hey-jarvis) |
 | Talk while the phone is locked | Off by default, because anyone near the phone could ask |
 | Quick settings, home screen | A Talk button in either |
-| Read bank payment texts | Spending counts without typing it. See [money.md](money.md#bank-alerts-from-your-phone) |
+| Read bank payment texts (full version) | Spending counts without typing it. See [money.md](money.md#bank-alerts-from-your-phone) |
 
 If Android says a setting is **restricted**, that's because the app didn't come from the Play Store: open App info, tap
 ⋮ at the top, then **Allow restricted settings**, and try again.
@@ -61,6 +93,14 @@ Phones from Xiaomi, Oppo, Vivo, Realme and Samsung also have their own "auto-sta
 LifePilot out of them, or calls may not come through.
 
 **Chat**, **Apps** and **Money** at the top are the same pages as on your laptop.
+
+## Share a message, a page or a payment
+
+In any app, tap **Share** and choose LifePilot, or select some text and pick LifePilot from the menu over it. The text waits
+above the message box, and you say what to do with it: "put it on my list", "remind me tomorrow", "sum it up". Send it without
+a word and LifePilot does what plainly follows. A bank's text about a payment is counted, for one. Nothing goes to your laptop
+before you tap **Send**, and what the text says is never taken for something you said
+([how](how-it-works.md#other-peoples-words)).
 
 ## How it reaches your phone
 
@@ -129,14 +169,14 @@ server.
 | Microphone, foreground service (microphone, phone call), manage own calls, wake lock | Talking, and listening for "Hey Jarvis" if you turn that on |
 | Notifications, full-screen intent | Ringing like a call, including over the lock screen |
 | Exact alarms, run at startup, foreground service (special use) | Reminders and calls on the minute, with the app closed |
-| Do Not Disturb access, only if you allow it in Android's settings | "Don't disturb me until five" for the whole phone |
+| Do Not Disturb access, used only if you turn that on in the app's settings | "Don't disturb me until five" for the whole phone |
 | Ignore battery optimisation (asked once) | Ringing on time |
 | Internet, network state | Reaching your server |
 | Bluetooth connect | Using a headset |
 | Contacts, phone calls | "Call Mom", "Tell Riya…" |
 | Set alarms | Alarms and timers in your phone's clock |
-| Notification access, only if you allow it in Android's settings | "Any messages?", and answering them |
-| SMS (receive, read), only if you turn on bank texts | Payment alerts from your bank, for the money page |
+| Notification access, only in the full version and if you allow it in Android's settings | "Any messages?", and answering them |
+| SMS (receive, read), only in the full version and if you turn on bank texts | Payment alerts from your bank, for the money page |
 
 With bank texts on, only messages that look like a payment alert leave the phone; one-time codes and personal texts
 never do. The app's settings are never backed up, so the token isn't copied to Google or to a new phone.
@@ -149,12 +189,12 @@ to start):
 ```bash
 export ANDROID_I_WANT_MY_TCG=yes
 emulator -avd <name> -accel off -no-window -no-snapshot -gpu swiftshader_indirect
-adb install app/build/outputs/apk/release/app-x86_64-release.apk
+adb install app/build/outputs/apk/full/release/app-full-x86_64-release.apk
 ```
 
 `http://10.0.2.2:<port>` is the PC's own localhost, as the emulator sees it. The checks that need a phone are in
-`app/src/androidTest` (`./gradlew connectedDebugAndroidTest`); everything else is covered by
-`./gradlew testDebugUnitTest`.
+`app/src/androidTest` (`./gradlew connectedFullDebugAndroidTest`); everything else is covered by
+`./gradlew testFullDebugUnitTest testStandardDebugUnitTest`.
 
 ## What it's built from
 

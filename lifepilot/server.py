@@ -141,7 +141,8 @@ class SmsBatchIn(BaseModel):
 
 
 class ChatIn(BaseModel):
-    text: str = Field(min_length=1, max_length=4000)
+    text: str = Field(default="", max_length=4000)
+    shared: str = Field(default="", max_length=12000)     # handed over from another app, perhaps with nothing said
     channel: str = Field(default="main", pattern="^[a-z]{1,20}$")
     door: str = Field(default="web", pattern="^[a-z0-9_-]{1,20}$")   # web, app, desktop…
     device: str | None = Field(default=None, min_length=8, max_length=100)   # picks up its steps at /v1/phone/do
@@ -640,7 +641,7 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
     async def chat(body: ChatIn) -> dict:
         """Say something to LifePilot. Returns the new thread entries: yours, then the answer. A phone that says what
         it `can` do picks up steps at /v1/phone/do while it waits."""
-        if not body.text.strip():
+        if not (body.text.strip() or body.shared.strip()):
             raise HTTPException(status_code=422, detail="say something")
         phone = None
         if body.device and body.can:
@@ -648,7 +649,8 @@ def build_api(lp: LifePilot, *, token: str, scheduler: Scheduler | None = None,
             phone = Phone(body.can, lambda step: loop.call_soon_threadsafe(steps.put_nowait, step))
             writing_from[body.device] = phone
         try:
-            return await lp.conversation.reply(body.text.strip(), channel=body.channel, door=body.door, phone=phone)
+            return await lp.conversation.reply(body.text.strip(), shared=body.shared.strip(), channel=body.channel,
+                                               door=body.door, phone=phone)
         finally:
             if phone is not None and writing_from.get(body.device or "") is phone:
                 del writing_from[body.device or ""]

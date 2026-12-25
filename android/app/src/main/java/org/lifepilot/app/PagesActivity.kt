@@ -37,11 +37,13 @@ import kotlinx.coroutines.launch
  * and an app's sign-in opens in your browser, where you may be signed in already.
  */
 class PagesActivity : ComponentActivity() {
-    private lateinit var web: WebView
+    internal lateinit var web: WebView
+        private set
     private var chosen: ValueCallback<Array<Uri>>? = null
     private var loaded by mutableFloatStateOf(0f)             // how far the page is, from 0 to 1
     private var trouble by mutableStateOf<PageTrouble?>(null)
     private var page = ""
+    private var shared = ""
 
     /** A bank statement to import, for example. */
     private val choose = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -102,8 +104,9 @@ class PagesActivity : ComponentActivity() {
         }
         window.decorView.setBackgroundColor(android.graphics.Color.rgb(0x0a, 0x0e, 0x14))
         setContent { LifePilotTheme { PageScreen(web, loaded, trouble) } }
-        page = intent.getStringExtra(PAGE) ?: "/chat"
-        if (savedInstanceState == null) load() else web.restoreState(savedInstanceState)
+        look(intent)
+        // A page that stopped before it showed anything leaves nothing to go back to.
+        if (savedInstanceState == null || (web.restoreState(savedInstanceState)?.size ?: 0) == 0) load()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (trouble == null && web.canGoBack()) return web.goBack()
@@ -124,8 +127,13 @@ class PagesActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        page = intent.getStringExtra(PAGE) ?: "/chat"
+        look(intent)
         load()
+    }
+
+    private fun look(intent: Intent) {
+        page = intent.getStringExtra(PAGE) ?: "/chat"
+        shared = intent.getStringExtra(SHARED).orEmpty()
     }
 
     /** What's in the notifications is on the chat page as well. After a new intent this runs, too. */
@@ -140,7 +148,7 @@ class PagesActivity : ComponentActivity() {
     private fun load() {
         val prefs = Settings(this)
         trouble = null
-        web.loadUrl(Logic.pageUrl(prefs.serverUrl, page, prefs.token, prefs.deviceId, PhoneActions(this).can()))
+        web.loadUrl(Logic.pageUrl(prefs.serverUrl, page, prefs.token, prefs.deviceId, PhoneActions(this).can(), shared))
     }
 
     private fun browse(url: Uri) {
@@ -167,11 +175,13 @@ class PagesActivity : ComponentActivity() {
 
     companion object {
         private const val PAGE = "page"
+        private const val SHARED = "shared"
         /** The conversation is on the screen right now. */
         var chatting = false
             private set
         private val TALKING = setOf("/", "/talk", "/call")
 
-        fun intent(context: Context, page: String): Intent = Intent(context, PagesActivity::class.java).putExtra(PAGE, page)
+        fun intent(context: Context, page: String, shared: String = ""): Intent =
+            Intent(context, PagesActivity::class.java).putExtra(PAGE, page).putExtra(SHARED, shared)
     }
 }

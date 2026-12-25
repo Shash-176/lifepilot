@@ -55,10 +55,13 @@ class Settings(context: Context) {
         JSONArray(prefs.getString(name, "[]")).let { list -> (0 until list.length()).map { Coming.from(list.getJSONObject(it)) } }
     } catch (_: JSONException) { emptyList() }
 
-    /** Until when you asked for quiet, by this phone's clock, or 0. And whether LifePilot silenced the phone for that. */
+    /** Until when you asked for quiet, by this phone's clock, or 0. Whether that may silence the whole phone, and whether it did. */
     var quietUntil: Long
         get() = prefs.getLong("quiet_until", 0)
         set(v) = prefs.edit().putLong("quiet_until", v).apply()
+    var silences: Boolean
+        get() = prefs.getBoolean("silences", false)
+        set(v) = prefs.edit().putBoolean("silences", v).apply()
     var silenced: Boolean
         get() = prefs.getBoolean("silenced", false)
         set(v) = prefs.edit().putBoolean("silenced", v).apply()

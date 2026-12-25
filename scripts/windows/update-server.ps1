@@ -14,7 +14,14 @@ if ($LASTEXITCODE -ne 0) { throw "git pull failed; see the message above" }
 $after = git rev-parse HEAD
 if ($before -eq $after) { Write-Host "Already on the latest code." } else { git log --oneline "$before..$after" }
 
-& $venvPy -m pip install -e ".[server,chat,google,browser,claude,apps,voice-agent,push]" --quiet
-if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
-& (Join-Path $PSScriptRoot "restart-server.ps1") -Port $Port
+# Windows can't replace a program file that's in use, so the server is stopped while the packages go in.
+& (Join-Path $PSScriptRoot "stop-server.ps1")
+$installed = $false
+try {
+    & $venvPy -m pip install -e ".[server,chat,google,browser,claude,apps,voice-agent,push]" --quiet
+    $installed = $LASTEXITCODE -eq 0
+} finally {
+    & (Join-Path $PSScriptRoot "restart-server.ps1") -Port $Port
+}
+if (-not $installed) { throw "Some packages couldn't be installed (see above). The server runs again. Try this script once more." }
 & $venvPy -m lifepilot checkup

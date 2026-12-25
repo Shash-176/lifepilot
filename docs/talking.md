@@ -43,14 +43,16 @@ These work when you talk or type in the phone app:
 | "Open YouTube." "Show me that on the map." | The app or page opens |
 | "Call Mom." | It finds the contact and shows who it's calling, with time to cancel. If two people match, it asks |
 | "Tell Riya I'm running late." | WhatsApp (or SMS) opens with the message filled in. **You** tap send |
-| "Any messages?" "What did Riya say?" | It reads your notifications. One-time codes are left out |
-| "Answer Riya: yes, at 8." | It replies from the notification, after your yes |
+| "Any messages?" "What did Riya say?" * | It reads your notifications. One-time codes are left out |
+| "Answer Riya: yes, at 8." * | It replies from the notification, after your yes |
 | "Wake me at 6:30." "Timer for ten minutes." | An alarm or timer in your phone's own clock |
 | "Play some Arijit Singh." "Next." "Quieter." | Your music app plays, and does as it's told |
 | "Take me to the airport." | Your maps app starts directions |
 | "Torch on." "Put my phone on vibrate." "How's my battery?" | Done straight away |
 | "Don't disturb me until five." "I'm back." | Quiet until then ([what still comes](android.md#dont-disturb-me-until-five)) |
 | "Turn on Bluetooth." | The right settings page opens. Android lets only you flip that switch |
+
+\* In the [full version](android.md#two-versions) of the app. In the standard one, share a message with LifePilot instead.
 
 Your contacts and notifications stay on the phone. LifePilot sends it the name you said, and the phone does the looking
 up. Notifications are read only when you ask, and what's in them then goes to the voice model like anything else you

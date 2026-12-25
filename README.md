@@ -88,8 +88,8 @@ The server and everything else here is [AGPL-3.0-or-later](LICENSE), except the 
 ```
 pip install -e ".[dev]"
 pytest
-cd android && ./gradlew testDebugUnitTest
+cd android && ./gradlew testStandardDebugUnitTest testFullDebugUnitTest
 ```
 
-`python -m exam` puts 50 everyday requests to your real models, each with a made-up person, day and phone, and marks what
+`python -m exam` puts 52 everyday requests to your real models, each with a made-up person, day and phone, and marks what
 came of them. `--aloud` speaks them. `--rehearse` runs it without a model.

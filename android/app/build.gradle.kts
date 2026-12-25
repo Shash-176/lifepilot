@@ -24,6 +24,14 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // In India and some other countries, Google blocks a downloaded app that could read texts or notifications. So the app
+    // you install with a tap leaves that out, and the full one is installed from a computer (docs/android.md).
+    flavorDimensions += "reads"
+    productFlavors {
+        create("standard") { dimension = "reads"; isDefault = true }
+        create("full") { dimension = "reads" }
+    }
+
     // One app file for phones, and one for the emulator, so neither carries the other's voice library.
     splits.abi {
         isEnable = true

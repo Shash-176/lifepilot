@@ -78,9 +78,10 @@ async def typed(case: Case, real: Settings, model) -> Result:
             case.setup(w)
         w.lp.conversation._model = answering = model(w)
         phone = w.pick_up_phone() if case.phone else None
-        for words in case.say:
+        for i, words in enumerate(case.say):
             t, held = time.monotonic(), getattr(answering, "held", 0.0)
-            entries = (await w.lp.conversation.reply(words, door="app" if phone else "web", phone=phone))["messages"]
+            entries = (await w.lp.conversation.reply(words, shared="" if i else case.shared, door="app" if phone else "web",
+                                                     phone=phone))["messages"]
             answer = entries[-1]
             meta = answer.get("meta") or {}
             w.said.append(Said(answer["text"], [u["name"] for u in meta.get("tools", [])], bool(meta.get("asked")),
