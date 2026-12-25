@@ -1,7 +1,6 @@
 # Run LifePilot on an always-on server
 
-From v0.3, LifePilot runs as one small server that keeps working when your laptop is off.
-Your phone (and Telegram, and later the Android app) talk to it over HTTPS.
+On a server, LifePilot keeps working when your laptop is off. Your phone, browser and Telegram talk to it over HTTPS.
 
 What you need:
 
@@ -28,9 +27,8 @@ In `.env`, set at least:
   Stop the bot on your PC first: one bot token can only be polled by one process.
 * `LIFEPILOT_TZ` if you aren't in India.
 
-Keep `SHADOW_MODE=true` for the first week or two. The chief only predicts, and
-`python -m lifepilot metrics` (or `GET /v1/metrics`) builds the baseline the later phases are
-measured against.
+LifePilot speaks up by itself when a deadline gets tight, at most `INTERRUPTION_BUDGET` times a day. If you'd rather see
+first what it would say, set `SHADOW_MODE=true`: its suggestions are then only written down, and you grade them.
 
 ## 2. Start it
 
@@ -69,17 +67,56 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
      -d '{"args":{"minutes":20},"utterance":"give me 20 more minutes"}' $URL/v1/commands/extend_timebox
 ```
 
-Interactive API docs are at `/docs` on the server.
+`$URL/openapi.json` describes every request, for tools that read OpenAPI. The most useful ones are in
+[how-it-works.md](how-it-works.md#the-api).
 
-## 5. Back up
+## 5. Talking
+
+1. Get a Gemini API key at <https://aistudio.google.com/apikey> and set `GOOGLE_API_KEY` in `.env`.
+   The free tier is enough to try it; paid use is about ₹6 for a three-minute call.
+   Set `LIFEPILOT_USER_NAME` to what you'd like to be called.
+2. Restart: `docker compose up -d --build`.
+3. Open `https://<server>.<tailnet>.ts.net` in any browser on your tailnet, give it your token once, tap the ring and
+   speak.
+4. Install the Android app and, for real rings, set up Firebase: see [android.md](android.md).
+   Mount the service-account JSON into the container (the commented line in
+   `docker-compose.yml`) and set `FCM_SERVICE_ACCOUNT=/secrets/firebase.json`.
+
+Call audio is WebRTC over UDP. The compose file uses host networking so the phone can reach the
+server's Tailscale address directly; the API itself still listens on `127.0.0.1` only. If you
+don't use Tailscale you will need a TURN server in `ICE_SERVERS`.
+
+## 6. Back up
+
+LifePilot copies its ledger to `/data/backups` every night and keeps the last seven copies. Take them off the server now and
+then:
 
 ```bash
-docker compose exec lifepilot python -m lifepilot backup /data/backups/lifepilot-$(date +%F).db
 docker compose cp lifepilot:/data/backups ./backups
 ```
 
-Put the first line in a daily cron job and copy the backups somewhere off the server.
-`backup` is safe while the server is running.
+For a copy right now, also while the server runs:
+
+```bash
+docker compose exec lifepilot python -m lifepilot backup /data/backups/before-the-update.db
+```
+
+To go back to one:
+
+```bash
+docker compose stop
+docker compose run --rm lifepilot sh -c 'cd /data && rm -f lifepilot.db-wal lifepilot.db-shm && cp backups/lifepilot-2026-12-24.db lifepilot.db'
+docker compose up -d
+```
+
+## 7. Is everything working?
+
+```bash
+docker compose exec lifepilot python -m lifepilot checkup
+```
+
+It tries everything it depends on, from Google's voice to your phone and your apps, and says what helps with whatever
+doesn't work. You can also just ask it.
 
 ## Upgrading
 
@@ -95,6 +132,6 @@ the ledger is ever rewritten.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[server]"
+pip install -e ".[server,chat,google,browser,claude,apps,voice-agent,push]"
 python -m lifepilot serve        # listens on 127.0.0.1:8080 by default
 ```

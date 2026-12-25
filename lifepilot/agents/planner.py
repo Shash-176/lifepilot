@@ -1,4 +1,4 @@
-"""Day planner: fits today's work into the time you actually have, and negotiates overflow.
+"""Day planner: fits today's work into the time you actually have, around your appointments, and negotiates overflow.
 
 When a new task won't fit today it doesn't quietly pile it on. It proposes what to
 move, and you choose.
@@ -25,7 +25,7 @@ class Slot:
 @dataclass
 class DayPlan:
     slots: list[Slot]
-    free_min: int         # minutes between now and the end of your day
+    free_min: int         # minutes between now and the end of your day, less calendar events
     must_min: int         # minutes needed for things due today
     proposal: list[Slot] = field(default_factory=list)  # what to move to tomorrow
 
@@ -39,6 +39,7 @@ class Planner:
 
     def __init__(self, focus: FocusPilot, settings: Settings):
         self.focus, self.s = focus, settings
+        self.busy = None   # (start, end) -> minutes already booked on your calendar; set when Google is connected
 
     def day_end(self, now: datetime) -> datetime:
         end = now.replace(hour=self.s.day_end.hour, minute=self.s.day_end.minute, second=0, microsecond=0)
@@ -46,7 +47,13 @@ class Planner:
 
     def plan(self, now: datetime) -> DayPlan:
         end = self.day_end(now)
-        free = max(0, int((end - now).total_seconds() // 60))
+        booked = 0
+        if self.busy is not None and end > now:
+            try:
+                booked = int(self.busy(now, end))
+            except Exception:  # noqa: BLE001 - a calendar hiccup mustn't break planning
+                booked = 0
+        end -= timedelta(minutes=booked)
         tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         ranked = self.focus.ranked(now)
         tasks = {t["id"]: t for t in self.focus.open_tasks()}
@@ -54,19 +61,37 @@ class Planner:
         if active:  # whatever is running goes first
             ranked.sort(key=lambda s: s.task_id != active["id"])
 
-        slots, cursor, must_min = [], now, 0
+        # Appointments stand where they are, and the work goes around them.
+        fixed = []
         for s in ranked:
             t = tasks[s.task_id]
+            if t["fixed"] and datetime.fromisoformat(t["due"]) < tomorrow:
+                fixed.append(Slot(t["id"], t["title"], datetime.fromisoformat(t["due"]), t["est_min"], True, True))
+        fixed.sort(key=lambda s: s.start)
+        spans = [(s.start, s.start + timedelta(minutes=s.minutes)) for s in fixed]
+        taken = sum(max(0.0, (min(b, end) - max(a, now)).total_seconds() / 60) for a, b in spans)
+        free = max(0, int((end - now).total_seconds() // 60 - taken))
+
+        slots, cursor, must_min = list(fixed), now, 0
+        for s in ranked:
+            t = tasks[s.task_id]
+            if t["fixed"]:
+                continue
             need = self.focus.need(t)
             if active and t["id"] == active["id"]:
                 need = max(5, (t["timebox_min"] or need) - self.focus.session_minutes(t, now))
             must = bool(t["due"]) and datetime.fromisoformat(t["due"]) < tomorrow
             if must:
                 must_min += need
-            fits = cursor + timedelta(minutes=need) <= end
-            slots.append(Slot(t["id"], t["title"], cursor, need, must, fits))
+            start = cursor
+            for a, b in spans:
+                if start < b and start + timedelta(minutes=need) > a:
+                    start = b
+            fits = start + timedelta(minutes=need) <= end
+            slots.append(Slot(t["id"], t["title"], start, need, must, fits))
             if fits:
-                cursor += timedelta(minutes=need)
+                cursor = start + timedelta(minutes=need)
+        slots.sort(key=lambda s: (not s.fits, s.start))
 
         plan = DayPlan(slots, free, must_min)
         if plan.over_by:
@@ -76,7 +101,7 @@ class Planner:
     def _propose(self, plan: DayPlan, tasks: dict) -> list[Slot]:
         """Cheapest set of non-high-priority, due-today tasks to move so today fits."""
         movable = [s for s in plan.slots if s.must and tasks[s.task_id]["priority"] != "high"
-                   and not tasks[s.task_id]["started"]]
+                   and not tasks[s.task_id]["started"] and not tasks[s.task_id]["fixed"]]
         order = {"low": 0, "medium": 1}
         movable.sort(key=lambda s: (order.get(tasks[s.task_id]["priority"], 2), -s.minutes))
         out, freed = [], 0

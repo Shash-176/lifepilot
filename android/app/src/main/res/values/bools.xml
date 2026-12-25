@@ -1,0 +1,5 @@
+<!-- How LifePilot can be the assistant app: see Assistant.kt. -->
+<resources>
+    <bool name="assistant_service">false</bool>
+    <bool name="assistant_activity">true</bool>
+</resources>

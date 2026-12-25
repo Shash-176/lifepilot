@@ -1,0 +1,55 @@
+/* What LifePilot's pages share: colours, type, the bar on top, buttons, rows and cards. */
+:root {
+  color-scheme: dark;
+  --bg: #0a0e14; --raise: #121a25; --line: #243245; --ink: #e8eef6; --dim: #9aa8ba; --faint: #7d8b9f;
+  --ice: #bfe9f5; --accent: #58c4dc; --on-accent: #04212a; --amber: #ffb454; --good: #6fd39a; --bad: #ff8a80;
+  --round: 14px;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { height: 100%; background: var(--bg); }
+body { margin: 0; min-height: 100%; background: var(--bg); color: var(--ink);
+       font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Devanagari", sans-serif; }
+h1, h2, h3 { line-height: 1.25; text-wrap: balance; margin: 0; font-weight: 600; }
+h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; } h3 { font-size: 1rem; }
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: .2em; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--ice); outline-offset: 3px; border-radius: 6px; }
+
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.25rem;
+       padding: max(.25rem, env(safe-area-inset-top)) 1rem 0; }
+.bar .name { font-weight: 600; letter-spacing: .01em; color: var(--ink); text-decoration: none; }
+.bar nav { display: flex; gap: .1rem; }
+.bar nav a { color: var(--dim); text-decoration: none; padding: .55rem .6rem; min-height: 2.75rem; display: inline-flex;
+             align-items: center; border-radius: 10px; }
+.bar nav a:hover { color: var(--ink); }
+.bar nav a[aria-current] { color: var(--accent); }
+
+button, .button { font: inherit; color: var(--ink); background: transparent; border: 1px solid var(--line);
+                  border-radius: 12px; padding: .5rem 1rem; min-height: 2.75rem; cursor: pointer;
+                  display: inline-flex; align-items: center; justify-content: center; gap: .5rem; text-decoration: none; }
+button:hover, .button:hover { border-color: var(--faint); }
+button:active, .button:active { transform: translateY(1px); }
+button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.plain { border-color: transparent; color: var(--dim); }
+button.plain:hover { color: var(--ink); }
+button.danger { color: var(--bad); }
+button:disabled { opacity: .5; cursor: default; }
+
+input, textarea, select { font: inherit; color: var(--ink); background: var(--raise); border: 1px solid var(--line);
+                          border-radius: 12px; padding: .6rem .85rem; min-height: 2.75rem; width: 100%; }
+input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
+label { display: block; }
+
+.card { background: var(--raise); border: 1px solid var(--line); border-radius: var(--round); padding: .9rem 1rem; }
+.dim { color: var(--dim); }
+.small { font-size: .9rem; }
+.row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+
+dialog { background: var(--raise); color: var(--ink); border: 1px solid var(--line); border-radius: 18px;
+         padding: 1.4rem; width: min(26rem, calc(100vw - 2rem)); }
+dialog::backdrop { background: rgb(4 7 11 / .72); }
+dialog form { display: grid; gap: .9rem; }
+
+@media (max-width: 400px) { .bar nav a { padding: .55rem .45rem; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

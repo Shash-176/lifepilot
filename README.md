@@ -1,225 +1,95 @@
 # LifePilot
 
-A proactive, voice-first personal assistant. It notices when a deadline is slipping or a task has
-run long, calls you through its own Android app, talks it through with you, and rewrites your plan
-from what you agree. One assistant on the outside, specialised agents and one life ledger behind it.
+A personal assistant you talk to. Tap the ring on your phone, or say "Hey Jarvis", and say what you need. LifePilot
+runs your day, uses your apps, hands bigger work to other AI agents, and calls you when something matters. It runs on
+your own computer, and what it knows about you stays there.
 
-> **Where it is now (v0.3, Spine):** an always-on server with a typed command API, a heartbeat,
-> and Telegram as the text door. The Android app with the in-app call arrives in v0.4. See the
-> [roadmap](#roadmap).
+> "What should I do next?"
+> "Do I need an umbrella tomorrow?"
+> "Tell Riya I'm running ten minutes late."
+> "Find me an hour for the assignment before dinner, and move whatever doesn't fit."
+> "Add milk to my shopping list in Todoist."
+> "Ask Claude to compare these two laptops, and tell me when it's done."
+> "How much did I spend on food this month?"
+> "Every weekday at 9, call me to plan the day."
 
-**Capture → Route → Remember → Act → Learn**
+## What it does
 
-You send a brain dump to a Telegram bot, by text or voice note, the way you'd say it out loud:
-
-> Need to submit the DBMS assignment by 5pm today, call mom tonight and renew bus pass tomorrow.
-> Paid ₹240 at Sharma Kirana, 380 on Swiggy, sent 500 to Arjun. 99 for chai to Raju.
-> Idea: a focus playlist that changes with whatever task I'm on
-
-and it answers:
-
-```
-📌 Submit the DBMS assignment · due today 5:00 pm · high priority · ~90 min
-    why: deadline today 5:00 pm; "submit" usually means stakes; about 90 min from similar tasks
-📌 Call mom · due tonight · medium priority · ~10 min
-📌 Renew bus pass · due tomorrow · medium priority · ~10 min
-💸 ₹240 · Sharma Kirana · groceries (95% sure)
-💸 ₹380 · Swiggy · food (95% sure)
-❓ ₹500 · Arjun · needs a label (30% sure). I'll ask in tonight's money minute.
-💸 ₹99 · Raju · food (72% sure)
-💡 A focus playlist that changes with whatever task I'm on · saved word for word
-
-₹1,219 logged · 1 to confirm tonight
-👉 Next best task: Submit the DBMS assignment (due in 4 h 27 min, about 90 min)   [▶️ Start] [✅ Done] [💤 20 min]
-```
-
-## What's in Phase 1 (Foundations)
-
-| Piece | What it does | Where |
-| --- | --- | --- |
-| Capture door | Telegram bot for text and voice notes (voice is transcribed locally with faster-whisper; the audio is kept) | `lifepilot/bot.py` |
-| Capture router | Splits a dump into tasks, payments, ideas and notes; pulls out due dates, amounts, merchants, estimates, and a *why* for each. Rules work offline for free; Claude or a local Ollama model can be switched on, with automatic fallback to rules | `lifepilot/router/` |
-| Life ledger | One append-only SQLite event log (updates and deletes are blocked by triggers). Tasks, payments, ideas etc. are views rebuilt from events, so `rebuild` can always recreate them | `lifepilot/ledger.py` |
-| Focus Pilot | Ranks open tasks by deadline slack, priority, snoozes and quick wins; picks the one next best task; learns your estimate multiplier from timed tasks; breadcrumbs | `agents/focus.py` |
-| Money Agent | Logs payments, dedupes by UPI reference (or same amount + account within 3 min), learns merchants once ("Arjun is food" → never asks again), summaries by day/week/month | `agents/money.py` |
-| Idea Muse | Keeps ideas word for word, links related ones, search | `agents/muse.py` |
-| Chief of staff | The only agent that may interrupt. Weighs deadline risk, quiet hours, a daily interruption budget and a 60 min cooldown, and picks a rung on the ladder (silent note → chime → voice note → call-style ring) | `agents/chief.py` |
-| Shadow mode + Coach | On by default: the chief only *predicts* what it would do. You grade predictions with 👍/👎; `/trust` shows each agent's score | `agents/chief.py` |
-| Night debrief | Every night at `DEBRIEF_TIME`: done, overdue, coming up, money today, the money minute (label buttons), ideas, predictions to grade | `core.py` |
-
-## What's in Phase 2 (Focus Pilot)
-
-| Piece | What it does | Where |
-| --- | --- | --- |
-| Timeboxes | `/go` (or ▶️ Start) runs a timebox sized from your own track record. Pause, resume, extend on purpose (➕ 15 min); time worked is added up across sessions | `agents/focus.py` |
-| Focus tether | Checks every minute. Rungs fire once each: soft chime → banner → voice note → call-style ring. If another deadline is at risk it uses the tight ladder (20 / 25 / 28 / 30 min of a 25 min box) and offers 🔀 Switch; with nothing waiting it's far more patient. If a deadline truly can't wait it goes straight to the ring. Quiet hours cap it at a chime | `agents/tether.py` |
-| Breadcrumbs | Every pause or switch asks for one line on where you stopped; it's read back first when you return | `bot.py` |
-| Replanning | `/plan` lays today's work into the time left before `DAY_END`. When a new task doesn't fit, it proposes what to move to tomorrow and you choose (➡️ Move / Keep it all). High-priority tasks are never proposed | `agents/planner.py` |
-| ActivityWatch feed | Reads which app you're in and for how long, from ActivityWatch's local API (read-only, nothing leaves your PC) | `senses/activitywatch.py` |
-| Deep-work shield | After `DEEP_WORK_MIN` (40) in one app, low-stakes pings are held until your next break; only a deadline at real risk breaks through, and it says why | `agents/chief.py` |
-| Estimate multiplier per kind | Learns that, say, coding takes you 1.3× and quick calls 1.0×, and plans with that. Shown in the debrief | `agents/focus.py` |
-| Voice-note rung | With Piper (and ffmpeg) installed, the voice-note rung arrives as a spoken Telegram voice note; otherwise as text | `speech.py` |
-| Metrics | Debrief shows focused minutes and your median overrun past a timebox | `core.py` |
-
-## What's in v0.3 (Spine)
-
-| Piece | What it does | Where |
-| --- | --- | --- |
-| Typed commands | Every change from outside the core goes through one of 18 commands (`add_task`, `start_task`, `extend_timebox`, `move_task`, `complete_task`, `drop_task`, `log_payment`, `label_payment`, `capture_idea`, `schedule_followup`, ...). Each has a JSON schema, so the v0.4 voice concierge can call them as tools. Each is recorded as `command.received` with the door it came through and the words that led to it, and every event it writes points back to that, so `/v1/why/<event>` traces a change back to what you said. Dropping a task needs `confirm: true` | `lifepilot/commands.py` |
-| Server | `python -m lifepilot serve`: FastAPI under `/v1` with a bearer token, the heartbeat, and the Telegram door in one process | `lifepilot/server.py` |
-| Heartbeat | One scheduler for every door: focus tether, chief check-ins, follow-ups you agreed to, the night debrief. Every delivered notice is logged, so an offline phone can catch up from `/v1/notices` | `lifepilot/scheduler.py` |
-| Follow-ups | "Check back at 6 about the assignment" is a ledger event the heartbeat fires once | `commands.py`, `ledger.py` |
-| Shadow baseline | Forgotten and late tasks, median overrun, prediction grades, auto-categorised payments and revived ideas over any window: `python -m lifepilot metrics 7` or `/v1/metrics` | `lifepilot/metrics.py` |
-| Docker | `docker compose up -d` on any always-on Linux box; data in a volume; `backup` command | `Dockerfile`, `docs/deploy.md` |
-
-### The API
-
-All `/v1` routes need `Authorization: Bearer <LIFEPILOT_API_TOKEN>`. Interactive docs at `/docs`.
-
-| Route | |
+| | |
 | --- | --- |
-| `GET /health` | up, version, shadow mode (no token needed) |
-| `POST /v1/capture` | route a brain dump, like a Telegram message |
-| `GET /v1/commands` | tool definitions for every command |
-| `POST /v1/commands/{name}` | run one: `{"args": {...}, "utterance": "...", "source": "app"}` |
-| `GET /v1/now` | running task, next best task, interruption budget, quiet hours |
-| `GET /v1/tasks` · `/v1/plan` · `/v1/money?period=week` · `/v1/debrief` | views |
-| `GET /v1/notices?after=ID` | what LifePilot sent you since a notice id |
-| `GET /v1/metrics?days=7` | the shadow-mode baseline |
-| `GET /v1/events?after=ID` · `/v1/why/{event_id}` | the raw ledger, and the cause chain behind an event |
+| **Talks** | One big button, live captions, and an answer in a sentence or two. You can start speaking the moment you tap, interrupt it, or type instead. English, Hindi or Hinglish. [More](docs/talking.md) |
+| **Uses your phone** | Opens apps, calls people, writes WhatsApp messages and texts, sets alarms, plays music, starts directions, reads out and answers notifications. [More](docs/talking.md#on-your-phone) |
+| **Uses your apps** | Notion, Todoist, Canva, GitHub, Zapier and others, once you sign in to them. Google Calendar and Gmail too. [More](docs/connections.md) |
+| **Works with other agents** | Gives a whole task to Claude, ChatGPT Codex, Antigravity or any agent that speaks A2A, and tells you when it's back. [More](docs/connections.md#other-agents) |
+| **Runs your day** | Tasks from whatever you say, one next best task, timeboxes, a plan that fits the time you have, and the weather. [More](docs/how-it-works.md) |
+| **Calls you** | Rings your phone like a person would, when a deadline is slipping or at a time you agreed. [More](docs/android.md) |
+| **Does things on a schedule** | A morning brief, an evening wrap-up, a weekly review, and any routine you ask for. [More](docs/routines.md) |
+| **Works in the background** | Research, plans and drafts, with web search and its own browser. The result lands in Outputs. [More](docs/jobs.md) |
+| **Watches your money** | Bank alerts and statements, budgets, subscriptions and what stands out. It never moves money. [More](docs/money.md) |
+| **Remembers** | People, preferences and goals you mention, which you can read, change or delete. [More](docs/memory.md) |
 
-## Run it on a server (recommended from v0.3)
+## Set it up
 
-See [docs/deploy.md](docs/deploy.md): clone, set `LIFEPILOT_API_TOKEN` in `.env`, `docker compose up -d`,
-and reach it from your phone through Tailscale. Telegram moves to the server too if you set its token there.
+Everything here is free. You need a Windows laptop (or any Linux machine) that stays on, and an Android phone.
 
-## Run it on your PC (Windows)
+1. **The laptop.** [One PowerShell script](docs/laptop-server.md) installs LifePilot, starts it with Windows, and
+   makes it reachable from your phone through Tailscale. On Linux, [use Docker](docs/deploy.md).
+2. **The voice.** Get a free Gemini key at <https://aistudio.google.com/apikey> and put it in `.env` as
+   `GOOGLE_API_KEY`. On the free tier Google may use what you say to improve its products.
+3. **The phone.** Install [the app](docs/android.md), open it with Tailscale on, enter your laptop's address, and tap
+   the ring. A browser works too: open your laptop's address on any of your devices.
+4. **Your apps.** Say "connect my Notion", or open **Apps**.
+5. **A check.** Ask "Is everything working?" It tries all of the above and says what still needs a look.
 
-You need Python 3.10+.
+## What it does by itself, and what needs your yes
 
-```powershell
-cd lifepilot
-python -m venv .venv
-.venv\Scripts\activate
-pip install -e ".[all]"          # or just: pip install -e .   (rules router, no voice)
-copy .env.example .env
-```
+* It looks things up, and adds or changes your own things, when you ask.
+* It asks first before anything reaches other people, is deleted, or is hard to undo. Your yes covers exactly what it
+  described, and nothing else can say it for you: not an email, a web page, or another agent.
+* It never moves money and never types passwords, card numbers or one-time codes.
+* To change this, just say so: "from now on, ask me before you move a task".
 
-1. In Telegram, open **@BotFather**, send `/newbot`, pick a name, and paste the token into `.env` as `TELEGRAM_BOT_TOKEN`.
-2. Run `python -m lifepilot bot`, open your new bot and send it anything. It replies with your Telegram user id.
-3. Put that number in `.env` as `TELEGRAM_USER_ID`, then restart the bot. From now on it only listens to you.
+Everything it does is written to a log on your computer, with what you said that led to it.
 
-Leave the window open (or see *Keep it running* below). Send `/help` to the bot to see the commands.
+## Guides
 
-### Try it without Telegram
+[Talking to it](docs/talking.md) · [The Android app](docs/android.md) · [Apps and other agents](docs/connections.md) ·
+[Google Calendar and Gmail](docs/google.md) · [Money](docs/money.md) · [Routines](docs/routines.md) ·
+[Background jobs](docs/jobs.md) · [Memory](docs/memory.md) · [One conversation](docs/conversation.md) ·
+[Your laptop as the server](docs/laptop-server.md) · [A Linux server](docs/deploy.md) ·
+[Telegram](docs/telegram.md) · [Local models](docs/local-models.md) · [How it works inside](docs/how-it-works.md)
 
-```powershell
-python -m lifepilot capture "submit DBMS assignment by 5pm, paid 240 at Sharma Kirana"
-python -m lifepilot tasks
-python -m lifepilot go 12 25   # start a 25 min timebox on task #12
-python -m lifepilot tick       # what the focus tether would do right now
-python -m lifepilot plan
-python -m lifepilot check      # what the chief of staff would do right now
-python -m lifepilot debrief
-python -m lifepilot events     # the raw ledger
-```
+## Settings
 
-### Smarter routing (optional)
-
-* **Claude**: `pip install -e ".[claude]"`, set `LIFEPILOT_ROUTER=claude` and `ANTHROPIC_API_KEY` in `.env`
-  (or sign in once with `ant auth login`). Each capture is one short request.
-* **Local model**: install Ollama, `ollama pull llama3.1`, set `LIFEPILOT_ROUTER=ollama`. Nothing leaves your PC.
-
-If the model is unreachable, LifePilot quietly falls back to the rules router.
-
-### ActivityWatch (optional, recommended)
-
-Install it from https://activitywatch.net and leave it running. LifePilot reads `http://localhost:5600`
-on its own; `/status` shows what it sees. Without it everything still works, just without the shield.
-
-### Spoken voice notes (optional)
-
-Install Piper (https://github.com/rhasspy/piper) and ffmpeg, download a voice, and set `PIPER_MODEL`
-to its `.onnx` file.
-
-### Keep it running
-
-Simplest: a Task Scheduler entry that runs `.venv\Scripts\python.exe -m lifepilot bot` at log-on, with the
-`lifepilot` folder as "Start in". Later this can move to a Raspberry Pi or an old Android phone.
-
-## Bot commands
-
-| Command | |
-| --- | --- |
-| *(any text or voice note)* | capture it |
-| `/now` | the one task to do next, and why (with Start / Done / Snooze buttons) |
-| `/go 12 25` | start task #12 with a 25 min timebox (`/go` alone = next best task) |
-| `/pause` | pause and leave a breadcrumb |
-| `/plan` | today's plan, what doesn't fit, and what to move |
-| `/status` | what's running, what ActivityWatch sees, whether the shield is up |
-| `/tasks` | everything open, best first |
-| `/done 12`, `/drop 12` | close a task |
-| `/crumb 12 stopped at the ER diagram` | leave a breadcrumb; it's read back when you return |
-| `/money week` | spending summary (`today`, `week`, `month`) |
-| `/label` | the money minute: label unclear payments with one tap |
-| `/ideas focus` | recent ideas, or search them |
-| `/debrief` | tonight's debrief, now |
-| `/grade`, `/trust` | grade shadow predictions; see each agent's trust score |
-
-## Settings (`.env`)
+They live in `.env`, next to this file. [.env.example](.env.example) lists all of them, with what each is for. The ones
+people change most:
 
 | Key | Default | |
 | --- | --- | --- |
-| `SHADOW_MODE` | `true` | agents only predict. Set `false` after ~2 weeks of grading to let the chief message you |
-| `DEBRIEF_TIME` | `22:00` | night debrief |
+| `GOOGLE_API_KEY` | | the voice and the chat |
+| `LIFEPILOT_USER_NAME` | | what it calls you |
+| `LIFEPILOT_LANGUAGE` | `auto` | `auto` follows you; or `english`, `hindi`, `hinglish` |
+| `LIFEPILOT_VOICE` | `Charon` | another Gemini Live voice |
+| `SHADOW_MODE` | `false` | `true` is practice: its own suggestions are only written down, for you to grade. Reminders and routines still come. "Turn off practice mode" ends it |
 | `QUIET_START` / `QUIET_END` | `23:00` / `07:30` | only a deadline at real risk breaks through |
-| `INTERRUPTION_BUDGET` | `4` | proactive pings per day |
-| `CHECK_EVERY_MIN` | `15` | how often the chief looks |
-| `LIFEPILOT_ROUTER` | `rules` | `rules`, `claude` or `ollama` |
-| `DAY_END` | `22:00` | the planner doesn't schedule work past this |
-| `DEEP_WORK_MIN` | `40` | minutes in one app before the deep-work shield goes up |
-| `USE_ACTIVITYWATCH` | `true` | read ActivityWatch if it's running |
-| `PIPER_MODEL` | *(empty)* | path to a Piper voice `.onnx` for spoken voice notes |
+| `INTERRUPTION_BUDGET` | `4` | how many times a day it may start by itself |
+| `DEBRIEF_TIME`, `DAY_END` | `22:00` | the night debrief, and when planning stops |
+| `LIFEPILOT_CHAT` | `auto` | the chat's model: `auto`, `gemini`, `claude`, `ollama` or `off` |
+| `LIFEPILOT_TRUST_MY_DEVICES` | `true` | your own Tailscale devices get in without the token |
 
-## Design notes
+## Licence
 
-* **One memory, many agents.** Every change is an event in `events` with an actor and a `cause`, so any
-  decision can be traced back to the words that caused it. Views (`tasks`, `transactions`, `ideas`, …) are
-  disposable: `python -m lifepilot rebuild` replays the ledger.
-* **Money is read-only and private.** Nothing here moves money or logs in to payment apps. The Android app
-  will parse bank SMS on the phone and send only transaction records; the UPI-reference dedupe they need is
-  already in place.
-* **Commands, not free-form writes.** A language model will only ever change your life through the typed,
-  validated commands, and every change it makes can be traced back to the words that caused it.
-* **Explainable by default.** Every item and every interruption carries a one-line *why*.
-
-## Roadmap
-
-Revised in v0.3 so that the proactive voice call comes first instead of last. Each phase has a
-gate that real use must pass before the next one starts.
-
-1. **Foundations** (v0.1): capture door, router, ledger, debrief, shadow mode ✅
-2. **Focus Pilot** (v0.2): timeboxes, tether, breadcrumbs, replanning, ActivityWatch, deep-work shield ✅
-3. **Spine** (v0.3, this): typed commands, API server, heartbeat, follow-ups, baseline metrics, Docker ✅
-   Gate: server up 7 days straight, shadow baseline recorded.
-4. **First ring** (v0.4): Android app (Kotlin) with a real incoming-call screen (Core-Telecom + CallStyle,
-   FCM push, backup alarms) and a live voice concierge (Pipecat) that calls the commands as tools.
-   Gate: ring reliability, voice latency and negotiation experiments pass.
-5. **Personal alpha** (v0.5): the chief rings you; morning and night calls; negotiation and follow-ups;
-   bank SMS money feed on the phone; capture widget. Four weeks of daily use against the baseline.
-6. **Beta** (v0.6): one-command self-host, bring-your-own model key, Hindi, Usage Access signal,
-   idea resurfacing during calls, consent and export screens, Play closed test.
-7. **Public** (v1.0): Play Store listing and docs. Later: real phone calls as a fallback for critical
-   items, idea embeddings, days-left budgets, habits, Wear OS.
-
-## License
-
-The server and everything in this repository is [AGPL-3.0-or-later](LICENSE). The Android app
-(from v0.4, in `android/`) will be Apache-2.0. See [LICENSING.md](LICENSING.md) for why.
+The server and everything else here is [AGPL-3.0-or-later](LICENSE), except the Android app in `android/`, which is
+[Apache-2.0](android/LICENSE). [LICENSING.md](LICENSING.md) says why. The weather comes from
+[Open-Meteo.com](https://open-meteo.com/) under CC BY 4.0.
 
 ## Tests
 
 ```
 pip install -e ".[dev]"
 pytest
+cd android && ./gradlew testStandardDebugUnitTest testFullDebugUnitTest
 ```
+
+`python -m exam` puts 52 everyday requests to your real models, each with a made-up person, day and phone, and marks what
+came of them. `--aloud` speaks them. `--rehearse` runs it without a model.

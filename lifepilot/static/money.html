@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0e14">
+<title>Money · LifePilot</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  :root { --page: var(--bg); --surface: var(--raise); --muted: var(--dim); --base: #35475c; --bar: var(--accent);
+          --track: #1d4552; --warn: var(--amber); --warn-track: #4a3a12; --bad-track: #4d2021; }
+  #money { max-width: 46rem; margin: 0 auto; padding: .5rem 1rem 3rem; }
+  section { background: var(--surface); border-radius: .9rem; padding: 1rem; margin-bottom: .8rem; }
+  h2 { font-size: 1rem; margin: 0 0 .6rem; }
+  p { margin: .2rem 0; }
+  small, .muted { color: var(--muted); font-size: .88rem; }
+  input, select { background: var(--page); width: auto; min-width: 0; }
+  label { font-size: .88rem; color: var(--muted); display: grid; gap: .2rem; }
+  .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+  .row .grow { flex: 1; min-width: 0; }
+  .item { display: flex; gap: .6rem; align-items: center; padding: .6rem 0; border-top: 1px solid var(--line); }
+  .item:first-child { border-top: 0; padding-top: 0; }
+  .item .body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .item small { display: block; }
+  .amount { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+  .off { opacity: .55; }
+  #month { font-weight: 600; min-width: 9.5rem; text-align: center; }
+  #hero { font-size: 3rem; font-weight: 600; line-height: 1.1; }
+  #error { color: var(--bad); min-height: 0; }
+  #days { display: flex; align-items: flex-end; height: 8.5rem; border-bottom: 1px solid var(--base); margin-top: 1.4rem; }
+  #days .day { flex: 1; height: 100%; display: flex; align-items: flex-end; justify-content: center; position: relative; }
+  #days .day i { display: block; width: calc(100% - 2px); max-width: 24px; background: var(--bar); border-radius: 4px 4px 0 0; }
+  #days .day:hover i, #days .day:focus i { filter: brightness(1.18); }
+  #days .cap { position: absolute; font-size: .78rem; color: var(--muted); white-space: nowrap; }
+  #axis { display: flex; font-size: .78rem; color: var(--muted); }
+  #axis span { flex: 1; text-align: center; white-space: nowrap; width: 0; }
+  #tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--page); padding: .35rem .6rem;
+         border-radius: .5rem; font-size: .85rem; z-index: 5; }
+  .cat { display: grid; grid-template-columns: 7.5rem 1fr; gap: .6rem; align-items: center; width: 100%; text-align: left;
+         border: 0; padding: .25rem 0; background: none; border-radius: .3rem; }
+  .cat .plot { display: flex; align-items: center; gap: .5rem; }
+  .cat .fill { height: 14px; background: var(--bar); border-radius: 0 4px 4px 0; min-width: 2px; }
+  .cat[aria-pressed="true"] { font-weight: 600; }
+  .meter { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; margin: .35rem 0; }
+  .meter i { display: block; height: 100%; background: var(--bar); border-radius: 4px; }
+  .warn .meter { background: var(--warn-track); } .warn .meter i { background: var(--warn); }
+  .over .meter { background: var(--bad-track); } .over .meter i { background: var(--bad); }
+  ul { margin: 0; padding-left: 1.1rem; } li { margin: .3rem 0; }
+  table { border-collapse: collapse; font-size: .9rem; } td, th { text-align: left; padding: .15rem 1rem .15rem 0; }
+  summary { cursor: pointer; padding: .5rem 0; color: var(--muted); font-size: .88rem; }
+  @media (max-width: 480px) { .pay { flex-wrap: wrap; } .pay .tools { width: 100%; } .cat { grid-template-columns: 6.9rem 1fr; } }
+</style>
+</head>
+<body>
+<header class="bar">
+  <a class="name" href="/talk">LifePilot</a>
+  <nav aria-label="Pages"><a href="/talk">Talk</a><a href="/chat">Chat</a><a href="/apps">Apps</a><a href="/money" aria-current="page">Money</a></nav>
+</header>
+<main id="money">
+<p id="error" role="alert"></p>
+
+<div id="page" hidden>
+  <section>
+    <div class="row">
+      <button id="prev" aria-label="Previous month">‹</button>
+      <span id="month" aria-live="polite"></span>
+      <button id="next" aria-label="Next month">›</button>
+      <span class="grow"></span>
+      <button id="importOpen" aria-expanded="false">Import statement</button>
+    </div>
+    <form id="importForm" hidden>
+      <p class="muted" style="margin:.8rem 0">Download your bank statement as CSV and choose it here. Nothing is saved until you
+        confirm, and importing the same file twice is fine.</p>
+      <div class="row">
+        <label class="grow">Statement file <input id="file" type="file" accept=".csv,.tsv,.txt,text/csv" required></label>
+        <label class="grow">Account name <input id="account" maxlength="40" placeholder="HDFC 1234" required></label>
+      </div>
+      <div id="preview" aria-live="polite"></div>
+      <div class="row" style="margin-top:.6rem">
+        <button class="primary" id="check">Check the file</button>
+        <button type="button" class="primary" id="doImport" hidden>Import</button>
+      </div>
+    </form>
+  </section>
+
+  <section>
+    <small id="heroLabel"></small>
+    <div id="hero"></div>
+    <p id="delta" class="muted"></p>
+    <div id="chart">
+      <div id="days" role="group" aria-label="Spending by day"></div>
+      <div id="axis" aria-hidden="true"></div>
+      <details><summary>Show as a table</summary><table><thead><tr><th>Day</th><th>Spent</th></tr></thead><tbody id="dayTable"></tbody></table></details>
+    </div>
+  </section>
+
+  <section id="maybeBox" hidden><h2>Is this the same payment?</h2><div id="maybes"></div></section>
+  <section id="labelBox" hidden><h2>What were these for?</h2>
+    <p class="muted">Answer once per shop or person. LifePilot remembers.</p><div id="labels"></div></section>
+  <section id="insightBox" hidden><h2>Worth knowing</h2><ul id="insights"></ul></section>
+  <section id="catBox" hidden><h2>By category</h2><div id="cats"></div></section>
+
+  <section><h2>Monthly budgets</h2><div id="budgets"></div>
+    <form id="budgetForm" class="row" style="margin-top:.6rem">
+      <select id="budgetCat" aria-label="Budget for" class="grow"></select>
+      <input id="budgetAmt" type="number" min="1" step="1" inputmode="numeric" placeholder="₹ a month" aria-label="Rupees a month" required style="width:8.5rem">
+      <button class="primary">Set</button>
+    </form></section>
+
+  <section id="recBox" hidden><h2>Recurring payments</h2><div id="recurring"></div></section>
+  <section><h2 id="payTitle">Payments</h2><div id="payments"></div><button id="more" hidden>Show more</button></section>
+  <section id="impBox" hidden><h2>Imported statements</h2><div id="imports"></div></section>
+</div>
+</main>
+<div id="tip" hidden></div>
+
+<script src="/static/app.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id), PAGE = 50, { api } = LP;
+  let data = null, month = null, category = null, shown = 0, asked = 0;
+
+  const rs = (p) => (p < 0 ? "−" : "") + "₹" + (Math.abs(p) / 100).toLocaleString("en-IN", { maximumFractionDigits: p % 100 ? 2 : 0, minimumFractionDigits: p % 100 ? 2 : 0 });
+  const whole = (p) => rs(Math.round(p / 100) * 100);
+  const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids.filter((k) => k !== null && k !== undefined)); return e; };
+  const btn = (text, fn, cls = "") => { const b = el("button", cls, text); b.type = "button"; b.addEventListener("click", () => act(b, fn)); return b; };
+  const cap = (s) => s[0].toUpperCase() + s.slice(1);
+  const day = (iso, opts = { day: "numeric", month: "short" }) => new Date(iso.slice(0, 10) + "T12:00").toLocaleDateString([], opts);
+  const at = (t) => day(t.ts) + (t.day_only ? "" : ", " + new Date(t.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+  const fail = (e) => { $("error").textContent = e ? String(e.message || e) : ""; };
+  const say = (text) => el("p", "muted", text);
+
+  async function command(name, args) {
+    const r = await api("/v1/commands/" + name, { json: { args, source: "web" } });
+    if (!r.ok) throw new Error(r.message);
+  }
+  async function act(button, fn) {
+    fail(""); button.disabled = true;
+    try { await fn(button); } catch (e) { fail(e); } finally { button.disabled = false; }
+  }
+  const then = (fn) => async () => { await fn(); await load(); };
+
+  // ---------------------------------------------------------------- drawing
+  function tip(target, big, small) {
+    const show = () => {
+      const t = $("tip"), r = target.getBoundingClientRect();
+      t.replaceChildren(el("strong", "", big), " " + small); t.hidden = false;
+      t.style.left = Math.min(Math.max(8, r.left + r.width / 2 - t.offsetWidth / 2), innerWidth - t.offsetWidth - 8) + "px";
+      t.style.top = Math.max(8, r.top - t.offsetHeight + 18) + "px";
+    };
+    const hide = () => { $("tip").hidden = true; };
+    target.addEventListener("pointerenter", show); target.addEventListener("focus", show);
+    target.addEventListener("pointerleave", hide); target.addEventListener("blur", hide);
+  }
+
+  function drawDays() {
+    const max = Math.max(...data.days), peak = data.days.indexOf(max), n = data.days.length;
+    $("chart").hidden = !max;
+    $("tip").hidden = true;
+    $("days").replaceChildren(...data.days.map((v, i) => {
+      const bar = el("i"); bar.style.height = v ? Math.max(v * 100 / max, 1.5) + "%" : "0";
+      const d = el("div", "day", bar);
+      const name = day(data.month + "-" + String(i + 1).padStart(2, "0"));
+      if (v) { d.tabIndex = 0; d.setAttribute("role", "img"); d.setAttribute("aria-label", name + ": " + rs(v)); tip(d, rs(v), name); }
+      if (i === peak) {
+        const c = el("span", "cap", whole(v)); c.style.bottom = "calc(100% + 2px)";
+        if (i < 3) c.style.left = 0; else if (i > n - 4) c.style.right = 0;
+        d.append(c);
+      }
+      return d;
+    }));
+    $("axis").replaceChildren(...data.days.map((_, i) => el("span", "", i === 0 || (i + 1) % 5 === 0 && i + 1 <= 30 ? String(i + 1) : "")));
+    $("dayTable").replaceChildren(...data.days.flatMap((v, i) => v ? [el("tr", "", el("td", "", day(data.month + "-" + String(i + 1).padStart(2, "0"))), el("td", "amount", rs(v)))] : []));
+  }
+
+  function drawCategories() {
+    const cats = Object.entries(data.by_category), max = Math.max(...cats.map((c) => c[1]), 1);
+    $("catBox").hidden = !cats.length;
+    $("cats").replaceChildren(...cats.map(([name, v]) => {
+      const fill = el("span", "fill"); fill.style.width = `calc((100% - 5.5rem) * ${v / max})`;
+      const b = el("button", "cat", el("span", "", cap(name)), el("span", "plot", fill, el("span", "amount", whole(v))));
+      b.type = "button"; b.setAttribute("aria-pressed", category === name);
+      tip(b, rs(v), `${cap(name)}, ${Math.round(v * 100 / data.total_paise)}% of the month`);
+      b.addEventListener("click", () => { category = category === name ? null : name; drawCategories(); loadPayments(true).catch(fail); });
+      return b;
+    }));
+  }
+
+  function drawBudgets() {
+    $("budgets").replaceChildren(...(data.budgets.length ? data.budgets.map((b) => {
+      const state = b.percent >= 100 ? "over" : b.percent >= 80 ? "warn" : "";
+      const bar = el("i"); bar.style.width = Math.min(b.percent, 100) + "%";
+      const left = b.left_paise < 0 ? `⛔ ${rs(-b.left_paise)} over` : `${state === "warn" ? "⚠️ Nearly used. " : ""}${rs(b.left_paise)} left`
+        + (b.days_left && b.left_paise ? `, about ${rs(Math.floor(b.per_day_paise / 100) * 100)} a day` : "");
+      return el("div", "item " + state, el("div", "body", el("span", "", cap(b.category)), el("div", "meter", bar),
+        el("small", "", `${rs(b.spent_paise)} of ${rs(b.limit_paise)} · ${left}`)),
+        btn("Remove", then(() => command("clear_budget", { category: b.category }))));
+    }) : [say("Set a monthly limit and LifePilot tells you at 80% and at 100%.")]));
+  }
+
+  const picker = (value, onpick) => {
+    const s = el("select"); s.setAttribute("aria-label", "Category");
+    if (!value) s.append(new Option("Choose…", ""));
+    data.categories.forEach((c) => s.append(new Option(cap(c), c)));
+    s.value = value || "";
+    s.addEventListener("change", () => s.value && act(s, () => onpick(s.value)));
+    return s;
+  };
+
+  function drawQuestions() {
+    $("maybeBox").hidden = !data.maybes.length;
+    $("maybes").replaceChildren(...data.maybes.slice(0, 5).map((m) => {
+      const side = (who, note, ts) => el("div", "", (who || note || "Unnamed"), el("small", "", day(ts)));
+      const answer = (same) => then(() => command("same_payment", { txn_id: m.txn_id, same }));
+      return el("div", "item pay", el("div", "body", el("strong", "", rs(m.amount_paise)), side(m.merchant, m.note, m.ts), side(m.other_merchant, m.other_note, m.other_ts)),
+        el("div", "tools row", btn("Same", answer(true), "primary"), btn("Two payments", answer(false))));
+    }));
+    $("labelBox").hidden = !data.to_label.length;
+    const rest = data.to_label.length - 8;
+    $("labels").replaceChildren(...data.to_label.slice(0, 8).map((g) => el("div", "item pay",
+      el("div", "body", g.merchant || g.note || "Unnamed", el("small", "", `${rs(g.total_paise)} · ${g.count > 1 ? g.count + " payments" : day(g.ts)}`)),
+      el("div", "tools row", picker("", (c) => then(() => command("label_payment", { txn_id: g.txn_id, category: c }))()),
+        g.count === 1 ? btn("Don't count", then(() => command("exclude_payment", { txn_id: g.txn_id }))) : null))),
+      ...(rest > 0 ? [say(`${rest} more after these.`)] : []));
+  }
+
+  function draw() {
+    const [y, m] = data.month.split("-").map(Number);
+    $("month").textContent = new Date(y, m - 1, 1).toLocaleDateString([], { month: "long", year: "numeric" });
+    $("next").disabled = data.current;
+    $("heroLabel").textContent = data.current ? "Spent so far this month" : "Spent this month";
+    $("hero").textContent = whole(data.total_paise);
+    const bits = [`${data.count} payment${data.count === 1 ? "" : "s"}`], c = data.compare;
+    if (c && c.percent !== null) bits.push(c.percent ? `${Math.abs(c.percent)}% ${c.percent > 0 ? "more" : "less"} than by this point last month` : "the same as by this point last month");
+    if (data.income_paise) bits.push(`${whole(data.income_paise)} received`);
+    $("delta").textContent = data.count ? bits.join(" · ") : "No payments yet. Import a statement, or tell LifePilot in the chat: “paid 240 at Sharma Kirana”.";
+    drawDays(); drawCategories(); drawBudgets(); drawQuestions();
+    $("insightBox").hidden = !data.insights.length;
+    $("insights").replaceChildren(...data.insights.map((t) => el("li", "", t)));
+    $("recBox").hidden = !data.recurring.length;
+    $("recurring").replaceChildren(...data.recurring.map((r) => el("div", "item", el("div", "body", r.merchant, el("small", "", `${cap(r.every)} · next around ${day(r.next)}`)), el("span", "amount", rs(r.amount_paise)))));
+    $("impBox").hidden = !data.imports.length;
+    $("imports").replaceChildren(...data.imports.map((i) => el("div", "item", el("div", "body", i.name, el("small", "", `${i.account} · ${i.payments} payment${i.payments === 1 ? "" : "s"} · added ${day(i.ts)}`)),
+      btn("Undo", async (b) => {
+        if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = "Remove these payments?"; return; }
+        await api("/v1/finance/import/" + i.id, { method: "DELETE" }); await load();
+      }))));
+    const chosen = $("budgetCat").value;
+    $("budgetCat").replaceChildren(...["everything", ...data.categories].map((x) => new Option(cap(x), x)));
+    if (chosen) $("budgetCat").value = chosen;
+  }
+
+  // ---------------------------------------------------------------- loading
+  async function loadPayments(fresh) {
+    if (fresh) shown = 0;
+    const mine = asked;
+    const rows = await api(`/v1/finance/payments?month=${data.month}&limit=${PAGE}&offset=${shown}` + (category ? "&category=" + encodeURIComponent(category) : ""));
+    if (mine !== asked) return;
+    $("payTitle").textContent = category ? `Payments: ${category}` : "Payments";
+    const items = rows.map((t) => el("div", "item pay" + (t.excluded ? " off" : ""),
+      el("div", "body", t.merchant || t.note || "Unnamed", el("small", "", at(t) + (t.excluded ? ` · not counted: ${t.excluded}` : ""))),
+      el("span", "amount", rs(t.amount_paise)),
+      t.excluded === "duplicate" ? null : el("div", "tools row",
+        t.excluded ? null : picker(t.needs_label ? "" : t.category, (c) => then(() => command("label_payment", { txn_id: t.id, category: c }))()),
+        btn(t.excluded ? "Count it" : "Don't count", then(() => command("exclude_payment", { txn_id: t.id, count: !!t.excluded }))))));
+    if (fresh) $("payments").replaceChildren(...(items.length ? items : [say("Nothing here.")])); else $("payments").append(...items);
+    shown += rows.length;
+    $("more").hidden = rows.length < PAGE;
+  }
+  async function load() {
+    const mine = ++asked;
+    const got = await api("/v1/finance" + (month ? "?month=" + month : ""));
+    if (mine !== asked) return;
+    data = got;
+    if (category && !(category in data.by_category)) category = null;
+    $("page").hidden = false;
+    draw(); await loadPayments(true);
+  }
+  const step = (n) => {
+    const [y, m] = data.month.split("-").map(Number), d = new Date(y, m - 1 + n, 1);
+    month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; category = null;
+    fail(""); load().catch(fail);
+  };
+  $("prev").addEventListener("click", () => step(-1));
+  $("next").addEventListener("click", () => step(1));
+  $("more").addEventListener("click", () => act($("more"), () => loadPayments(false)));
+  $("budgetForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    act(e.submitter, async () => { await command("set_budget", { category: $("budgetCat").value, amount_rupees: Number($("budgetAmt").value) }); $("budgetAmt").value = ""; await load(); });
+  });
+
+  // ---------------------------------------------------------------- importing
+  let text = null;
+  const resetPreview = () => { text = null; $("preview").replaceChildren(); $("doImport").hidden = true; $("check").hidden = false; };
+  $("importOpen").addEventListener("click", () => { const f = $("importForm"); f.hidden = !f.hidden; $("importOpen").setAttribute("aria-expanded", !f.hidden); });
+  $("file").addEventListener("change", resetPreview);
+  $("account").addEventListener("input", resetPreview);
+  async function readFile(file) {
+    const b = new Uint8Array(await file.arrayBuffer());
+    if (b.length > 5e6) throw new Error("That file is over 5 MB. Export a shorter period.");
+    if (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44) throw new Error("This is a PDF. Download the statement as CSV from your bank instead.");
+    if ((b[0] === 0x50 && b[1] === 0x4b) || (b[0] === 0xd0 && b[1] === 0xcf)) throw new Error("This is an Excel file. Open it and use Save As → CSV, then choose that file.");
+    if ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff)) return new TextDecoder(b[0] === 0xff ? "utf-16le" : "utf-16be").decode(b);
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(b); } catch { return new TextDecoder("windows-1252").decode(b); }
+  }
+  const send = (dry_run) => api("/v1/finance/import", { json: { text, name: $("file").files[0].name, account: $("account").value.trim(), dry_run } });
+  $("importForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    act($("check"), async () => {
+      resetPreview(); text = await readFile($("file").files[0]);
+      const r = await send(true);
+      const also = [r.duplicates && `${r.duplicates} already here`, r.income && `${r.income} received`, r.own && `${r.own} between your accounts`, r.maybe && `${r.maybe} to double-check`, r.skipped && `${r.skipped} rows skipped`].filter(Boolean);
+      $("preview").replaceChildren(el("p", "", el("strong", "", `${r.new} new payments, ${rs(r.spent_paise)}`), ` · ${day(r.from)} to ${day(r.to, { day: "numeric", month: "short", year: "numeric" })}`),
+        say(also.join(" · ")), ...r.warnings.map((w) => el("p", "", "⚠️ " + w)), say("The first rows, to check they look right:"),
+        ...r.sample.map((s) => el("div", "item", el("div", "body", s.merchant || "Unnamed", el("small", "", `${day(s.date)} · ${s.direction === "debit" ? "paid" : "received"}`)), el("span", "amount", rs(s.amount_paise)))));
+      $("doImport").hidden = !(r.new || r.income || r.own); $("check").hidden = !$("doImport").hidden;
+    });
+  });
+  $("doImport").addEventListener("click", () => act($("doImport"), async () => {
+    const r = await send(false);
+    resetPreview(); $("importForm").reset(); $("importForm").hidden = true; $("importOpen").setAttribute("aria-expanded", "false");
+    month = r.to.slice(0, 7); await load();
+  }));
+
+  load().catch(fail);
+})();
+</script>
+</body>
+</html>

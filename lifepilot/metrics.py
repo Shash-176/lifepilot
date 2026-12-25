@@ -24,8 +24,8 @@ def baseline(lp: "LifePilot", days: int = 7, now: datetime | None = None) -> dic
     created = one("SELECT COUNT(*) AS n FROM tasks WHERE created>=? AND created<=?", s0, n0)["n"]
     done = q("SELECT due, finished FROM tasks WHERE status='done' AND finished>=? AND finished<=?", s0, n0)
     late = sum(1 for t in done if t["due"] and t["finished"] > t["due"])
-    overdue_now = one("SELECT COUNT(*) AS n FROM tasks WHERE status='open' AND due IS NOT NULL AND due<?", n0)["n"]
-    forgotten = one("SELECT COUNT(*) AS n FROM tasks WHERE status='open' AND due IS NOT NULL AND due<? AND due>=?",
+    overdue_now = one("SELECT COUNT(*) AS n FROM tasks WHERE status='open' AND fixed=0 AND due IS NOT NULL AND due<?", n0)["n"]
+    forgotten = one("SELECT COUNT(*) AS n FROM tasks WHERE status='open' AND fixed=0 AND due IS NOT NULL AND due<? AND due>=?",
                     (now - FORGOTTEN_AFTER).isoformat(timespec="seconds"), s0)["n"]
     median_over, n_over = lp.tether.overrun_stats(s0)
 

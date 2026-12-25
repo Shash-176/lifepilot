@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -89,7 +90,37 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         lp.focus.breadcrumb(crumbs.pop(reply.message_id), update.message.text, lp.now())
         await update.message.reply_text("🍞 Saved. I'll read it back when you return.")
         return
-    await _capture(update, ctx, update.message.text, source="telegram:text")
+    await _converse(update, ctx, update.message.text, source="telegram:text")
+
+
+async def _converse(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: str, source: str) -> None:
+    """With a chat model, free text is part of the one conversation; without one, it's a capture."""
+    lp = _lp(ctx)
+    if not lp.conversation.has_model:
+        await _capture(update, ctx, text, source=source)
+        return
+    await update.message.chat.send_action("typing")
+    res = await lp.conversation.reply(text, door="telegram")
+    for m in res["messages"][1:]:
+        markup = None
+        if m["kind"] == "approval" and m.get("status") == "pending":
+            markup = _approval_buttons(m["meta"]["approval"])
+        elif m["kind"] == "chat" and m["meta"].get("asked"):
+            markup = Kb([[Btn("Yes", callback_data="say:yes"), Btn("No", callback_data="say:no")]])
+        await update.message.reply_text(_with_links(m), reply_markup=markup)
+
+
+def _with_links(m: dict) -> str:
+    """A message with what the chat page would show beside it: exactly what a yes sends, and links to tap."""
+    lines = [m["text"], *(f"{d['label']}: {d['value']}" for d in m["meta"].get("details", [])),
+             *(f"{x['label']}: {x['url']}" for x in m["meta"].get("links", []))]
+    return "\n".join(lines)
+
+
+def _approval_buttons(approval_id: int) -> Kb:
+    return Kb([[Btn("Allow once", callback_data=f"ap:{approval_id}:allow_once"),
+                Btn("Always", callback_data=f"ap:{approval_id}:always"),
+                Btn("Don't", callback_data=f"ap:{approval_id}:deny")]])
 
 
 async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -112,7 +143,7 @@ async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text("I couldn't hear any words in that one. Saved the audio anyway.")
         return
     await update.message.reply_text(f"🎙 I heard: “{text}”")
-    await _capture(update, ctx, text, source=f"telegram:voice:{path.name}")
+    await _converse(update, ctx, text, source=f"telegram:voice:{path.name}")
 
 
 _whisper = None
@@ -406,6 +437,28 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     now = lp.now()
     kind, *rest = q.data.split(":")
     chat_id = q.message.chat.id
+    if kind == "say":                       # a quick Yes / No under a question in the conversation
+        await q.answer()
+        await q.edit_message_reply_markup(None)
+        res = await lp.conversation.reply(rest[0], door="telegram")
+        for m in res["messages"][1:]:
+            await ctx.bot.send_message(chat_id, _with_links(m))
+        return
+    if kind == "ap":                        # an approval card
+        from .commands import CommandError
+        approval_id, answer = int(rest[0]), rest[1]
+        try:
+            res = await asyncio.to_thread(lp.commands.policy.resolve, approval_id, answer, now=now)
+        except (LookupError, ValueError, CommandError) as exc:
+            await q.answer(str(exc)[:190])
+            return
+        await q.answer()
+        await q.edit_message_reply_markup(None)
+        words = {"allow_once": "Yes, this once.", "always": "Yes, and from now on.", "deny": "No."}[answer]
+        mine = lp.conversation.post("you", words, source="telegram", meta={"approval": approval_id})
+        lp.conversation.post("assistant", res.message, source="telegram", meta={"approval": approval_id}, cause=mine)
+        await ctx.bot.send_message(chat_id, res.message)
+        return
     if kind in ("start", "done", "snz", "ext", "pause"):
         tid = int(rest[0])
         t = lp.ledger.one("SELECT * FROM tasks WHERE id=?", tid)
@@ -499,6 +552,9 @@ class TelegramNotifier:
                 await _send_next_label(chat_id, _Ctx(self.app))
             return
         text = f"{n.text}\nwhy: {n.reason}" if n.reason else n.text
+        if n.kind in ("routine", "job"):
+            await bot.send_message(chat_id, n.text, disable_notification=(n.rung == "silent note"))
+            return
         if n.kind == "chief":
             await bot.send_message(chat_id, text, reply_markup=_task_buttons(n.task_id) if n.task_id else None,
                                    disable_notification=(n.rung == "silent note"))
@@ -536,8 +592,30 @@ async def job_heartbeat(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Once a minute: tether, chief check-ins, follow-ups and the debrief, all from the scheduler."""
     sched: Scheduler = ctx.application.bot_data["scheduler"]
     notifier = TelegramNotifier(ctx.application, ctx.job.chat_id)
-    for n in sched.due():
+    for n in await sched.tick():
         await notifier.deliver(n)
+
+
+async def _start_jobs(app: Application) -> None:
+    """Background jobs, and answers from other agents, when no server is running them."""
+    lp: LifePilot = app.bot_data["lp"]
+    chat = lp.s.telegram_user_id
+    if chat is None:
+        return
+    lp.jobs.recover()
+    lp.connections.sync_local()
+    stop = asyncio.Event()
+    app.bot_data["jobs"] = stop, asyncio.create_task(lp.jobs.keep_working(TelegramNotifier(app, chat).deliver, stop))
+
+
+async def _stop_jobs(app: Application) -> None:
+    if "jobs" in app.bot_data:
+        stop, task = app.bot_data.pop("jobs")
+        stop.set()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    await asyncio.to_thread(app.bot_data["lp"].close)
 
 
 async def _send_debrief(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -552,9 +630,14 @@ def build_app(settings: Settings, *, lp: LifePilot | None = None, jobs: bool = T
     """`jobs=False` when the API server owns the heartbeat and only wants the Telegram door."""
     if not settings.telegram_token:
         raise SystemExit("Set TELEGRAM_BOT_TOKEN in .env (get one from @BotFather). See README.")
-    app = Application.builder().token(settings.telegram_token).build()
+    builder = Application.builder().token(settings.telegram_token)
+    if jobs:
+        builder = builder.post_init(_start_jobs).post_stop(_stop_jobs)
+    app = builder.build()
     app.bot_data["lp"] = lp or LifePilot(settings)
     app.bot_data["scheduler"] = Scheduler(app.bot_data["lp"])
+    if jobs:
+        app.bot_data["lp"].routines.ensure_builtins()
 
     if settings.telegram_user_id is None:
         async def whoami(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:

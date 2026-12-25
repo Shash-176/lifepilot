@@ -24,6 +24,7 @@ class Item:
     priority: str | None = None       # high | medium | low
     est_min: int | None = None
     task_kind: str | None = None      # coding, study, quick, ... (estimates are learned per kind)
+    fixed: bool = False               # it happens at that time (a class), and isn't to be done by then
     # money
     amount_paise: int | None = None
     merchant: str | None = None

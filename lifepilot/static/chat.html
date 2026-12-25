@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0a0e14">
+<title>Chat · LifePilot</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  body { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+  body > * { width: 100%; max-width: 46rem; margin-inline: auto; }
+  body > .bar { max-width: none; }
+  #tools { display: flex; gap: .1rem; overflow-x: auto; padding: 0 .5rem; border-bottom: 1px solid var(--line); flex: none; }
+  #tools button { flex: none; border: 0; color: var(--dim); padding: .4rem .6rem; }
+  #tools button[aria-expanded="true"] { color: var(--accent); }
+  #ring { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .7rem 1rem; background: #143524; flex: none; }
+  #ring span { flex: 1 1 12rem; font-weight: 600; }
+  .panel { padding: .9rem 1rem; border-bottom: 1px solid var(--line); max-height: 55vh; overflow-y: auto; flex: none; }
+  .panel .hint { margin-bottom: .6rem; color: var(--dim); font-size: .92rem; }
+  form.inline { display: flex; gap: .5rem; flex-wrap: wrap; }
+  form.inline input { flex: 1 1 12rem; width: auto; } form.inline select { width: auto; }
+  .list .item { display: flex; gap: .5rem; align-items: center; padding: .5rem 0; border-top: 1px solid var(--line); }
+  .list .item .body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .list .item small { color: var(--faint); display: block; }
+  .list .item input { flex: 1; }
+  .list .item button { flex: none; }
+  .paused { opacity: .55; }
+  #results { margin-top: .5rem; font-size: .95rem; }
+  #results div { padding: .45rem 0; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+  #results small { color: var(--faint); }
+  #viewer { margin-top: .7rem; }
+  #viewer h2, #viewer h3, #viewer h4 { margin: .8rem 0 .3rem; font-size: 1.05rem; } #viewer h2:first-child { margin-top: 0; }
+  #viewer p { margin: .4rem 0; } #viewer ul { margin: .3rem 0; padding-left: 1.2rem; }
+  .working { color: var(--amber); font-size: .92rem; padding: .3rem 0; }
+  main { flex: 1; min-height: 0; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: .6rem; }
+  .msg { max-width: 85%; padding: .6rem .9rem; border-radius: 1.1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .you { align-self: flex-end; background: #17414d; border-bottom-right-radius: .3rem; }
+  .assistant { align-self: flex-start; background: var(--raise); border-bottom-left-radius: .3rem; }
+  .notice, .call, .approval { border: 1px solid var(--line); background: transparent; }
+  .approval { border-color: var(--amber); }
+  .tag, .did, .from { display: block; font-size: .8rem; color: var(--faint); }
+  .you .tag { color: var(--dim); }
+  .tag { margin-bottom: .1rem; } .did, .from { margin-top: .3rem; }
+  .msg dl { margin: .6rem 0 0; display: grid; gap: .4rem; } .msg dt { color: var(--faint); font-size: .85rem; } .msg dd { margin: 0; }
+  details summary { cursor: pointer; }
+  .actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .6rem; }
+  iframe.suggest { border: 0; width: 100%; height: 64px; margin-top: .4rem; }
+  #older { align-self: center; }
+  #quick { display: flex; gap: .5rem; flex-wrap: wrap; padding: 0 1rem .5rem; flex: none; } #quick:empty { display: none; }
+  #handed { padding: 0 1rem .5rem; flex: none; }
+  #handed div { display: flex; gap: .5rem; align-items: flex-start; padding: .5rem .5rem .5rem .8rem; border: 1px solid var(--line); border-radius: .8rem; }
+  #handed p { flex: 1; min-width: 0; margin: .2rem 0; max-height: 6rem; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #error { color: var(--bad); padding: 0 1rem .4rem; flex: none; } #error:empty { display: none; }
+  footer { display: flex; gap: .5rem; padding: .6rem 1rem max(.8rem, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); flex: none; }
+  footer textarea { resize: none; height: 2.9rem; max-height: 9rem; }
+</style>
+</head>
+<body>
+<header class="bar">
+  <a class="name" href="/talk">LifePilot</a>
+  <nav aria-label="Pages"><a href="/talk">Talk</a><a href="/chat" aria-current="page">Chat</a><a href="/apps">Apps</a><a href="/money">Money</a></nav>
+</header>
+<div id="tools">
+  <button data-panel="search" aria-expanded="false">Search</button>
+  <button data-panel="outputs" aria-expanded="false">Saved</button>
+  <button data-panel="memory" aria-expanded="false">Memory</button>
+  <button data-panel="routines" aria-expanded="false">Routines</button>
+  <button id="alerts" hidden>Turn on call alerts</button>
+</div>
+
+<div id="ring" role="alertdialog" aria-live="assertive" hidden>
+  <span id="ringText">LifePilot is calling</span>
+  <a id="ringAnswer" class="button primary" href="/call">Answer</a>
+  <button id="ringDecline">Decline</button>
+</div>
+
+<section id="search" class="panel" hidden>
+  <input id="q" type="search" placeholder="Search chats, talks, tasks, ideas, payments" aria-label="Search">
+  <div id="results"></div>
+</section>
+
+<section id="outputs" class="panel" hidden>
+  <p class="hint">Plans, lists and summaries LifePilot made for you. Ask for one: “plan my exam week and save it”.</p>
+  <div id="jobsNow"></div>
+  <div id="outputList" class="list"></div>
+  <div id="viewer" class="card" hidden></div>
+</section>
+
+<section id="memory" class="panel" hidden>
+  <p class="hint">What LifePilot remembers about you. It uses these whenever you talk or write.</p>
+  <form id="memForm" class="inline">
+    <input id="memText" maxlength="300" placeholder="Add something to remember" aria-label="New memory">
+    <select id="memKind" aria-label="Kind"></select>
+    <button class="primary">Add</button>
+  </form>
+  <div id="memList" class="list"></div>
+</section>
+
+<section id="routines" class="panel" hidden>
+  <p class="hint">What runs on a schedule. To add one, just say it: “every weekday at 9 call me to plan the day”.</p>
+  <div id="routineList" class="list"></div>
+</section>
+
+<main id="thread" aria-live="polite">
+  <button id="older" hidden>Show earlier</button>
+</main>
+<section id="handed" aria-label="Shared from another app" hidden>
+  <div><p id="handedText"></p><button id="handedAway" aria-label="Leave it out">✕</button></div>
+</section>
+<div id="quick"></div>
+<div id="error" role="alert"></div>
+<footer>
+  <textarea id="text" placeholder="Message LifePilot" aria-label="Message" rows="1"></textarea>
+  <button id="send" class="primary">Send</button>
+</footer>
+
+<script src="/static/app.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const { api, el, safe, host, token } = LP;
+
+  let first = null, last = 0, busy = false, handed = "";
+  const seen = new Set();
+
+  const showError = (e) => { $("error").textContent = e ? String(e.message || e) : ""; };
+
+  function when(ts) {
+    const d = new Date(ts), now = new Date();
+    const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return d.toDateString() === now.toDateString() ? time : d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + time;
+  }
+  const LABEL = { notice: "From LifePilot", approval: "Needs your yes" };
+
+  function bubble(m) {
+    const meta = m.meta || {}, box = el("div", { class: `msg ${m.role} ${m.kind}`, "data-id": m.id },
+      el("span", { class: "tag" }, (LABEL[m.kind] ? LABEL[m.kind] + " · " : "") + when(m.ts)));
+    if (m.kind === "call" && m.text.includes("\n")) {
+      const [head, ...rest] = m.text.split("\n");
+      box.append(el("details", {}, el("summary", {}, head), el("div", {}, rest.join("\n"))));
+    } else box.append(m.text);
+    const leads = (meta.links || []).filter((l) => safe(l.url || l.path || ""));
+    const links = leads.filter((l) => !l.source), sources = leads.filter((l) => l.source);
+    if (links.length) box.append(el("div", { class: "actions" }, links.map((l) => {
+      const to = safe(l.path || l.url);          // the path works on whichever address this page was opened at
+      return el("a", { class: "button primary", href: to, target: "_blank", rel: "noopener noreferrer" }, l.label || host(to));
+    })));
+    if (sources.length) box.append(el("span", { class: "from" }, "Found on ", sources.flatMap((l, i) =>
+      [i ? ", " : "", el("a", { href: safe(l.url), title: l.label, target: "_blank", rel: "noopener noreferrer" }, host(l.url))])));
+    if (meta.details) box.append(el("dl", {}, meta.details.map((d) => el("div", {}, el("dt", {}, d.label), el("dd", {}, d.value)))));
+    for (const html of meta.search_suggestions || []) {
+      const frame = el("iframe", { class: "suggest", sandbox: "allow-popups allow-popups-to-escape-sandbox", title: "Google Search suggestions" });
+      frame.srcdoc = '<base target="_blank">' + html;
+      box.append(frame);
+    }
+    const did = [...new Set((meta.tools || []).filter((t) => t.ok).map((t) => t.name.replaceAll("_", " ")))];
+    if (did.length) box.append(el("span", { class: "did" }, "Used " + did.join(", ")));
+    if (m.kind === "approval" && m.status === "pending") {
+      const row = el("div", { class: "actions" });
+      const answers = [["allow_once", m.always ? "Yes, this once" : "Yes", "primary"], ...(m.always ? [["always", "Yes, always", ""]] : []), ["deny", "No", ""]];
+      row.append(...answers.map(([answer, words, cls]) => el("button", { class: cls, onclick: async () => {
+        row.querySelectorAll("button").forEach((x) => (x.disabled = true));
+        try { await api(`/v1/approvals/${m.meta.approval}`, { json: { answer } }); row.remove(); await poll(); }
+        catch (e) { showError(e); row.querySelectorAll("button").forEach((x) => (x.disabled = false)); }
+      } }, words)));
+      box.append(row);
+    }
+    return box;
+  }
+
+  function add(messages, { prepend = false } = {}) {
+    const box = $("thread");
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    const fresh = messages.filter((m) => !seen.has(m.id));
+    fresh.forEach((m) => seen.add(m.id));
+    if (prepend) {
+      const anchor = $("older").nextSibling, before = box.scrollHeight;
+      fresh.forEach((m) => box.insertBefore(bubble(m), anchor));
+      box.scrollTop += box.scrollHeight - before;
+    } else {
+      fresh.forEach((m) => box.append(bubble(m)));
+      if (atBottom || fresh.some((m) => m.role === "you")) box.scrollTop = box.scrollHeight;
+    }
+    for (const m of messages) {
+      if (first === null || m.id < first) first = m.id;
+      if (m.id > last) last = m.id;
+    }
+    quickReplies(messages.length && !prepend ? messages[messages.length - 1] : null);
+  }
+
+  function quickReplies(m) {
+    if (!m || handed) return;
+    const asked = m.role === "assistant" && m.kind === "chat" && m.meta && (m.meta.asked || []).length;
+    $("quick").replaceChildren(...(asked ? ["Yes", "No"] : []).map((words) => el("button", { onclick: () => send(words.toLowerCase()) }, words)));
+  }
+
+  /** A text from another app waits here until you say what to do with it. Send alone leaves that to LifePilot. */
+  function hold(text) {
+    handed = text;
+    $("handed").hidden = !text;
+    $("handedText").textContent = text;
+    $("text").placeholder = text ? "What should I do with it?" : "Message LifePilot";
+    const link = /https?:\/\/\S+$/.test(text);
+    $("quick").replaceChildren(...(text ? [link ? "Read it and sum it up" : "Put it on my list", "Remind me tomorrow"] : [])
+      .map((words) => el("button", { onclick: () => send(words) }, words)));
+  }
+  $("handedAway").addEventListener("click", () => hold(""));
+  function takeOver() { const text = LP.takeHanded(); if (text) { hold(text); $("text").focus(); } }
+  addEventListener("handed", takeOver);
+  takeOver();
+
+  async function load() {
+    const msgs = await api("/v1/thread?limit=50");
+    $("older").hidden = msgs.length < 50;
+    add(msgs);
+    $("thread").scrollTop = $("thread").scrollHeight;
+  }
+
+  async function poll() {
+    if (!token()) return;
+    try { add(await api(`/v1/thread?after=${last}`)); } catch (e) { /* quiet; the next poll retries */ }
+  }
+
+  async function send(text) {
+    text = (text ?? $("text").value).trim();
+    const shared = handed;
+    if (!(text || shared) || busy) return;
+    busy = true; $("send").disabled = true; showError("");
+    hold("");
+    const pending = bubble({ id: -1, role: "you", kind: "chat", ts: new Date().toISOString(), text: text || shared, meta: {} });
+    pending.style.opacity = ".6";
+    $("thread").append(pending);
+    $("thread").scrollTop = $("thread").scrollHeight;
+    $("text").value = "";
+    try {
+      const messages = await LP.say(text, (...what) => { $("thread").append(el("div", { class: "msg assistant" }, what)); $("thread").scrollTop = $("thread").scrollHeight; }, shared);
+      pending.remove();
+      add(messages);
+    } catch (e) {
+      pending.remove(); if (shared) hold(shared); $("text").value = text; showError(e);
+    } finally {
+      busy = false; $("send").disabled = false; $("text").focus();
+    }
+  }
+
+  $("send").addEventListener("click", () => send());
+  $("text").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  });
+  $("older").addEventListener("click", async () => {
+    try {
+      const msgs = await api(`/v1/thread?before=${first}&limit=50`);
+      $("older").hidden = msgs.length < 50;
+      add(msgs, { prepend: true });
+    } catch (e) { showError(e); }
+  });
+  const panels = { search: () => $("q").focus(), memory: loadMemories, routines: loadRoutines, outputs: loadOutputs };
+  document.querySelectorAll("#tools [data-panel]").forEach((btn) => btn.addEventListener("click", () => {
+    const name = btn.dataset.panel, open = $(name).hidden;
+    document.querySelectorAll(".panel").forEach((p) => (p.hidden = true));
+    document.querySelectorAll("#tools [data-panel]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+    if (open) { $(name).hidden = false; btn.setAttribute("aria-expanded", "true"); Promise.resolve(panels[name]()).catch(showError); }
+  }));
+
+  const KINDS = ["about_me", "preference", "person", "goal", "place", "health", "work", "other"];
+  $("memKind").replaceChildren(...KINDS.map((k) => { const o = document.createElement("option"); o.value = k; o.textContent = k.replace("_", " "); return o; }));
+  $("memKind").value = "other";
+  const btn = (text, fn, cls = "") => { const b = document.createElement("button"); b.type = "button"; b.textContent = text; if (cls) b.className = cls; b.addEventListener("click", () => fn(b)); return b; };
+
+  async function loadMemories() {
+    const rows = await api("/v1/memories");
+    const list = $("memList");
+    if (!rows.length) { list.textContent = "Nothing yet. Tell LifePilot about yourself, or add something here."; return; }
+    list.replaceChildren(...rows.map((m) => {
+      const item = document.createElement("div"); item.className = "item";
+      const body = document.createElement("div"); body.className = "body";
+      const tag = document.createElement("small"); tag.textContent = m.kind.replace("_", " ") + (m.updated ? " · edited" : "");
+      const text = document.createElement("span"); text.textContent = m.text;
+      body.append(tag, text);
+      const edit = btn("Edit", () => {
+        const input = document.createElement("input"); input.value = m.text; input.maxLength = 300;
+        const save = btn("Save", async () => {
+          try { await api(`/v1/memories/${m.id}`, { method: "PUT", json: { text: input.value, kind: m.kind } }); await loadMemories(); }
+          catch (e) { showError(e); }
+        }, "primary");
+        item.replaceChildren(input, save, btn("Cancel", loadMemories));
+        input.focus();
+      });
+      const forget = btn("Forget", async (b) => {
+        if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Sure?"; return; }
+        try { await api(`/v1/memories/${m.id}`, { method: "DELETE" }); await loadMemories(); } catch (e) { showError(e); }
+      });
+      item.append(body, edit, forget);
+      return item;
+    }));
+  }
+  $("memForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = $("memText").value.trim();
+    if (!text) return;
+    try { await api("/v1/memories", { json: { text, kind: $("memKind").value } }); $("memText").value = ""; await loadMemories(); }
+    catch (err) { showError(err); }
+  });
+
+  // A link says where it leads, whatever its text claims.
+  function link(text, url) {
+    const site = host(url), says = text.replace(/^https?:\/\/(www\.)?/i, "").split("/")[0].toLowerCase() === site;
+    return [el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, text), says ? "" : el("small", {}, ` (${site})`)];
+  }
+  // A small, safe Markdown view: headings, lists, bold and https links, built as DOM nodes.
+  function inline(text) {
+    const out = document.createDocumentFragment();
+    const re = /\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      out.append(text.slice(last, m.index));
+      if (m[1]) { const b = document.createElement("strong"); b.textContent = m[1]; out.append(b); }
+      else out.append(...link(m[2], m[3]));
+      last = re.lastIndex;
+    }
+    out.append(text.slice(last));
+    return out;
+  }
+  function markdown(md) {
+    const root = document.createElement("div");
+    let list = null;
+    for (const line of md.split("\n")) {
+      const h = line.match(/^(#{1,4})\s+(.*)/), li = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)/);
+      if (li) { if (!list) { list = document.createElement("ul"); root.append(list); } const e = document.createElement("li"); e.append(inline(li[1])); list.append(e); continue; }
+      list = null;
+      if (h) { const e = document.createElement("h" + Math.min(4, h[1].length + 1)); e.append(inline(h[2])); root.append(e); }
+      else if (line.trim()) { const p = document.createElement("p"); p.append(inline(line)); root.append(p); }
+    }
+    return root;
+  }
+  async function loadOutputs() {
+    const [rows, jobs] = await Promise.all([api("/v1/outputs"), api("/v1/jobs?limit=5")]);
+    const busy = jobs.filter((j) => j.status === "running" || j.status === "queued");
+    $("jobsNow").replaceChildren(...busy.map((j) => { const d = document.createElement("div"); d.className = "working"; d.textContent = (j.status === "running" ? "Working on: " : "Waiting: ") + j.title; return d; }));
+    const list = $("outputList");
+    if (!rows.length) { list.textContent = "Nothing saved yet."; return; }
+    list.replaceChildren(...rows.map((o) => {
+      const item = document.createElement("div"); item.className = "item";
+      const body = document.createElement("div"); body.className = "body";
+      const tag = document.createElement("small"); tag.textContent = when(o.created);
+      const t = document.createElement("span"); t.textContent = o.title;
+      body.append(tag, t);
+      item.append(body, btn("Open", async () => {
+        try {
+          const full = await api(`/v1/outputs/${o.id}`);
+          const v = $("viewer");
+          const head = document.createElement("div"); head.className = "actions";
+          head.append(btn("Copy", async (b) => { await navigator.clipboard.writeText(full.body); b.textContent = "Copied"; }),
+                      btn("Close", () => { v.hidden = true; }));
+          const title = document.createElement("h2"); title.textContent = full.title;
+          v.replaceChildren(title, markdown(full.body), head);
+          v.hidden = false; v.scrollIntoView({ block: "nearest" });
+        } catch (e) { showError(e); }
+      }));
+      return item;
+    }));
+  }
+
+  async function command(name, args) {
+    return api(`/v1/commands/${name}`, { json: { args, source: "web" } });
+  }
+  async function loadRoutines() {
+    const rows = await api("/v1/routines");
+    const list = $("routineList");
+    if (!rows.length) { list.textContent = "No routines."; return; }
+    list.replaceChildren(...rows.map((r) => {
+      const item = document.createElement("div"); item.className = "item" + (r.enabled ? "" : " paused");
+      const body = document.createElement("div"); body.className = "body";
+      const tag = document.createElement("small");
+      tag.textContent = r.schedule + (r.enabled ? (r.next_run ? " · next " + when(r.next_run) : "") : " · paused");
+      const text = document.createElement("span");
+      text.textContent = r.name + (r.text && r.action !== "check_in" ? ": " + r.text : "");
+      body.append(tag, text);
+      const toggle = btn(r.enabled ? "Pause" : "Resume", async () => {
+        try { await command("change_routine", { routine_id: r.id, enabled: !r.enabled }); await loadRoutines(); } catch (e) { showError(e); }
+      });
+      const del = btn("Delete", async (b) => {
+        if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Sure?"; return; }
+        try { await command("delete_routine", { routine_id: r.id, confirm: true }); await loadRoutines(); } catch (e) { showError(e); }
+      });
+      item.append(body, toggle, del);
+      return item;
+    }));
+  }
+  let timer = null;
+  $("q").addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const q = $("q").value.trim(), out = $("results");
+      if (!q) { out.replaceChildren(); return; }
+      try {
+        const hits = await api(`/v1/search?q=${encodeURIComponent(q)}`);
+        out.replaceChildren(...(hits.length ? hits : [null]).map((h) => {
+          const d = document.createElement("div");
+          if (!h) { d.textContent = "Nothing found."; return d; }
+          const s = document.createElement("small");
+          s.textContent = `${h.kind} · ${when(h.ts)}\n`;
+          d.append(s, document.createTextNode(h.text.length > 300 ? h.text.slice(0, 300) + "…" : h.text));
+          return d;
+        }));
+      } catch (e) { showError(e); }
+    }, 300);
+  });
+
+  // Ringing in the browser: LifePilot can call this tab when no phone app is set up.
+  let audio = null, ringing = null, beeper = null, shownNote = null;
+  const unlock = () => { try { audio = audio || new AudioContext(); audio.resume(); } catch {} };
+  document.addEventListener("pointerdown", unlock, { once: true });
+  if ("Notification" in window && Notification.permission === "default") $("alerts").hidden = false;
+  $("alerts").addEventListener("click", async () => {
+    unlock();
+    try { await Notification.requestPermission(); } catch {}
+    $("alerts").hidden = Notification.permission !== "default";
+  });
+  function beep() {
+    if (!audio || audio.state !== "running") return;
+    for (const at of [0, 0.25]) {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = 880; g.gain.value = 0.15;
+      o.connect(g).connect(audio.destination);
+      o.start(audio.currentTime + at); o.stop(audio.currentTime + at + 0.18);
+    }
+  }
+  function stopRing() {
+    ringing = null; $("ring").hidden = true;
+    clearInterval(beeper); beeper = null;
+    if (shownNote) { shownNote.close(); shownNote = null; }
+  }
+  async function checkRing() {
+    if (!token()) return;
+    let calls = [];
+    try { calls = await api("/v1/calls/pending"); } catch { return; }
+    const c = calls[0];
+    if (!c) { if (ringing) stopRing(); return; }
+    if (ringing === c.id) return;
+    ringing = c.id;
+    $("ringText").textContent = "LifePilot is calling: " + c.reason;
+    $("ringAnswer").href = "/call#answer=" + encodeURIComponent(c.id) + "&reason=" + encodeURIComponent(c.reason || "");
+    $("ring").hidden = false;
+    beep(); beeper = setInterval(beep, 2000);
+    if ("Notification" in window && Notification.permission === "granted") {
+      shownNote = new Notification("LifePilot is calling", { body: c.reason, requireInteraction: true, tag: "lifepilot-call" });
+      shownNote.onclick = () => { window.focus(); location.href = $("ringAnswer").href; };
+    }
+  }
+  $("ringAnswer").addEventListener("click", () => { clearInterval(beeper); });
+  $("ringDecline").addEventListener("click", async () => {
+    const id = ringing; stopRing();
+    try { await api(`/v1/calls/${encodeURIComponent(id)}/decline`, { method: "POST" }); } catch (e) { showError(e); }
+  });
+  setInterval(checkRing, 5000);
+
+  async function start() {
+    await load();
+    checkRing();
+  }
+
+  start().catch(showError);
+  setInterval(() => { if (!document.hidden) poll(); }, 5000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+})();
+</script>
+</body>
+</html>

@@ -121,20 +121,21 @@ def test_followup_fires_once_when_due(lp):
 
 
 def test_shadow_mode_chief_delivers_nothing_but_predicts(lp):
-    run(lp, "add_task", title="Submit DBMS assignment", due="today 3:20pm", priority="high", est_min=40)
+    lp.s.shadow_mode = True
+    run(lp, "add_task", title="Submit DBMS assignment", due="today 3:20pm", priority="high", est_min=40,
+        now=NOW - timedelta(minutes=20))
     notices = Scheduler(lp).due(NOW)
     assert [n.kind for n in notices if n.kind == "chief"] == []
     assert lp.ledger.one("SELECT COUNT(*) AS n FROM predictions")["n"] == 1
 
 
-def test_chief_delivers_when_shadow_mode_is_off():
-    lp = LifePilot(Settings(use_activitywatch=False, shadow_mode=False), Ledger(":memory:"))
-    lp.commands.run("add_task", {"title": "Submit DBMS assignment", "due": "today 3:20pm",
-                                 "priority": "high", "est_min": 40}, now=NOW)
+def test_the_chief_delivers_unless_you_turned_practice_mode_on(lp):
+    run(lp, "add_task", title="Submit DBMS assignment", due="today 3:20pm", priority="high", est_min=40,
+        now=NOW - timedelta(minutes=20))
     sched = Scheduler(lp)
     notices = sched.due(NOW)
     assert [n.rung for n in notices if n.kind == "chief"] == ["call-style ring"]
-    assert [n.kind for n in sched.due(NOW + timedelta(minutes=1))] == []  # waits CHECK_EVERY_MIN
+    assert [n.kind for n in sched.due(NOW + timedelta(minutes=1))] == []  # it has said so already
     assert sched.notices()[0]["kind"] == "chief"
 
 
@@ -152,7 +153,7 @@ def test_debrief_once_a_day_and_not_hours_late(lp):
 def test_baseline_counts_forgotten_and_late(lp):
     run(lp, "add_task", title="Pay electricity bill", due="today 4pm", now=NOW - timedelta(days=3))
     late = run(lp, "add_task", title="Submit form", due="today 4pm", now=NOW - timedelta(days=2)).data["task_id"]
-    run(lp, "complete_task", task_id=late, now=NOW - timedelta(days=1))
+    run(lp, "complete_task", task_id=late, confirm=True, now=NOW - timedelta(days=1))  # the person said yes
     m = baseline(lp, days=7, now=NOW)
     assert m["tasks"]["created"] == 2
     assert m["tasks"]["completed_late"] == 1
@@ -206,4 +207,4 @@ def test_api_read_endpoints(client):
     assert "debrief" in client.get("/v1/debrief").json()["text"].lower()
     assert client.get("/v1/metrics?days=7").json()["tasks"]["created"] == 1
     assert client.get("/v1/notices").json() == []
-    assert client.get("/v1/events?limit=5").json()[0]["type"] == "capture.received"
+    assert "capture.received" in [e["type"] for e in client.get("/v1/events?limit=10").json()]

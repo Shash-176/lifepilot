@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0a0e14">
+<title>LifePilot</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  body { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+  main { flex: 1; min-height: 0; width: 100%; max-width: 40rem; margin: 0 auto; padding: 0 1.25rem;
+         display: flex; flex-direction: column; align-items: center; }
+
+  #hello { width: 100%; padding-top: 1.25rem; text-align: center; }
+  #glance { list-style: none; margin: .5rem 0 0; padding: 0; color: var(--dim); }
+  #glance a { color: var(--ink); }
+
+  #ring { flex: none; border: 0; padding: 0; background: none; border-radius: 50%; position: relative;
+          width: min(19rem, 74vw, 42dvh); aspect-ratio: 1; margin: auto; transition: width .35s ease; }
+  #ring:active { transform: none; }
+  #ring:focus-visible { outline-offset: 6px; border-radius: 50%; }
+  #ring canvas { width: 100%; height: 100%; display: block; }
+  #ring span { position: absolute; inset: 0; display: grid; place-items: center; font-size: 1.15rem; font-weight: 500;
+               padding: 24%; text-align: center; line-height: 1.25; text-wrap: balance; }
+  .busy #ring { width: min(12rem, 48vw, 25dvh); margin: .75rem auto 0; }
+  .busy #ring span { font-size: .95rem; color: var(--dim); }
+
+  #words { width: 100%; padding: 1rem 0 .5rem; flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+  #you { color: var(--dim); margin-bottom: .5rem; }
+  #me { font-size: clamp(1.25rem, 5vw, 1.5rem); line-height: 1.38; text-wrap: pretty; white-space: pre-line; }
+  #cards { width: 100%; flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: .6rem;
+           padding: .25rem 0 1rem; }
+  #cards:empty { flex: 0 0 0; padding: 0; }
+  #cards > * { flex: none; }
+  .did { color: var(--good); font-size: .95rem; overflow-wrap: anywhere; }
+  .card h2 { margin-bottom: .5rem; }
+  .card pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; color: var(--dim); }
+  .card dl { margin: .6rem 0 0; display: grid; gap: .5rem; }
+  .card dt { color: var(--faint); font-size: .85rem; }
+  .card dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .card .row { margin-top: .9rem; }
+  .card.ask { border-color: var(--amber); }
+  .card .links { list-style: none; margin: 0; padding: 0; display: grid; gap: .55rem; }
+  .card .links small { display: block; color: var(--faint); }
+  .card iframe { border: 0; width: 100%; height: 60px; margin-top: .6rem; }
+
+  footer { width: 100%; max-width: 40rem; margin: 0 auto; padding: .5rem 1.25rem max(1rem, env(safe-area-inset-bottom)); }
+  #say { display: grid; gap: .1rem; justify-items: center; margin-bottom: .5rem; }
+  #say p { color: var(--faint); font-size: .9rem; }
+  #say button { border: 0; color: var(--dim); padding: .35rem .8rem; min-height: 2.6rem; }
+  #say button:hover { color: var(--ink); }
+  #tools { display: flex; justify-content: center; gap: .6rem; }
+  #type { display: flex; gap: .5rem; }
+  #type textarea { resize: none; height: 2.9rem; max-height: 8rem; }
+  #trouble { color: var(--bad); text-align: center; margin-bottom: .6rem; }
+  #trouble:empty { display: none; }
+  @media (max-height: 620px) { #hello { padding-top: .25rem; } #glance { display: none; } }
+</style>
+</head>
+<body>
+<header class="bar">
+  <a class="name" href="/talk">LifePilot</a>
+  <nav aria-label="Pages"><a href="/talk" aria-current="page">Talk</a><a href="/chat">Chat</a><a href="/apps">Apps</a><a href="/money">Money</a></nav>
+</header>
+
+<main>
+  <section id="hello"><h1 id="greeting"></h1><ul id="glance"></ul></section>
+  <button id="ring" type="button"><canvas id="canvas" aria-hidden="true"></canvas><span id="label" role="status">Tap to talk</span></button>
+  <section id="words" aria-live="polite" hidden><p id="you"></p><p id="me"></p></section>
+  <section id="cards" aria-live="polite"></section>
+</main>
+
+<footer>
+  <p id="trouble" role="alert"></p>
+  <div id="say" hidden><p>Try saying</p></div>
+  <div id="tools">
+    <button id="mute" type="button" aria-pressed="false" hidden>Mute</button>
+    <button id="end" type="button" hidden>End</button>
+    <button id="worth" type="button" hidden>That call was worth it</button>
+    <button id="notworth" type="button" hidden>It wasn't</button>
+    <button id="typing" class="plain" type="button">Type instead</button>
+  </div>
+  <form id="type" hidden>
+    <textarea id="text" rows="1" placeholder="Ask or tell LifePilot anything" aria-label="Message"></textarea>
+    <button class="primary">Send</button>
+  </form>
+</footer>
+<audio id="speaker" autoplay playsinline></audio>
+
+<script src="/static/app.js"></script>
+<script>
+"use strict";
+(() => {
+  const { api, el, safe, host, hash } = LP;
+  const $ = (id) => document.getElementById(id);
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+
+  // ------------------------------------------------------------ what's going on
+  let now = "idle";                  // idle | connecting | listening | thinking | speaking | working | ringing
+  let line = null;                   // the open talk
+  let home = { ice: [], voice: true };
+  const WORDS = { idle: "Tap to talk", connecting: "Connecting", listening: "Listening", thinking: "Thinking",
+                  speaking: "Speaking", working: "Working", ringing: "Tap to answer" };
+
+  function show(state, what = "") {
+    now = state;
+    makeRoom();
+    $("label").textContent = what || (line && line.muted && state === "listening" ? "Muted" : WORDS[state]);
+    $("ring").setAttribute("aria-label", line ? "End the talk" : state === "ringing" ? "Answer the call" : "Start talking");
+    $("mute").hidden = $("end").hidden = !line;
+    const fresh = !line && state === "idle" && $("words").hidden;
+    $("hello").hidden = !fresh && state !== "ringing";
+    $("say").hidden = !fresh || !$("type").hidden || $("say").childElementCount < 2 || $("trouble").textContent !== "";
+    wake();
+  }
+  /** The ring is big until there are words or cards to read. */
+  const makeRoom = () => document.body.classList.toggle("busy", !$("words").hidden || $("cards").childElementCount > 0);
+  const trouble = (text) => { $("trouble").textContent = text || ""; show(now); };
+
+  // ------------------------------------------------------------ the ring
+  const TICKS = 120, HALF = TICKS / 2;
+  const COLOUR = { idle: "#58c4dc", connecting: "#bfe9f5", listening: "#bfe9f5", thinking: "#ffb454", working: "#ffb454",
+                   speaking: "#58c4dc", ringing: "#6fd39a" };
+  const canvas = $("canvas"), pen = canvas.getContext("2d");
+  const level = new Float32Array(HALF + 1);
+  let audio = null, mine = null, theirs = null, drawing = 0, turn = 0, before = 0;
+
+  function listenTo(stream) {        // how loud each part of a voice is, for the ticks
+    if (!audio) return null;
+    const ear = audio.createAnalyser();
+    ear.fftSize = 1024; ear.smoothingTimeConstant = .6;
+    const from = audio.createMediaStreamSource(stream);
+    from.connect(ear);
+    return { ear, from, bins: new Uint8Array(ear.frequencyBinCount) };
+  }
+  function hear(source) {
+    if (!source) return level.fill(0);
+    source.ear.getByteFrequencyData(source.bins);
+    const hz = audio.sampleRate / 1024;
+    for (let i = 0; i <= HALF; i++) {
+      const at = 90 * Math.pow(3600 / 90, i / HALF) / hz, k = Math.floor(at);
+      const loud = Math.max(0, (source.bins[k] + (source.bins[k + 1] - source.bins[k]) * (at - k)) / 255 - .22) / .78;
+      level[i] += (loud - level[i]) * (loud > level[i] ? .5 : .16);
+    }
+  }
+  function draw(at) {
+    const size = canvas.clientWidth * devicePixelRatio;
+    if (canvas.width !== Math.round(size)) canvas.width = canvas.height = Math.round(size);
+    const dt = Math.min(.05, (at - before) / 1000 || 0); before = at;
+    const c = canvas.width / 2, r = c * .76, reach = c * .22;
+    const sweeping = ["connecting", "thinking", "working", "ringing"].includes(now);
+    if (sweeping || now === "idle") hear(null); else hear(now === "speaking" ? theirs : line && line.muted ? null : mine);
+    turn += dt * (now === "ringing" ? 3.2 : now === "working" ? 1.6 : 2.4);
+    let sum = 0; for (const v of level) sum += v;
+    const loud = Math.min(1, sum / level.length * 2.2);
+    pen.clearRect(0, 0, canvas.width, canvas.height);
+    const glow = pen.createRadialGradient(c, c, r * .2, c, c, r * 1.05);
+    glow.addColorStop(0, COLOUR[now] + (now === "idle" ? "14" : Math.round(18 + 60 * loud).toString(16).padStart(2, "0")));
+    glow.addColorStop(1, COLOUR[now] + "00");
+    pen.fillStyle = glow; pen.beginPath(); pen.arc(c, c, r * 1.05, 0, 7); pen.fill();
+    pen.strokeStyle = COLOUR[now]; pen.lineCap = "round";
+    pen.globalAlpha = .3; pen.lineWidth = Math.max(1, c * .008);
+    pen.beginPath(); pen.arc(c, c, r * .93, 0, 7); pen.stroke();
+    pen.lineWidth = Math.max(1.5, c * .016);
+    for (let i = 0; i < TICKS; i++) {
+      const v = level[i <= HALF ? i : TICKS - i], a = i / TICKS * 2 * Math.PI - Math.PI / 2;
+      let bright = .42 + .58 * v, long = c * .035 + reach * v * (.35 + .65 * v);
+      if (sweeping) {
+        const heads = now === "connecting" ? 1 : now === "ringing" ? 3 : 2;
+        const gap = ((turn - a) % (2 * Math.PI / heads) + 2 * Math.PI / heads) % (2 * Math.PI / heads) / (2 * Math.PI / heads);
+        const near = calm.matches ? .5 : Math.pow(1 - gap, 3);
+        bright = .16 + .84 * near; long = c * .03 + c * .045 * near;
+      }
+      pen.globalAlpha = bright;
+      pen.beginPath();
+      pen.moveTo(c + Math.cos(a) * r, c + Math.sin(a) * r);
+      pen.lineTo(c + Math.cos(a) * (r + long), c + Math.sin(a) * (r + long));
+      pen.stroke();
+    }
+    pen.globalAlpha = 1;
+    // At rest there is nothing to animate, so nothing runs.
+    drawing = now === "idle" || calm.matches && sweeping ? 0 : requestAnimationFrame(draw);
+  }
+  function wake() { if (!drawing) { before = performance.now(); drawing = requestAnimationFrame(draw); } }
+  new ResizeObserver(wake).observe(canvas);
+
+  /** Two soft notes when it can hear you, two when it stops, so you needn't look. */
+  function chime(...notes) {
+    if (!audio) return;
+    notes.forEach((hz, i) => {
+      const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * .09;
+      o.type = "sine"; o.frequency.value = hz;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.05, t + .015); g.gain.exponentialRampToValueAtTime(.0008, t + .16);
+      o.connect(g).connect(audio.destination); o.start(t); o.stop(t + .18);
+    });
+  }
+
+  // ------------------------------------------------------------ talking
+  const gathered = (pc) => pc.iceGatheringState === "complete" ? Promise.resolve() : new Promise((done) => {
+    pc.addEventListener("icegatheringstatechange", () => pc.iceGatheringState === "complete" && done());
+    setTimeout(done, home.ice.length ? 2000 : 500);
+  });
+
+  async function start({ ring = null, say = null } = {}) {
+    if (line) return;
+    trouble(""); clearRing();
+    if (!home.voice) { openTyping(); if (say) return write(say); trouble("Voice isn't set up on the laptop yet, so type instead."); return; }
+    const mine_ = line = { pc: null, mic: null, channel: null, queue: say ? [{ type: "text", text: say }] : [], ring, over: false, redials: 0 };
+    try { audio ??= new AudioContext(); audio.resume(); } catch { audio = null; }
+    clearWords(); show("connecting");
+    try {
+      if (!navigator.mediaDevices) throw new Error("The microphone only works on the https address, or on the laptop itself.");
+      const mic = mine_.mic = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      if (line !== mine_) return mic.getTracks().forEach((t) => t.stop());     // ended while the browser was asking
+      mine = listenTo(mic);
+      await dial(mine_, { ring, within: 12000 });
+      navigator.wakeLock?.request("screen").then((lock) => { if (line === mine_) mine_.lock = lock; else lock.release(); }).catch(() => {});
+    } catch (e) {
+      if (line === mine_) { end(); trouble(e.name === "NotAllowedError" ? "LifePilot needs the microphone. Allow it in the browser's site settings, then tap again."
+        : e.name === "NotFoundError" ? "There's no microphone on this device. You can type instead." : e.message || String(e)); }
+    }
+  }
+
+  /** Open the line itself: a talk of your own, LifePilot's call (`ring`), or again after it broke (`again`). */
+  async function dial(l, { ring = null, again = null, within }) {
+    const pc = l.pc = new RTCPeerConnection({ iceServers: home.ice.map((urls) => ({ urls })) });
+    const current = () => line === l && l.pc === pc;
+    pc.addTransceiver(l.mic.getAudioTracks()[0], { direction: "sendrecv", streams: [l.mic] });
+    const channel = l.channel = pc.createDataChannel("lifepilot");
+    channel.addEventListener("open", () => { for (const m of l.queue.splice(0)) channel.send(JSON.stringify(m)); });
+    channel.addEventListener("message", (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } if (current()) take(m); });
+    pc.addEventListener("track", (e) => { const s = e.streams[0] || new MediaStream([e.track]); $("speaker").srcObject = s; theirs = listenTo(s); });
+    pc.addEventListener("connectionstatechange", () => { if (current()) watch(l); });
+    await pc.setLocalDescription();
+    await gathered(pc);
+    const body = { sdp: pc.localDescription.sdp, type: pc.localDescription.type, can: LP.can, device: LP.device, ...(again && { again }) };
+    const answer = await api(ring ? `/v1/calls/${encodeURIComponent(ring.id)}/webrtc` : "/v1/talk",
+      { json: body, signal: AbortSignal.timeout(within) });
+    if (!current()) return;
+    l.latest = ring ? ring.id : answer.call_id;
+    await pc.setRemoteDescription({ sdp: answer.sdp, type: answer.type });
+  }
+
+  const DROPPED = "The line dropped. Tap to pick it up again.", BACK = "Getting the line back";
+  const LOST_MS = 5000, REDIAL_MS = 30000;      // how long a line may take to recover by itself, and a new one to be got
+
+  function watch(l) {
+    const s = l.pc.connectionState;
+    clearTimeout(l.lost);
+    if (s === "closed" || l.over && s !== "connected") return end();
+    if (s === "failed") return redial(l);
+    if (s === "disconnected") {
+      l.before = [now, now === "listening" || now === "speaking" ? "" : $("label").textContent];
+      show("connecting", BACK);
+      l.lost = setTimeout(() => { if (line === l) redial(l); }, LOST_MS);
+    } else if (s === "connected" && l.before) {
+      if (now === "connecting") show(...l.before);
+      l.before = null;
+    }
+  }
+
+  /** The line is gone and nobody hung up: get a new one. LifePilot goes on where you were. */
+  async function redial(l) {
+    if (l.over) return end();
+    if (!l.heard || l.redials++ === 5) return end(DROPPED);          // there was no talk yet, or this leads nowhere
+    l.broke ??= performance.now();
+    l.before = null;
+    document.querySelectorAll("#cards .ask").forEach((c) => c.remove());
+    show("connecting", BACK);
+    for (let pause = 500; line === l; pause = Math.min(4000, pause * 2)) {
+      if (performance.now() - l.broke > REDIAL_MS) return end(DROPPED);
+      l.pc.close();
+      try { return await dial(l, { again: l.latest, within: 8000 }); }
+      catch (e) {
+        if (line !== l) return;
+        if (e.status) return end(e.status === 409 ? "" : e.message);       // you went on elsewhere, or it says why not
+      }                                                                    // otherwise it's away for a moment
+      await new Promise((later) => setTimeout(later, pause));
+    }
+  }
+
+  function end(why = "") {
+    const l = line;
+    if (!l) return;
+    line = null;
+    clearTimeout(l.lost);
+    if (l.mic) l.mic.getTracks().forEach((t) => t.stop());
+    if (l.pc) l.pc.close();
+    l.lock?.release().catch(() => {});
+    mine = theirs = null; $("speaker").srcObject = null;
+    $("mute").setAttribute("aria-pressed", "false"); $("mute").textContent = "Mute";
+    document.querySelectorAll("#cards .ask").forEach((c) => c.remove());
+    if (l.heard) chime(660, 494);
+    show("idle"); trouble(why || l.why);
+    if (l.ring && l.heard) { rated = l.ring.id; $("worth").hidden = $("notworth").hidden = false; $("typing").hidden = true; }
+  }
+
+  /** Something from LifePilot over the open line. */
+  function take(m) {
+    if (m.type === "state") { if (!line.heard || line.broke) { line.heard = true; line.broke = null; chime(494, 660); } line.before = null; show(m.state, m.what); }
+    else if (m.type === "caption") { line.redials = 0; caption(m); }
+    else if (m.type === "card") card(m);
+    else if (m.type === "do") LP.act(m, tap).then((r) => send({ type: "did", id: m.id, ...r }));
+    else if (m.type === "bye") { line.over = true; line.why = m.why === "trouble" ? m.text : ""; }
+    else if (m.type === "signalling" && m.message && m.message.type === "peerLeft") redial(line);
+  }
+  function send(m) {
+    if (!line) return;
+    if (line.channel && line.channel.readyState === "open") line.channel.send(JSON.stringify(m)); else line.queue.push(m);
+  }
+
+  // ------------------------------------------------------------ words and cards
+  let spoke = "";
+  function clearWords() { $("you").textContent = $("me").textContent = ""; $("cards").replaceChildren(); $("words").hidden = true; spoke = ""; }
+  function caption({ who, text, done }) {
+    $("words").hidden = false; makeRoom();
+    if (who === "you") {
+      if (!done && spoke === "me") $("me").textContent = "";      // a new exchange
+      $("you").textContent = text;
+      if (!done) spoke = "you";
+    } else { $("me").textContent = text; spoke = "me"; $("words").scrollTop = $("words").scrollHeight; }
+  }
+  const linkTo = (l) => safe(l.url || l.path || "");
+
+  function card(m) {
+    const box = $("cards");
+    if (m.kind === "answered") { document.querySelector(`#cards [data-ask="${CSS.escape(m.id)}"]`)?.remove(); return; }
+    let node = null;
+    if (m.kind === "done") node = el("p", { class: "did" }, "✓ " + m.text);
+    else if (m.kind === "note") node = el("p", { class: "dim" }, m.text);
+    else if (m.kind === "confirm") node = ask(m.text, m.details || [], (yes) => send({ type: "answer", id: m.id, yes }), m.id);
+    else if (m.kind === "links") node = links(m);
+    else if (m.kind === "text") node = el("article", { class: "card" }, m.title && el("h2", {}, m.title), el("pre", {}, m.text));
+    if (!node) return;
+    box.prepend(node); box.scrollTop = 0; makeRoom();
+    const old = [...box.children].filter((c) => !c.dataset.ask);
+    old.slice(5).forEach((c) => c.remove());
+  }
+  function ask(question, details, answer, id = "") {
+    const node = el("article", { class: "card ask", "data-ask": id }, el("h2", {}, question.replace(/ Say yes to confirm\.$/, "")),
+      details.length ? el("dl", {}, details.map((d) => el("div", {}, el("dt", {}, d.label), el("dd", {}, d.value)))) : null,
+      el("div", { class: "row" }, el("button", { class: "primary", onclick: () => { node.remove(); answer(true); } }, "Yes"),
+                                  el("button", { onclick: () => { node.remove(); answer(false); } }, "No")));
+    return node;
+  }
+  function links(m) {
+    const list = (m.links || []).filter(linkTo);
+    if (!list.length) return null;
+    const one = list.length === 1 && !m.html;
+    const node = el("article", { class: "card" }, m.text && el("p", {}, m.text),
+      one ? el("div", { class: "row" }, el("a", { class: "button primary", href: linkTo(list[0]), target: "_blank", rel: "noopener noreferrer" }, list[0].label))
+          : el("ul", { class: "links" }, list.map((l) => el("li", {}, el("a", { href: linkTo(l), target: "_blank", rel: "noopener noreferrer" }, l.label || host(linkTo(l))), el("small", {}, host(linkTo(l)))))));
+    if (m.html) {          // Google asks for its search suggestions to be shown next to what it found
+      const frame = el("iframe", { sandbox: "allow-popups allow-popups-to-escape-sandbox", title: "Google Search suggestions" });
+      frame.srcdoc = '<base target="_blank">' + m.html;
+      node.append(frame);
+    }
+    return node;
+  }
+
+  /** What needs a tap gets a card with a button. */
+  const tap = (...what) => $("cards").prepend(el("article", { class: "card" }, what.map((w) => w.matches("a") ? el("div", { class: "row" }, w) : w)));
+
+  // ------------------------------------------------------------ typing
+  function openTyping() { $("type").hidden = false; $("typing").hidden = true; $("say").hidden = true; $("text").focus(); }
+
+  /** One typed message. In a talk it goes into the talk; otherwise the chat answers it here. */
+  async function write(text) {
+    if (line) return send({ type: "text", text });
+    trouble(""); $("cards").replaceChildren(); $("me").textContent = "";
+    caption({ who: "you", text }); show("thinking");
+    try {
+      const said = (await LP.say(text, tap)).filter((m) => m.role === "assistant" && m.kind === "chat").pop();
+      if (said) {
+        caption({ who: "me", text: said.text, done: true });
+        const meta = said.meta || {};
+        if (meta.links) card({ kind: "links", links: meta.links });
+        if ((meta.asked || []).length) $("cards").prepend(ask("Go ahead?", meta.details || [], (yes) => write(yes ? "Yes" : "No")));
+      }
+    } catch (e) { trouble(e.message); }
+    if (!line) show("idle");
+  }
+
+  // ------------------------------------------------------------ LifePilot calling you
+  let ringing = null, beeper = null, rated = null;
+  function clearRing() { ringing = null; clearInterval(beeper); $("worth").hidden = $("notworth").hidden = true; $("typing").hidden = !$("type").hidden; }
+  function rings(c) {
+    if (line || ringing && ringing.id === c.id) return;
+    clearRing(); clearWords(); ringing = c;
+    $("greeting").textContent = "LifePilot is calling";
+    $("glance").replaceChildren(el("li", {}, c.reason || ""), el("li", {}, el("button", { class: "plain", onclick: decline }, "Not now")));
+    show("ringing");
+    const beep = () => { chime(880, 880); navigator.vibrate?.(200); };
+    beep(); beeper = setInterval(beep, 2000);
+  }
+  async function decline() {
+    const c = ringing; clearRing(); await greet().catch(() => {}); show("idle");
+    if (c) api(`/v1/calls/${encodeURIComponent(c.id)}/decline`, { method: "POST" }).catch(() => {});
+  }
+  async function checkRing() {
+    if (line || document.hidden || !LP.token()) return;
+    const calls = await api("/v1/calls/pending").catch(() => null);
+    if (!calls) return;
+    if (calls[0]) rings(calls[0]); else if (ringing) { clearRing(); await greet().catch(() => {}); show("idle"); }
+  }
+  for (const [id, worth_it] of [["worth", true], ["notworth", false]]) $(id).addEventListener("click", () => {
+    api(`/v1/calls/${encodeURIComponent(rated)}/rate`, { json: { worth_it } }).catch((e) => trouble(e.message));
+    clearRing();
+  });
+
+  // ------------------------------------------------------------ buttons and keys
+  $("ring").addEventListener("click", () => { if (line) end(); else start({ ring: ringing }); });
+  $("end").addEventListener("click", () => end());
+  $("mute").addEventListener("click", () => {
+    line.muted = !line.muted;
+    line.mic?.getAudioTracks().forEach((t) => { t.enabled = !line.muted; });
+    $("mute").setAttribute("aria-pressed", String(line.muted)); $("mute").textContent = line.muted ? "Unmute" : "Mute";
+    show(now);
+  });
+  $("typing").addEventListener("click", openTyping);
+  $("type").addEventListener("submit", (e) => { e.preventDefault(); const t = $("text").value.trim(); if (t && now !== "thinking" || t && line) { $("text").value = ""; write(t); } });
+  $("text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("type").requestSubmit(); } });
+  document.addEventListener("keydown", (e) => {        // on a computer: Space talks, Escape ends
+    if (e.target.closest("input, textarea, button, a, dialog") || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code === "Space") { e.preventDefault(); if (!e.repeat) { if (line) end(); else start({ ring: ringing }); } }
+    if (e.key === "Escape" && line) end();
+  });
+
+  // ------------------------------------------------------------ opening
+  async function greet() {
+    home = await api("/v1/home");
+    const h = new Date().getHours(), hello = h < 5 ? "Still up" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+    $("greeting").textContent = home.name ? `${hello}, ${home.name}` : hello;
+    $("glance").replaceChildren(...home.glance.map((g) => el("li", {}, g.page ? el("a", { href: g.page }, g.text) : g.text)));
+    $("say").replaceChildren($("say").firstElementChild, ...home.say.map((s) => el("button", { type: "button", onclick: () => start({ say: s }) }, `“${s}”`)));
+  }
+  async function open() {
+    const id = hash.get("answer"), want = hash.get("say");
+    history.replaceState(null, "", location.pathname);
+    await greet();
+    show("idle");
+    if (id) {
+      rings({ id, reason: hash.get("reason") || "" });
+      const mic = await navigator.permissions?.query({ name: "microphone" }).catch(() => null);
+      if (mic && mic.state === "granted") start({ ring: ringing });
+    } else if (hash.has("talk") || want) start({ say: want });
+    setInterval(checkRing, 5000);
+    setInterval(() => { if (!line && !ringing && !document.hidden) greet().catch(() => {}); }, 60000);     // what's due moves on
+  }
+  show("idle");
+  open().catch((e) => trouble(e.message));
+})();
+</script>
+</body>
+</html>

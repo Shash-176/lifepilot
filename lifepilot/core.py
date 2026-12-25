@@ -1,19 +1,36 @@
 """LifePilot: the one front door. Capture -> Route -> Remember -> Act -> Learn."""
 from __future__ import annotations
 
+import functools
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from .agents.chief import ChiefOfStaff, Coach, Decision
+from .agents.distraction import DistractionWatch
 from .agents.focus import FocusPilot, Suggestion
 from .agents.money import MoneyAgent, rupees
 from .agents.muse import IdeaMuse
 from .agents.planner import Planner
 from .agents.tether import Nudge, Tether
+from .chat import Conversation
+from .checkup import Checkup
 from .commands import Commands
 from .config import Settings
+from .connections import Connections
+from .finance import Finance
 from .ledger import Ledger
+from .google_api import Google, brief_lines as google_brief_lines
+from .jobs import Jobs
+from .memory import Memory
+from .phone import Phones
+from .quiet import Quiet
+from .routines import Routines
 from .router import Item, route
+from .router.when import label
+from .search import Search
+from .voice.models import VoiceModels
+from .weather import Weather
 
 
 @dataclass
@@ -35,8 +52,12 @@ class LifePilot:
     def __init__(self, settings: Settings | None = None, ledger: Ledger | None = None):
         self.s = settings or Settings()
         self.ledger = ledger or Ledger(self.s.db_path)
+        told = self.ledger.one("SELECT payload FROM events WHERE type='practice.set' ORDER BY id DESC LIMIT 1")
+        if told:                                 # what you've said counts, and not the .env file any more
+            self.s.shadow_mode = json.loads(told["payload"])["on"]
         self.focus = FocusPilot(self.ledger)
         self.money = MoneyAgent(self.ledger)
+        self.finance = Finance(self)
         self.muse = IdeaMuse(self.ledger)
         self.aw = None
         if self.s.use_activitywatch:
@@ -47,7 +68,41 @@ class LifePilot:
         self.tether = Tether(self.ledger, self.focus, self.s)
         self.planner = Planner(self.focus, self.s)
         self.coach = Coach(self.ledger)
+        self.phones = Phones()                   # what the device you're talking through can do
         self.commands = Commands(self)
+        self.conversation = Conversation(self)   # the model loads on first use
+        self.routines = Routines(self)
+        self.quiet = Quiet(self)                 # "don't disturb me until five"
+        self.memory = Memory(self)
+        self.weather = Weather(self)             # once it knows where you live
+        self.jobs = Jobs(self)
+        self.connections = Connections(self)     # apps and other agents, once you connect them
+        self.search = Search(self)               # the web
+        self.voice_models = VoiceModels(self.s.voice_model)
+        self.checkup = Checkup(self)             # "is everything working?"
+        self.distraction = DistractionWatch(self)
+        self._browser = None
+        self.google = Google(self.s)               # Calendar and Gmail, once you connect them
+        self.planner.busy = lambda a, b: self.google.busy_minutes(a, b) if self.google.connected else 0
+        self.brief_hooks: list = [lambda now: google_brief_lines(self.google, now), self.finance.brief_lines]
+
+    @property
+    def browser(self):
+        """LifePilot's own browser (browser.py), started on first use."""
+        if self._browser is None:
+            from .browser import Browser
+            self._browser = Browser(self.s)
+        return self._browser
+
+    @functools.cached_property
+    def address(self) -> str:
+        """Where your phone and browser reach this server, for links in messages."""
+        from .pair import server_address
+        return server_address(self.s)
+
+    def close(self) -> None:
+        """Stop what runs on its own threads: open apps, and programs working for you."""
+        self.connections.close()
 
     def now(self) -> datetime:
         return datetime.now(self.s.timezone).replace(microsecond=0)
@@ -68,7 +123,7 @@ class LifePilot:
                 eid = self.ledger.record("task.created", "focus", {
                     "title": it.title or it.text, "priority": it.priority or "medium",
                     "due": it.due.isoformat(timespec="seconds") if it.due else None,
-                    "due_label": it.due_label, "est_min": it.est_min or 30, "kind": it.task_kind,
+                    "due_label": it.due_label, "est_min": it.est_min or 30, "kind": it.task_kind, "fixed": it.fixed,
                     "reason": it.why(), "raw": it.text}, ts=now, cause=cid)
                 out.append(Captured(it, eid))
             elif it.kind == "money":
@@ -85,7 +140,8 @@ class LifePilot:
 
     # --------------------------------------------------------- proactive
     def check(self, now: datetime | None = None) -> list[Decision]:
-        return self.chief.check(now or self.now())
+        now = now or self.now()
+        return self.chief.check(now, hush=self.quiet.until(now) is not None)
 
     def tick(self, now: datetime | None = None) -> Nudge | None:
         return self.tether.tick(now or self.now())
@@ -103,7 +159,7 @@ class LifePilot:
 
         tomorrow_end = (start + timedelta(days=2)).isoformat(timespec="seconds")
         overdue = self.ledger.query(
-            "SELECT * FROM tasks WHERE status='open' AND due IS NOT NULL AND due<? ORDER BY due",
+            "SELECT * FROM tasks WHERE status='open' AND fixed=0 AND due IS NOT NULL AND due<? ORDER BY due",
             now.isoformat(timespec="seconds"))
         upcoming = self.ledger.query(
             "SELECT * FROM tasks WHERE status='open' AND due>=? AND due<? ORDER BY due",
@@ -115,8 +171,7 @@ class LifePilot:
         if upcoming:
             lines.append(f"\n📅 Coming up by tomorrow night ({len(upcoming)})")
             for t in upcoming:
-                due = datetime.fromisoformat(t["due"])
-                lines.append(f"  • #{t['id']} {t['title']} · {due.strftime('%a %I:%M %p').replace(' 0', ' ')}")
+                lines.append(f"  • #{t['id']} {t['title']} · {label(datetime.fromisoformat(t['due']), now)}")
         if undated:
             lines.append(f"\n🗂 Open, no deadline ({len(undated)})")
             lines += [f"  • #{t['id']} {t['title']}" for t in undated[:5]]
@@ -124,7 +179,9 @@ class LifePilot:
                 lines.append(f"  • …and {len(undated) - 5} more (/tasks)")
 
         summ = self.money.summary(start, now + timedelta(seconds=1))
-        lines.append(f"\n💸 Spent today: {rupees(summ['total_paise'])} across {summ['count']} payments")
+        n = summ["count"]
+        lines.append(f"\n💸 Spent today: {rupees(summ['total_paise'])} in {n} payment{'s' if n > 1 else ''}" if n else
+                     "\n💸 Nothing spent today")
         for cat, amt in summ["by_category"].items():
             lines.append(f"  • {cat}: {rupees(amt)}")
         pending = self.money.needs_label()

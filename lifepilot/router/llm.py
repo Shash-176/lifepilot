@@ -14,7 +14,7 @@ import logging
 from datetime import datetime
 from typing import Any, Callable
 
-from .rules import categorise, task_kind
+from .rules import categorise, happens_then, task_kind
 from .schema import CATEGORIES, Item
 
 log = logging.getLogger(__name__)
@@ -82,6 +82,7 @@ def _to_items(data: dict[str, Any], memory: Callable[[str], str | None] | None) 
             item.priority = item.priority or "medium"
             item.est_min = item.est_min or 30
             item.task_kind = task_kind(item.text)
+            item.fixed = happens_then(item.text, item.due)
         if item.kind == "money":
             if item.amount_paise is None:
                 item.kind = "note"
@@ -122,13 +123,19 @@ def route_ollama(text: str, now: datetime, url: str, model: str,
                  memory: Callable[[str], str | None] | None = None) -> list[Item]:
     import httpx  # installed with python-telegram-bot
 
-    r = httpx.post(f"{url.rstrip('/')}/api/chat", timeout=120, json={
+    body = {
         "model": model,
         "stream": False,
         "format": SCHEMA,
+        "think": False,          # small "thinking" models are far faster without it; routing needs none
+        "keep_alive": "30m",     # stay loaded between captures, then free the graphics memory
         "options": {"temperature": 0},
         "messages": [{"role": "system", "content": SYSTEM},
                      {"role": "user", "content": _prompt(text, now)}],
-    })
+    }
+    r = httpx.post(f"{url.rstrip('/')}/api/chat", timeout=120, json=body)
+    if r.status_code == 400 and "think" in r.text.lower():   # a model without a thinking switch
+        body.pop("think")
+        r = httpx.post(f"{url.rstrip('/')}/api/chat", timeout=120, json=body)
     r.raise_for_status()
     return _to_items(json.loads(r.json()["message"]["content"]), memory)
